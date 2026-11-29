@@ -10,6 +10,7 @@ An Nissewyn plugin that runs one X account for growth, for any niche.
 - **Sessions.** Acts in bursts the way a person checks X, at a person's pace, within daily caps. New accounts warm up gradually.
 - **Warms up new accounts.** An account under 500 followers or half a year old starts the way a person new to X does: first it only reads and likes a little, then it starts talking (one post a day, a few replies and follows), then the daily limits rise to full. 14 days by default.
 - **Shows the numbers.** Followers over time, what it did each day, and which pillars, formats, posting hours and reply targets earn views.
+- **Stops at the first obstacle.** Before every page, read and click it checks whether it is stopped, so nothing gets past a stop: not the clock, not the Run button, not an AI's call. If an action fails, or the browser fails, it stops at once: for 2 hours the first time in a day, and until the next day if it happens again. It recognizes these signs from X: a check that a person is there (captcha), "this looks automated" or "suspicious activity", a rate limit, and a locked or signed-out account. Each one stops it for longer, and some also slow it down for days. Running a job on X by hand also waits 10 minutes after the last time it opened X.
 - **Says whether it is running.** The top of its page always shows one of: running, working on something, waiting for the browser, paused, stopped and why. It also shows what comes next.
 - **Learns weekly.** Pillars that earn more engagement get written more. Every change appears in the weekly report.
 

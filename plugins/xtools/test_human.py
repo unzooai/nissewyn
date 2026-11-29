@@ -342,5 +342,79 @@ class Limited(unittest.TestCase):
         self.assertLessEqual(engine.read_left('session'), engine.READ['session'] // 2)
 
 
+
+class Obstacles(unittest.TestCase):
+    """Anything in the way stops it at once, and nothing -- the clock, a button, an AI's call --
+    goes on X while it is stopped."""
+    KEYS = ('halt', 'obstacles', 'limit_strikes', 'slow', 'last_x_visit')
+
+    def setUp(self):
+        db.save_playbook(BOOK)
+        db.run('DELETE FROM actions')
+        for k in self.KEYS:
+            db.kv_set(k, None)
+        self.saved = {k: getattr(browser_mod, k) for k in Moving.NAMES}
+        self.old_sleep, self.old_health, self.old_do = human.sleep, x.health, engine.do_action
+        human.sleep = lambda s: None
+        browser_mod.pause = lambda lo=0, hi=0: None
+
+    def tearDown(self):
+        for k in self.KEYS:
+            db.kv_set(k, None)
+        for k, v in self.saved.items():
+            setattr(browser_mod, k, v)
+        human.sleep, x.health, engine.do_action = self.old_sleep, self.old_health, self.old_do
+
+    def until(self):
+        return db.kv_get('halt')['until']
+
+    def test_the_first_obstacle_stops_for_two_hours_a_second_for_the_day(self):
+        now = time.time()
+        engine.obstacle('the like button did not answer', now)
+        self.assertAlmostEqual(self.until() - now, 2 * 3600, delta=90)
+        self.assertTrue(engine.halted())
+        engine.obstacle('again', now + 60)
+        self.assertGreaterEqual(self.until() - now, 3 * 3600)
+
+    def test_nothing_touches_x_while_stopped(self):
+        f = FakeX('/home', links={'/simonw'})
+        for k in ('js', 'go', 'click', 'wait_for', 'scroll'):
+            setattr(browser_mod, k, getattr(f, k))
+        engine.halt('test', 60)
+        for touch in (lambda: x.open_page('https://x.com/simonw'), lambda: x.read(None, 5), x.me,
+                      lambda: x.like_here('https://x.com/a/status/1'), lambda: x.search('mcp')):
+            with self.assertRaises(x.Stopped):
+                touch()
+        self.assertEqual((f.loads, f.clicks, f.scrolls), ([], [], 0))
+        self.assertIsNone(engine.visit({'kind': 'session', 'minutes': 5}))
+
+    def test_a_failed_action_stops_the_rest(self):
+        for i in range(3):
+            engine._queue('like', {'url': 'https://x.com/a/status/%d' % i, 'handle': 'a', 'text': 'mcp'}, reason='t')
+        db.run("UPDATE actions SET status='queued', due_at=0")
+        tried = []
+        engine.do_action = lambda a: (tried.append(a['id']), {'ok': False, 'error': 'like-button-not-found'})[1]
+        x.health = lambda: 'ok'
+        engine.run_actions({'like': 10}, check=False)
+        self.assertEqual(len(tried), 1, 'went on after a failure')
+        self.assertTrue(engine.halted())
+        self.assertEqual(db.one("SELECT COUNT(*) n FROM actions WHERE status='queued'")['n'], 2)
+
+    def test_what_x_shows_after_a_failure_decides_how_long(self):
+        x.health = lambda: 'flagged'
+        engine.after_failure('reply', 'send-failed')
+        self.assertGreaterEqual(self.until() - time.time(), 3 * 86400 - 60)
+        self.assertLessEqual(human.slow_factor(), 0.3)
+
+    def test_runs_by_hand_wait_for_a_stop_and_keep_apart(self):
+        import server
+        engine.halt('test', 60)
+        self.assertIn('test', server._x_refusal())
+        db.kv_set('halt', None)
+        db.kv_set('last_x_visit', time.time() - 60)
+        self.assertIsNotNone(server._x_refusal())
+        db.kv_set('last_x_visit', time.time() - server.X_SPACING - 1)
+        self.assertIsNone(server._x_refusal())
+
 if __name__ == '__main__':
     unittest.main()

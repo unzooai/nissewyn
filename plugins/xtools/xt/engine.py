@@ -9,6 +9,7 @@ from . import browser, clock, db, env, human, playbook, writer, x
 from .i18n import dump, load, msg, of
 
 KINDS = ('reply', 'quote', 'like', 'follow')
+KIND_NAMES = {'reply': msg('回复'), 'quote': msg('引用'), 'like': msg('点赞'), 'follow': msg('关注')}
 
 
 # ---- safety ------------------------------------------------------------------
@@ -28,13 +29,52 @@ def halt(why, minutes):
     db.log(msg('停下 {minutes} 分钟:{why}', minutes=minutes, why=why), 'warn')
 
 
+x.GATE['why'] = halted
+
+
 def on_unhealthy(state):
     if state == 'limited':
         return _limited()
-    minutes = {'locked': 60 * 24 * 7, 'signed_out': 60 * 24, 'error': 30}.get(state, 60)
+    if state == 'error':
+        return obstacle(msg('X 页面出错'))
+    if state == 'flagged':
+        # X thinks this looks automated or suspicious: the strongest warning short of a lock.
+        db.kv_set('limit_strikes', (db.kv_get('limit_strikes') or []) + [time.time()])
+        db.kv_set('slow', {'factor': 0.3, 'until': time.time() + 10 * 86400, 'at': time.time()})
+        return halt(msg('X 提示操作像自动化或有可疑活动:停 3 天,之后一周只做平时的 30%;请先到浏览器里看看账号'), 3 * 24 * 60)
+    minutes = {'locked': 60 * 24 * 7, 'signed_out': 60 * 24}.get(state, 60)
     why = {'locked': msg('X 账号被锁或需要验证,请到浏览器里处理'),
-           'signed_out': browser.signed_out_text(), 'error': msg('X 页面出错')}.get(state, state)
+           'signed_out': browser.signed_out_text()}.get(state, state)
     halt(why, minutes)
+
+
+def obstacle(why, now=None):
+    """Something stood in the way -- an action that did not go through, a page that did not
+    come, the browser failing: stop at once, and do not try again soon. A wall pushed against
+    again and again is what gets an account banned.
+      first time in a day   2 hours
+      again within the day  the rest of the owner's day (at least 3 hours)"""
+    now = time.time() if now is None else now
+    hits = [t for t in db.kv_get('obstacles') or [] if now - t < 86400] + [now]
+    db.kv_set('obstacles', hits)
+    if len(hits) == 1:
+        minutes = 120
+    else:
+        start = human.owner_window(now)[0]
+        until = start if start > now else human.owner_window(now + 86400)[0]
+        minutes = max(180, round((max(until, now + 3 * 3600) - now) / 60))
+    halt(msg('遇到阻碍,立即停下:{why}', why=why), minutes)
+
+
+def after_failure(what, error):
+    """An action did not go through: what X shows decides how long to stop; any failure stops."""
+    try:
+        state = x.health()
+    except browser.BrowserError:
+        state = 'ok'
+    if state != 'ok':
+        return on_unhealthy(state)
+    obstacle(msg('{what}没做成({error})', what=what, error=error or '?'))
 
 
 def _limited(now=None):
@@ -495,6 +535,7 @@ def publish_due(post_id=None):
         else:
             db.run("UPDATE posts SET status='failed', error=? WHERE id=?", (res.get('error'), r['id']))
             db.log(msg('原创 #{id} 没发出去:{error}', id=r['id'], error=res.get('error')), 'warn')
+            after_failure(msg('发原创'), res.get('error'))
         return 1
     return 0
 
@@ -558,18 +599,22 @@ def run_actions(limits, most=None, done=None, check=True):
             continue                 # warm-up stage 1: only answering people who talked to us
         try:
             res = do_action(a)
+        except x.Stopped:
+            break
         except x.Unhealthy as e:
             db.run("UPDATE actions SET status='queued' WHERE id=?", (a['id'],))
             on_unhealthy(e.state)
             break
         except browser.BrowserError as e:
-            db.log(msg('浏览器出错:{error}', error=of(e)), 'warn')
+            obstacle(msg('浏览器出错:{error}', error=of(e)))
             break
         if res.get('ok'):
             db.run("UPDATE actions SET status='done', done_at=?, result_url=? WHERE id=?", (time.time(), res.get('url'), a['id']))
             done[k] += 1
         else:
             db.run("UPDATE actions SET status='failed', error=?, done_at=? WHERE id=?", (res.get('error'), time.time(), a['id']))
+            after_failure(KIND_NAMES[k], res.get('error'))
+            break
         n += 1
         gap()
     return done
@@ -653,10 +698,12 @@ def _like_while_reading(state):
             return
         res = x.like_here(p['url'])
         _record('like', p, '读到的相关帖', res)
-        if res.get('ok'):
-            state['likes'] -= 1
-            state['done']['like'] += 1
-            human.sleep(random.uniform(1, 4))
+        if not res.get('ok'):
+            after_failure(KIND_NAMES['like'], res.get('error'))
+            raise x.Stopped(halted())
+        state['likes'] -= 1
+        state['done']['like'] += 1
+        human.sleep(random.uniform(1, 4))
     return on_post
 
 
@@ -729,9 +776,11 @@ def _maybe_follow_here(handle, state):
     elif mode == 'auto':
         res = x.follow(handle, here=True)
         _record('follow', target, '同领域账号', res)
-        if res.get('ok'):
-            state['follows'] -= 1
-            state['done']['follow'] += 1
+        if not res.get('ok'):
+            after_failure(KIND_NAMES['follow'], res.get('error'))
+            raise x.Stopped(halted())
+        state['follows'] -= 1
+        state['done']['follow'] += 1
 
 
 def visit(v, plan=None):
@@ -739,6 +788,7 @@ def visit(v, plan=None):
     if halted():
         return None
     book = _book()
+    db.kv_set('last_x_visit', time.time())
     kind = v.get('kind', 'session')
     deadline = time.time() + float(v.get('minutes') or 10) * 60
     r = lambda key: random.randint(*(env.setting(key) or [0, 0]))
@@ -802,10 +852,12 @@ def visit(v, plan=None):
             run_actions(limits, done=state['done'], check=False)
     except x.OutOfPages:
         pass                              # would have had to reload X again: the visit ends here
+    except x.Stopped:
+        pass                              # stopped on the way (see obstacle): nothing more this visit
     except x.Unhealthy as e:
         on_unhealthy(e.state)
     except browser.BrowserError as e:
-        db.log(msg('浏览器出错:{error}', error=of(e)), 'warn')
+        obstacle(msg('浏览器出错:{error}', error=of(e)))
     finally:
         _use(pages=browser.LOADS['pages'])
         x.BUDGET['pages'] = None

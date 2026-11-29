@@ -62,6 +62,8 @@ HEALTH = r"""
 (() => {
   const p = location.pathname;
   if (/^\/account\/access|^\/account\/suspended/.test(p)) return 'locked';
+  // A challenge to prove a person is there (X uses Arkose): only a person can answer it.
+  if (document.querySelector('iframe[src*="arkoselabs"], iframe[src*="captcha"], iframe[id*="arkose"]')) return 'locked';
   if (/^\/(i\/flow\/)?login/.test(p) || document.querySelector('a[href="/login"][data-testid="loginButton"]')) return 'signed_out';
   const skip = 'article, [data-testid="tweetText"], [data-testid="UserDescription"], [data-testid="UserName"], ' +
                '[data-testid="UserCell"], [data-testid="trend"], [data-testid^="tweetTextarea"], [contenteditable="true"]';
@@ -75,6 +77,8 @@ HEALTH = r"""
   }
   if (!document.querySelector('[data-testid="primaryColumn"]'))   // X's bare error page
     txt += (document.body ? document.body.innerText : '').slice(0, 2000);
+  if (/verify (that )?(you are|you're) (a )?human|help us keep x safe|prove you're not a robot|人机验证|证明你不是机器人|ロボットではない/i.test(txt)) return 'locked';
+  if (/might be automated|seems? automated|unusual activity|suspicious activity|temporarily (limited|restricted)|可能是自动化|像是自动化|自动化行为|可疑活动|异常活动|暂时受限|暫時受限|自動化された|不審なアクティビティ|一時的に制限/i.test(txt)) return 'flagged';
   if (/rate limit|exceeded the (number|limit)|over the daily limit|请求过多|超出.*限制|制限を超え/i.test(txt)) return 'limited';
   if (/suspended|已被冻结|凍結/i.test(txt) && /account|账号|アカウント/i.test(txt) && p.split('/').length <= 2) return 'locked';
   if (/Something went wrong|出错了|問題が発生/i.test(txt) && !document.querySelector('article')) return 'error';
@@ -87,6 +91,24 @@ class Unhealthy(RuntimeError):
     def __init__(self, state):
         super().__init__(state)
         self.state = state
+
+
+class Stopped(RuntimeError):
+    """Automation is stopped (paused, or X stood in the way): X is not touched at all."""
+    def __init__(self, why):
+        super().__init__(why)
+        self.why = why
+
+
+# Why X must not be touched now, or None: the engine's `halted`. Asked before every page,
+# every read and every click, so nothing -- the clock, a button, an AI's call -- goes past a stop.
+GATE = {'why': lambda: None}
+
+
+def _gate():
+    why = GATE['why']()
+    if why:
+        raise Stopped(why)
 
 
 def health():
@@ -102,6 +124,7 @@ def _check():
 def me():
     """The signed-in handle (without @), or None if X is not signed in. Read off the page
     that is open when X is open already: no reload just to see who is signed in."""
+    _gate()
     if not _on_x():
         _load(X + '/home')
     # X has moved the "Profile" tab out of the side nav; the account button bottom-left
@@ -132,6 +155,7 @@ class OutOfPages(RuntimeError):
 
 
 def _load(url):
+    _gate()
     if BUDGET['pages'] is not None and b.LOADS['pages'] >= BUDGET['pages']:
         raise OutOfPages(url)
     b.go(url)
@@ -207,6 +231,7 @@ def open_page(url, fresh=False):
     on the page, else through the app; by its address only when X is not open (or the app
     will not follow). `fresh`: when already there, look at what is new -- back to the top,
     and the side bar's link asked again (X then fetches the timeline's new posts only)."""
+    _gate()
     path = _path(url)
     if _on_x():
         if _same(_here(), path):
@@ -232,6 +257,7 @@ def read(url, want, max_scrolls=8, keep=None, on_post=None, fresh=False):
     takes to read; the scroll is uneven and now and then goes back up. `on_post(post)` is
     called for each post as it is read (to like it there and then). None as `url` reads the
     page that is open."""
+    _gate()
     if url:
         open_page(url, fresh=fresh)
     _check()
@@ -333,6 +359,7 @@ SEARCH_BOX = 'input[data-testid="SearchBox_Search_Input"]'
 def _search_box(query, latest):
     """Search the way a person does: in the search box (the side bar's, or Explore's), sent,
     then the Latest tab. True when the results are open."""
+    _gate()
     if not _on_x():
         return False
     box = '!!document.querySelector(%s)' % json.dumps(SEARCH_BOX)
@@ -409,6 +436,7 @@ def _tag(sid, testid):
 
 def _press(sid, testid):
     """A person's click on that post's button."""
+    _gate()
     if not _tag(sid, testid):
         return False
     human.sleep(human.think())
@@ -443,6 +471,7 @@ def _norm(s):
 
 
 def _send(button='tweetButton'):
+    _gate()
     scope = '[role="dialog"] ' if b.js(DIALOG_OPEN) else ''
     sel = scope + '[data-testid="%s"]' % button
     ok = b.wait_for('(() => { const e = document.querySelector(%s) || document.querySelector(\'[data-testid="tweetButtonInline"]\');'
@@ -607,6 +636,7 @@ def follow(handle, dry_run=False, here=False):
         human.sleep(random.uniform(1.5, 5))
     b.js('window.scrollTo({top: 0, behavior: "smooth"})')
     human.sleep(human.think() + 0.8)
+    _gate()
     b.click('[data-testid="primaryColumn"] [data-testid="%s"]' % state)
     ok = bool(b.wait_for('(%s) === "following"' % find, 8))
     _check()
