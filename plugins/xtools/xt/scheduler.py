@@ -5,6 +5,7 @@ import time
 import traceback
 
 from . import browser, db, engine, env, human, x
+from . import i18n
 from .i18n import msg, of, tr
 
 _RUNNING = {'job': None, 'since': None}
@@ -27,6 +28,8 @@ def run_job(name, fn, *args):
     _RUNNING.update(job=name, since=time.time())
     try:
         return {'ok': True, 'result': fn(*args)}
+    except x.Stopped as e:
+        return {'ok': False, 'error': i18n.render(e.why) if e.why else tr('已停下')}
     except x.Unhealthy as e:
         engine.on_unhealthy(e.state)
         return {'ok': False, 'error': e.state}

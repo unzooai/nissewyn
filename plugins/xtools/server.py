@@ -35,6 +35,22 @@ JOBS = {
 }
 
 
+# Jobs that open X. Started by hand (the page, an AI's call) they wait for a stop to end and
+# keep apart from the last time X was opened: pressing "run" again and again is not a person.
+ON_X = {'radar', 'mentions', 'session', 'measure'}
+X_SPACING = 10 * 60
+
+
+def _x_refusal():
+    why = engine.halted()
+    if why:
+        return tr('已停下,不上 X:{why}', why=i18n.render(why))
+    wait = X_SPACING - (time.time() - (db.kv_get('last_x_visit') or 0))
+    if wait > 0:
+        return tr('刚上过 X,{n} 分钟后再试', n=max(1, round(wait / 60)))
+    return None
+
+
 def _post_view(r):
     r = dict(r)
     r['parts'] = json.loads(r['parts'] or '[]')
@@ -205,6 +221,11 @@ def handle_post(path, body):
         job = JOBS.get(body.get('job'))
         if not job:
             return {'ok': False, 'error': 'unknown job'}
+        if body.get('job') in ON_X:
+            refused = _x_refusal()
+            if refused:
+                return {'ok': False, 'error': refused}
+            db.kv_set('last_x_visit', time.time())
         return background(*job)
     if path == '/api/posts/publish':
         return background('发一条原创', engine.publish_due, int(body['id']))
