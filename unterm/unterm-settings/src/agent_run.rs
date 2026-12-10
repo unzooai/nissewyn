@@ -280,6 +280,11 @@ fn governed_prompt(browser_profile: Option<&str>, helper: bool) -> String {
         prompt.push(' ');
         prompt.push_str(&plugins);
     }
+    let connectors = super::connectors::prompt();
+    if !connectors.is_empty() {
+        prompt.push(' ');
+        prompt.push_str(&connectors);
+    }
     if !helper {
         prompt.push(' ');
         prompt.push_str(HELPERS_PROMPT);
@@ -336,10 +341,13 @@ fn governed_servers(helper: bool) -> Result<Vec<super::plugins::McpMount>, Strin
         let mut args = vec!["mcp-trim".to_string(), "--keep".to_string(), AGENT_BROWSER_TOOLS.join(","), "--".to_string()];
         args.push(unzoo.display().to_string());
         args.extend(["--mcp".to_string(), "stdio".into(), "--client".into(), super::browser::client()]);
-        servers.push(mount("unzoo", cli, args));
+        servers.push(mount("unzoo", cli.clone(), args));
     }
     // The plugins the person turned on, with their own tools.
     servers.extend(super::plugins::mcp_servers());
+    // The services the person connected, each through the CLI's bridge,
+    // which holds the key so the agent never does.
+    servers.extend(super::connectors::mcp_servers(&cli));
     Ok(servers)
 }
 

@@ -510,6 +510,21 @@ export function createMockProvider(): WorkspaceProvider {
       async forgetTellRule() {
         throw new Error(t("演示版没有本机运行时"));
       },
+      async connectors() {
+        return [];
+      },
+      async connectConnector() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async testConnector() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async enableConnector() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async disconnectConnector() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
       async proxy() {
         throw new Error(t("演示版没有本机运行时"));
       },

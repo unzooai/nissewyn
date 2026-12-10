@@ -21,6 +21,12 @@ mod lang;
 mod legacy;
 mod mcp_stdio;
 mod mcp_trim;
+
+#[derive(Debug, clap::Args, Clone)]
+pub struct ConnectorStdioCommand {
+    /// The connector's id, as Settings › Connectors set it up.
+    pub id: String,
+}
 mod output;
 mod policy;
 mod provider;
@@ -339,6 +345,12 @@ enum SubCommand {
     McpTrim(mcp_trim::McpTrimCommand),
 
     #[command(
+        name = "connector-stdio",
+        about = "Run a connected service (Settings › Connectors) as an MCP stdio server. Holds the service's key, so the agent that starts it never sees it."
+    )]
+    ConnectorStdio(ConnectorStdioCommand),
+
+    #[command(
         name = "api-agent",
         about = "Run Nissewyn's built-in OpenAI/Anthropic-compatible API agent over stream-json."
     )]
@@ -470,6 +482,7 @@ fn main() -> Result<()> {
         SubCommand::SetupAi(cmd) => run_setup_ai(cmd, opts.json),
         SubCommand::McpStdio(cmd) => run_mcp_stdio(cmd),
         SubCommand::McpTrim(cmd) => mcp_trim::run(cmd),
+        SubCommand::ConnectorStdio(cmd) => unterm_settings::connectors::run_stdio(&cmd.id),
         SubCommand::ApiAgent(cmd) => api_agent::run(cmd),
         SubCommand::Quit(cmd) => quit::run(cmd, opts.json),
         SubCommand::Update(cmd) => update::run(cmd, opts.json),

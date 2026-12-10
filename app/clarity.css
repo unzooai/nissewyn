@@ -28500,3 +28500,39 @@ body {
   font-size: 13px;
   cursor: pointer;
 }
+
+/* Settings › Capabilities › Connectors */
+.clients-list li.connector-form {
+  display: grid;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.connector-actions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.connector-about {
+  color: var(--clarity-soft);
+  font-size: 12px;
+}
+
+.connector-form .proxy-note a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--clarity-blue);
+}
+
+.clients-list li.connector-add > svg {
+  color: var(--clarity-soft);
+}
+
+@media (max-width: 640px) {
+  .clients-list li:not(.connector-form) {
+    flex-wrap: wrap;
+  }
+}
