@@ -464,6 +464,32 @@ export type RuntimeTellClue = RuntimeTellRule & { count: number };
 export type RuntimeTellRules = { rules: RuntimeTellRule[]; clues: RuntimeTellClue[] };
 
 /**
+ * 连接器：把人的在线服务（GitHub、Linear、Notion…）作为工具给受管智能体。
+ * 密钥存在系统凭据库，智能体拿不到：它们启动的是替它们拿着密钥的桥。
+ */
+export type RuntimeConnectorField = { key: string; label: string; placeholder: string };
+export type RuntimeConnector = {
+  id: string;
+  name: string;
+  about: string;
+  kind: "remote" | "local";
+  custom: boolean;
+  secretLabel: string;
+  secretUrl: string | null;
+  secretHelp: string | null;
+  /** 本地服务要的程序（npx、uvx）。 */
+  needs: string | null;
+  fields: RuntimeConnectorField[];
+  values: Record<string, string>;
+  connected: boolean;
+  enabled: boolean;
+  server: string;
+};
+export type RuntimeConnectorConnect =
+  | { id: string; secret: string; fields: Record<string, string> }
+  | { id: "custom"; name: string; url: string; secret: string };
+
+/**
  * 整个应用的代理：后台服务启动的一切（终端、智能体、插件、git、安装）都走它。
  * off 不用；auto 跟着这台电脑的系统代理（Clash 等）；manual 用填的地址。
  */
@@ -620,6 +646,13 @@ export interface RuntimeTaskPort {
   tellRules(): Promise<RuntimeTellRules>;
   /** 忘掉一类事的规则和线索。 */
   forgetTellRule(kind: string): Promise<void>;
+  /** 连接器：在线服务作为智能体的工具。 */
+  connectors(): Promise<RuntimeConnector[]>;
+  /** 先测试，能列出工具才保存；返回工具名。 */
+  connectConnector(change: RuntimeConnectorConnect): Promise<string[]>;
+  testConnector(id: string): Promise<string[]>;
+  enableConnector(id: string, enabled: boolean): Promise<void>;
+  disconnectConnector(id: string): Promise<void>;
   /** 整个应用的代理设置。 */
   proxy(): Promise<RuntimeProxy>;
   setProxy(change: RuntimeProxyChange): Promise<void>;

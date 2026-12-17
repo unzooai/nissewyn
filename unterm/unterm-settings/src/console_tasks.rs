@@ -2733,6 +2733,7 @@ mod tests {
 
     #[test]
     fn standing_helpers_are_tasks_that_keep_their_conversation() {
+        let _env = crate::test_env::EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("UNTERM_STATE_DIR", dir.path());
         std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
