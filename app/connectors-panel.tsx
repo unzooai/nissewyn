@@ -87,8 +87,21 @@ export function ConnectorsPanel({
   }, [runtime]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let live = true;
+    runtime.connectors().then(
+      (connectors) => {
+        if (!live) return;
+        setList(connectors);
+        setError(null);
+      },
+      (failure) => {
+        if (live) setError(message(failure));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [runtime]);
 
   function openForm(connector: RuntimeConnector | null) {
     setOpen(connector ? connector.id : "custom");

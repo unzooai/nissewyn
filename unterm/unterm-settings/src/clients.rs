@@ -310,9 +310,9 @@ mod tests {
             )
             .unwrap();
         }
-        std::env::set_var("UNTERM_BUILTIN_SKILLS", builtin.path());
-        std::env::set_var("UNTERM_STATE_DIR", state.path());
         with_home(|home| {
+            std::env::set_var("UNTERM_BUILTIN_SKILLS", builtin.path());
+            std::env::set_var("UNTERM_STATE_DIR", state.path());
             let cli = "/opt/unzoo-one/unterm-cli";
             std::fs::create_dir_all(home.join(".claude/skills/unzoo-browser")).unwrap();
             std::fs::write(home.join(".claude/skills/unzoo-browser/SKILL.md"), "mine").unwrap();
@@ -341,8 +341,6 @@ mod tests {
             std::fs::create_dir_all(home.join(".cursor")).unwrap();
             assert!(set("cursor", cli, true).unwrap().get("skills").is_none());
         });
-        std::env::remove_var("UNTERM_BUILTIN_SKILLS");
-        std::env::remove_var("UNTERM_STATE_DIR");
     }
 
     #[test]

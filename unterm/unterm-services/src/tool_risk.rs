@@ -639,8 +639,7 @@ mod tests {
 
     #[test]
     fn a_plugins_tools_carry_the_risk_its_manifest_declared() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        let dir = crate::test_env::IsolatedEnv::new();
         std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
         std::fs::write(
             dir.path().join(PLUGIN_RISKS_FILE),
@@ -659,13 +658,11 @@ mod tests {
         // Not a plugin, not known: still None.
         assert_eq!(classify("mcp__plugin_gone__x", &none, None), None);
         assert_eq!(classify("mcp__other__x", &none, None), None);
-        std::env::remove_var("UNTERM_STATE_DIR");
     }
 
     #[test]
     fn a_connectors_tools_are_judged_by_its_patterns() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        let dir = crate::test_env::IsolatedEnv::new();
         std::fs::create_dir_all(dir.path().join("connectors")).unwrap();
         std::fs::write(
             dir.path().join(CONNECTOR_RISKS_FILE),
@@ -681,7 +678,6 @@ mod tests {
         assert_eq!(classify("mcp__conn_stripe__list_customers", &none, None), Some(Risk::Read));
         assert_eq!(classify("mcp__conn_stripe__create_refund", &none, None), Some(Risk::Financial));
         assert_eq!(classify("mcp__conn_gone__x", &none, None), None);
-        std::env::remove_var("UNTERM_STATE_DIR");
     }
     use super::*;
 
