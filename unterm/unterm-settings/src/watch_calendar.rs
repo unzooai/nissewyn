@@ -9,7 +9,6 @@
 //! which is right for a person's own calendar; UTC times are exact.
 //! All-day events have no start to be early for and are left out.
 
-use std::convert::TryFrom;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -30,44 +29,53 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EXPANSION: usize = 20_000;
 
 /// Fetch the calendar's text, following a few redirects.
+///
+/// reqwest, like the rest of this crate since `http_req` was dropped: a
+/// network error there could take the whole release process down.
 pub fn fetch(url: &str) -> Result<String> {
-    use http_req::request::{Method, Request};
-    use http_req::uri::Uri;
+    use std::io::Read;
     let mut url = url.trim().to_string();
     if let Some(rest) = url.strip_prefix("webcal://") {
         url = format!("https://{rest}");
     }
-    for _ in 0..4 {
-        let uri = Uri::try_from(url.as_str()).with_context(|| "not a calendar address".to_string())?;
-        let mut body = Vec::new();
-        let response = Request::new(&uri)
-            .method(Method::GET)
-            .header("User-Agent", "calendar-reader/1.0")
-            .header("Accept", "text/calendar, */*")
-            .connect_timeout(Some(Duration::from_secs(10)))
-            .read_timeout(Some(Duration::from_secs(30)))
-            .timeout(Duration::from_secs(45))
-            .send(&mut body)
-            .map_err(|e| anyhow!("could not read the calendar: {e}"))?;
-        let status = u16::from(response.status_code());
-        if (300..400).contains(&status) {
-            let next = response.headers().get("Location").ok_or_else(|| anyhow!("the calendar moved without saying where"))?;
-            url = if next.starts_with("http") { next.to_string() } else { bail!("the calendar moved somewhere unreadable") };
-            continue;
-        }
-        if status != 200 {
-            bail!("the calendar address answered {status}");
-        }
-        if body.len() > MAX_BYTES {
-            bail!("the calendar is too large to read");
-        }
-        let text = String::from_utf8_lossy(&body).into_owned();
-        if !text.contains("BEGIN:VCALENDAR") {
-            bail!("that address is not a calendar (iCal) feed");
-        }
-        return Ok(text);
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("not a calendar address");
     }
-    bail!("the calendar address redirects too often")
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::limited(4))
+        .build()
+        .context("could not prepare to read the calendar")?;
+    let response = client
+        .get(&url)
+        .header("User-Agent", "calendar-reader/1.0")
+        .header("Accept", "text/calendar, */*")
+        .send()
+        .map_err(|e| {
+            if e.is_redirect() {
+                anyhow!("the calendar address redirects too often")
+            } else {
+                anyhow!("could not read the calendar: {e}")
+            }
+        })?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        bail!("the calendar address answered {status}");
+    }
+    let mut body = Vec::new();
+    response
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| anyhow!("could not read the calendar: {e}"))?;
+    if body.len() > MAX_BYTES {
+        bail!("the calendar is too large to read");
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    if !text.contains("BEGIN:VCALENDAR") {
+        bail!("that address is not a calendar (iCal) feed");
+    }
+    Ok(text)
 }
 
 /// Lines of an iCalendar text, unfolded, split into (name, params, value).

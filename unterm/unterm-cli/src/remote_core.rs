@@ -134,12 +134,23 @@ pub fn build_ssh_tunnel_args(
         args.push("-p".to_string());
         args.push(port.to_string());
     }
+    args.push("--".to_string());
     args.push(target.to_string());
     args
 }
 
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 fn probe_remote_core(target: &str, ssh_port: Option<u16>) -> Result<(u16, String)> {
-    let mut cmd = Command::new("ssh");
+    let mut cmd = hidden_command("ssh");
     if let Some(port) = ssh_port {
         cmd.arg("-p").arg(port.to_string());
     }
@@ -186,7 +197,7 @@ pub fn run(cmd: RemoteCoreCommand, json_out: bool) -> Result<()> {
             let local_port = pick_local_port(local_port)?;
             let name = sanitize_name(name.as_deref().unwrap_or(&target));
             let ssh_args = build_ssh_tunnel_args(&target, ssh_port, local_port, remote_port);
-            let child = Command::new("ssh")
+            let child = hidden_command("ssh")
                 .args(&ssh_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -207,10 +218,28 @@ pub fn run(cmd: RemoteCoreCommand, json_out: bool) -> Result<()> {
             let dir = records_dir()?;
             std::fs::create_dir_all(&dir)?;
             let path = dir.join(format!("{name}.json"));
-            std::fs::write(&path, serde_json::to_string_pretty(&record)?)?;
+            let body = serde_json::to_string_pretty(&record)?;
+            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                f.write_all(body.as_bytes())?;
+            }
+            #[cfg(not(unix))]
+            std::fs::write(&tmp, &body)?;
+            std::fs::rename(&tmp, &path)?;
 
+            let mut redacted = record.clone();
+            redacted.token = "***".to_string();
             if json_out {
-                println!("{}", serde_json::to_string_pretty(&record)?);
+                println!("{}", serde_json::to_string_pretty(&redacted)?);
             } else {
                 println!(
                     "Attached remote Core '{}' -> {} (ssh pid {})",
@@ -236,7 +265,14 @@ pub fn run(cmd: RemoteCoreCommand, json_out: bool) -> Result<()> {
             }
             records.sort_by(|a, b| a.name.cmp(&b.name));
             if json_out {
-                println!("{}", serde_json::to_string_pretty(&records)?);
+                let redacted: Vec<RemoteCoreRecord> = records
+                    .into_iter()
+                    .map(|mut r| {
+                        r.token = "***".to_string();
+                        r
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&redacted)?);
             } else if records.is_empty() {
                 println!("No active Remote Core SSH tunnels.");
             } else {
@@ -264,8 +300,9 @@ pub fn run(cmd: RemoteCoreCommand, json_out: bool) -> Result<()> {
                         .stderr(Stdio::null())
                         .status();
                     #[cfg(windows)]
-                    let _ = Command::new("taskkill")
+                    let _ = hidden_command("taskkill")
                         .args(["/F", "/PID", &rec.tunnel_pid.to_string()])
+                        .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();

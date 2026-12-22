@@ -4,24 +4,23 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Unterm V2 brand ("Agent Inbox"): the product's own deep blue-grey
-        // tile, cream prompt ink and the amber state dot — the terminal that
-        // tells you its status, worn by its site. Semantic tokens so the
-        // whole site re-themes from this one block; the old names stay so
-        // every existing class keeps working (green/teal now read amber).
+        // Unterm v0.75 Liquid Obsidian × SoloMD Warm Tangerine palette:
+        // deep warm obsidian canvas (#0e0e0c), luminous tangerine primary
+        // accent (#ff9f40) that stays crisp on dark surfaces and high-contrast
+        // behind dark CTA text, and warm apricot highlights (#ffb86c).
         notion: {
-          bg: "#14161b",         // page background — the logo tile, one step deeper
-          surface: "#1c1f26",    // cards — a clear step up from bg for contrast
-          sunken: "#0f1115",     // inset panels / code wells
-          ink: "#ece9e2",        // headings + primary text — the prompt's cream
-          muted: "#b3b1aa",      // secondary text (readable, not faint)
-          faint: "#84827c",      // tertiary / captions
-          border: "#2a2e37",     // cool soft hairline
-          borderStrong: "#3d424e",
-          green: "#e8b34b",      // primary accent / fills — the amber state dot
-          teal: "#f0c46e",       // brighter accent text / hover
-          blue: "#8fb7e8",       // links / highlight
-          selbg: "#262a33",      // selection / soft highlight bg
+          bg: "#0e0e0c",         // page background — Liquid Obsidian
+          surface: "#171614",    // cards — refined obsidian surface
+          sunken: "#0a0a09",     // inset panels / code wells
+          ink: "#f4f1ea",        // headings + primary text — warm parchment
+          muted: "#a8a29e",      // secondary text — stone neutral
+          faint: "#78716c",      // tertiary / captions
+          border: "#262420",     // subtle warm hairline
+          borderStrong: "#3a3631",
+          green: "#ff9f40",      // primary accent / CTA fill — luminous warm tangerine
+          teal: "#ffb86c",       // hover / bright accent text — warm apricot
+          blue: "#fb923c",       // links / secondary warm highlight
+          selbg: "#211f1c",      // selection / soft highlight bg
         },
       },
       fontFamily: {

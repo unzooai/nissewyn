@@ -44,9 +44,13 @@ function targetForUA(
   const tag = v;
   const bare = v.replace(/^v/, "");
   const semver = bare.split(".").length === 2 ? `${bare}.0` : bare;
+  // Always pin the GitHub path to `download/${tag}` rather than `latest/download`:
+  // if the site built before the newest GitHub Release finished publishing, `tag`
+  // is the previous release while `latest` moves to the new one, and mixing
+  // `latest/download` with a `${tag}` filename immediately 404s.
   const dlPrefix = useAtomgit
     ? `${ATOMGIT_BASE}/download/${tag}`
-    : `${BASE}/latest/download`;
+    : `${BASE}/download/${tag}`;
   const pageFallback = useAtomgit
     ? `${ATOMGIT_BASE}/tag/${tag}`
     : `${BASE}/latest`;
@@ -78,7 +82,7 @@ function targetForUA(
 
 export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   const url = new URL(ctx.request.url);
-  const v = url.searchParams.get("v") || "v0.72.0";
+  const v = url.searchParams.get("v") || "v0.76.2";
   const mirror = url.searchParams.get("mirror");
   // Primary download button (/api/download?v=...) always serves GitHub Releases;
   // only the dedicated China mirror button (?mirror=atomgit or ?cn=1) uses AtomGit.

@@ -216,7 +216,7 @@ function show(name) {
   $("back").classList.toggle("hidden", name !== "thread");
   $("stop").classList.add("hidden");
   $("text").placeholder = name === "thread" ? t("Say more…") : t("Ask for something…");
-  if (name === "home") $("heading").textContent = (overview && overview.product) || "Unzoo One";
+  if (name === "home") $("heading").textContent = (overview && overview.product) || "Unterm";
   if (name === "pair") $("heading").textContent = t("Pair this phone");
 }
 
@@ -258,7 +258,7 @@ async function refreshHome() {
   canAct = overview.can_act !== false;
   $("dot").classList.remove("off");
   if (view.name === "home") {
-    $("heading").textContent = overview.product || "Unzoo One";
+    $("heading").textContent = overview.product || "Unterm";
     $("composer").classList.toggle("hidden", !canAct);
     renderNeeds();
     renderList();
@@ -266,7 +266,7 @@ async function refreshHome() {
   const needs = (overview.approvals || []).length + (overview.confirmations || []).length + (overview.handovers || []).length;
   if (needs > lastNeeds && navigator.vibrate) navigator.vibrate([120, 60, 120]);
   lastNeeds = needs;
-  document.title = (needs ? "(" + needs + ") " : "") + (overview.product || "Unzoo One");
+  document.title = (needs ? "(" + needs + ") " : "") + (overview.product || "Unterm");
 }
 
 function renderNeeds() {

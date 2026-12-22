@@ -186,6 +186,18 @@ fn request_graphics(window: Arc<Window>, width: u32, height: u32) -> anyhow::Res
 /// If the surface will not configure, say so rather than falling back: the
 /// fallback exists for "this machine's GPU stack does not work", and this
 /// process has already proved that it does.
+fn preferred_present_mode(capabilities: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    #[cfg(target_os = "windows")]
+    if capabilities
+        .present_modes
+        .contains(&wgpu::PresentMode::Mailbox)
+    {
+        return wgpu::PresentMode::Mailbox;
+    }
+    let _ = capabilities;
+    wgpu::PresentMode::AutoVsync
+}
+
 fn surface_on(
     shared: SharedGpu,
     window: Arc<Window>,
@@ -213,8 +225,8 @@ fn surface_on(
             format,
             width: width.max(1),
             height: height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
+            present_mode: preferred_present_mode(&capabilities),
+            desired_maximum_frame_latency: 1,
             alpha_mode: capabilities.alpha_modes[0],
             view_formats: vec![],
         },
@@ -278,10 +290,10 @@ fn attach_backdrop(live: &mut Live, shared: &SharedGpu, format: wgpu::TextureFor
             format,
             width: live.width,
             height: live.height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: preferred_present_mode(&capabilities),
             alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
         },
     );
     if let Some(error) = pollster::block_on(shared.device.pop_error_scope()) {
@@ -294,12 +306,172 @@ fn attach_backdrop(live: &mut Live, shared: &SharedGpu, format: wgpu::TextureFor
     }
     live.surface = surface;
     live.composition = Some(composition);
+    live.present_mode = preferred_present_mode(&capabilities);
     live.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
     live.mica = true;
     log::info!("mica: the frame shows Mica Alt");
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn attach_backdrop(live: &mut Live, shared: &SharedGpu, format: wgpu::TextureFormat) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let capabilities = live.surface.get_capabilities(&shared.adapter);
+    let alpha_mode = if capabilities
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+    {
+        wgpu::CompositeAlphaMode::PostMultiplied
+    } else if capabilities
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+    {
+        wgpu::CompositeAlphaMode::PreMultiplied
+    } else {
+        log::info!("vibrancy: Metal surface has no transparent alpha mode; keeping opaque frame");
+        return;
+    };
+
+    let Ok(handle) = live.window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    let ns_view = appkit.ns_view.as_ptr() as *mut AnyObject;
+    if ns_view.is_null() {
+        return;
+    }
+
+    // Reconfigure the wgpu surface with alpha before attaching the AppKit
+    // behind-window blur view so the first frame composites cleanly.
+    shared.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    live.surface.configure(
+        &shared.device,
+        &wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: live.width,
+            height: live.height,
+            present_mode: preferred_present_mode(&capabilities),
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 1,
+        },
+    );
+    live.present_mode = preferred_present_mode(&capabilities);
+    if let Some(error) = pollster::block_on(shared.device.pop_error_scope()) {
+        log::info!("vibrancy: surface reconfigure failed ({error}); keeping opaque frame");
+        return;
+    }
+
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![ns_view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+        let _: () = msg_send![ns_window, setOpaque: false];
+        let _: () = msg_send![ns_window, setBackgroundColor: clear];
+
+        // Force dark vibrant appearance so NSVisualEffectView renders rich
+        // smoked-obsidian glass regardless of macOS system light/dark mode.
+        let name_bytes = b"NSAppearanceNameVibrantDark\0";
+        let ns_name: *mut AnyObject = msg_send![
+            class!(NSString),
+            stringWithUTF8String: name_bytes.as_ptr() as *const std::ffi::c_char
+        ];
+        if !ns_name.is_null() {
+            let appearance: *mut AnyObject =
+                msg_send![class!(NSAppearance), appearanceNamed: ns_name];
+            if !appearance.is_null() {
+                let _: () = msg_send![ns_window, setAppearance: appearance];
+            }
+        }
+
+        // Ensure the CAMetalLayer hosted by winit's view is non-opaque so
+        // alpha pixels reveal the NSVisualEffectView behind it.
+        let layer: *mut AnyObject = msg_send![ns_view, layer];
+        if !layer.is_null() {
+            let _: () = msg_send![layer, setOpaque: false];
+        }
+
+        let superview: *mut AnyObject = msg_send![ns_view, superview];
+        if !superview.is_null() {
+            // Subclass NSVisualEffectView once so `hitTest:` always returns nil.
+            // Without this, AppKit reordering NSThemeFrame subviews during
+            // minimize/deminiaturize or Space switches can place the backdrop
+            // view ahead of winit's view and swallow every mouse click.
+            static BACKDROP_CLASS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let cls_ptr = *BACKDROP_CLASS.get_or_init(|| {
+                extern "C" fn hit_test_passthrough(
+                    _this: *mut AnyObject,
+                    _cmd: objc2::runtime::Sel,
+                    _point: objc2_foundation::NSPoint,
+                ) -> *mut AnyObject {
+                    std::ptr::null_mut()
+                }
+                let name = std::ffi::CString::new("UntermBackdropView").unwrap();
+                let existing = objc2::ffi::objc_getClass(name.as_ptr());
+                if !existing.is_null() {
+                    return existing as usize;
+                }
+                let super_cls = class!(NSVisualEffectView) as *const objc2::runtime::AnyClass
+                    as *mut objc2::runtime::AnyClass;
+                let pair = objc2::ffi::objc_allocateClassPair(super_cls, name.as_ptr(), 0);
+                if pair.is_null() {
+                    return super_cls as usize;
+                }
+                let types = std::ffi::CString::new("@@:{CGPoint=dd}").unwrap();
+                let _ = objc2::ffi::class_addMethod(
+                    pair,
+                    objc2::sel!(hitTest:),
+                    std::mem::transmute::<
+                        extern "C" fn(
+                            *mut AnyObject,
+                            objc2::runtime::Sel,
+                            objc2_foundation::NSPoint,
+                        ) -> *mut AnyObject,
+                        unsafe extern "C-unwind" fn(),
+                    >(hit_test_passthrough),
+                    types.as_ptr(),
+                );
+                objc2::ffi::objc_registerClassPair(pair);
+                pair as usize
+            }) as *const objc2::runtime::AnyClass;
+
+            let bounds: objc2_foundation::NSRect = msg_send![superview, bounds];
+            let effect_alloc: *mut AnyObject = msg_send![cls_ptr, alloc];
+            let effect: *mut AnyObject = msg_send![effect_alloc, initWithFrame: bounds];
+            if !effect.is_null() {
+                // NSViewWidthSizable (2) | NSViewHeightSizable (16) = 18
+                let _: () = msg_send![effect, setAutoresizingMask: 18usize];
+                // NSVisualEffectMaterialHUDWindow (13): deep smoked obsidian glass
+                let _: () = msg_send![effect, setMaterial: 13isize];
+                // NSVisualEffectBlendingModeBehindWindow (0)
+                let _: () = msg_send![effect, setBlendingMode: 0isize];
+                // NSVisualEffectStateActive (1): stay luminous even when unfocused
+                let _: () = msg_send![effect, setState: 1isize];
+                // NSWindowBelow (-1): place directly behind winit's Metal view
+                let _: () = msg_send![
+                    superview,
+                    addSubview: effect,
+                    positioned: -1isize,
+                    relativeTo: ns_view
+                ];
+                let _: () = msg_send![effect, release];
+            }
+        }
+    }
+
+    live.alpha_mode = alpha_mode;
+    live.mica = true;
+    log::info!("vibrancy: macOS Liquid Obsidian behind-window smoked glass enabled");
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn attach_backdrop(_live: &mut Live, _shared: &SharedGpu, _format: wgpu::TextureFormat) {}
 
 /// Bring one backend all the way up, or say why it cannot come up.
@@ -396,10 +568,10 @@ fn try_backend(
             format,
             width: width.max(1),
             height: height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: preferred_present_mode(&capabilities),
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
         },
     );
     if let Some(error) = pollster::block_on(device.pop_error_scope()) {
@@ -984,7 +1156,10 @@ impl WindowState {
             startup_first_frame_marked: false,
             startup_terminal_content_marked: false,
             preedit: crate::ime::Preedit::default(),
+            #[cfg(target_os = "macos")]
             last_ime_event: None,
+            #[cfg(target_os = "macos")]
+            ime_source_switched_at: None,
             search: None,
             bells_seen: 0,
             bell_at: None,
@@ -1058,6 +1233,7 @@ impl WindowState {
             tabs: unterm_engine::next_core::tabs::TabRegistry::new(),
             tab_id: None,
             drag: None,
+            active_selection: None,
             swallow_left_after_secondary: false,
             secondary_gesture: crate::mouse::SecondaryGesture::default(),
             selected: None,
@@ -1145,6 +1321,10 @@ struct WindowState {
     tab_id: Option<usize>,
     /// The selection being dragged out, if one is.
     drag: Option<crate::select::Drag>,
+    /// The completed selection retained after mouse release so the user sees
+    /// what is selected and can press Backspace/Delete, Cmd+X, paste, or type
+    /// directly to replace it.
+    active_selection: Option<unterm_engine::next_core::selection::Selection>,
     /// Whether the rest of the current left-button gesture is spoken for.
     ///
     /// A Ctrl+Left press consumed as a macOS secondary click swallows its own
@@ -1219,10 +1399,15 @@ struct WindowState {
     startup_terminal_content_marked: bool,
     /// Text an input method is still composing, not yet the shell's.
     preedit: crate::ime::Preedit,
-    /// When the input method last spoke. A composition whose IME has gone
-    /// quiet is an orphan; one that talked milliseconds ago is live, and
-    /// winit hands us KeyboardInput alongside Ime events either way.
+    /// When the input method last spoke (macOS orphan-preedit detection after
+    /// an input-source switch).
+    #[cfg(target_os = "macos")]
     last_ime_event: Option<std::time::Instant>,
+    /// When macOS reported a keyboard input-source switch while `preedit` was
+    /// non-empty. Only a switch followed by silence clears marked text — never
+    /// a user pausing >2s to browse or page through IME candidates.
+    #[cfg(target_os = "macos")]
+    ime_source_switched_at: Option<std::time::Instant>,
     /// The open search, if there is one.
     search: Option<crate::search::Search>,
     /// How many bells the pane had rung when we last drew.
@@ -1452,6 +1637,10 @@ struct Live {
     /// The composition tree the surface presents through, when the frame is
     /// see-through for Mica. Dropped after the surface that uses it.
     composition: Option<crate::win_chrome::Composition>,
+    /// The surface present mode chosen for this window's adapter/platform
+    /// (e.g. `Mailbox` on Windows, `AutoVsync` elsewhere) so resize/reconfigure
+    /// never silently downgrades it.
+    present_mode: wgpu::PresentMode,
     /// How the surface's alpha reaches the compositor: `PreMultiplied`
     /// behind Mica, the platform's default otherwise.
     alpha_mode: wgpu::CompositeAlphaMode,
@@ -1548,14 +1737,14 @@ impl App {
             .map(str::to_string);
         let shape = crate::terminal::Shape::from_config(config);
         let settings = unterm_services::settings::Settings::from_config(config);
-        // 12px either side and 8 above and below, in logical pixels: text
-        // that starts 6px from the frame reads cramped next to Windows
-        // Terminal's 8 and Rio's 10. A configured value still wins.
+        // Liquid Obsidian inset breathing padding: 20px left/right and 16px
+        // top/bottom in logical pixels so terminal text sits comfortably
+        // inside the inset rounded floating obsidian canvas.
         let padding = |key: &str| {
             let default = if key.ends_with("left") || key.ends_with("right") {
-                12.0
+                20.0
             } else {
-                8.0
+                16.0
             };
             config
                 .float_of(key)
@@ -1628,17 +1817,20 @@ impl App {
                 .find_map(|key| config.str_of(key).ok().flatten())
                 .map(|value| !value.eq_ignore_ascii_case("neverprompt"))
                 .unwrap_or(true),
-            // Asked for, not assumed: the composition path has only been run
-            // where Windows offers no Mica, so it stays opt-in until it has
-            // been seen on a Windows 11 desktop.
-            backdrop: matches!(
-                config
-                    .str_of("window.backdrop")
-                    .ok()
-                    .flatten()
-                    .map(|value| value.to_ascii_lowercase()),
-                Some(ref value) if value == "mica" || value == "on" || value == "true"
-            ),
+            // On macOS, Liquid Obsidian smoked-glass vibrancy (`NSVisualEffectView`)
+            // is enabled by default unless explicitly opted out via
+            // `window.backdrop = "off"`. On Windows it remains opt-in (`mica`).
+            backdrop: match config
+                .str_of("window.backdrop")
+                .ok()
+                .flatten()
+                .map(|value| value.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("mica" | "on" | "true" | "glass" | "vibrancy") => true,
+                Some("off" | "false" | "none") => false,
+                _ => cfg!(target_os = "macos"),
+            },
             system_decorations: config
                 .bool_of("window.decorations")
                 .ok()
@@ -1711,15 +1903,17 @@ impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<Live> {
         crate::startup_trace::mark("window.start");
         let metrics = self.window.font.metrics();
-        let initial_width = metrics.width * self.initial_cols as f32
+        let initial_width = (metrics.width * self.initial_cols as f32
             + crate::sidebar::adaptive_default_width(1) * self.chrome_pt()
             + self.terminal_padding_left()
-            + self.terminal_padding_right();
-        let initial_height = self.top_bar_height()
+            + self.terminal_padding_right())
+        .max(1120.0);
+        let initial_height = (self.top_bar_height()
             + self.terminal_padding_top()
             + metrics.height * self.initial_rows as f32
             + self.status_bar_height()
-            + self.terminal_padding_bottom();
+            + self.terminal_padding_bottom())
+        .max(700.0);
         // The taskbar and Alt-Tab read this at runtime; Explorer reads the
         // resource the build script embeds. Both, so the logo is there
         // whichever way Windows asks for it.
@@ -1741,7 +1935,8 @@ impl App {
             // The custom chrome is the default; `window.decorations = true`
             // asks for the system's frame back and is finally listened to.
             .with_decorations(self.system_decorations)
-            .with_inner_size(winit::dpi::LogicalSize::new(initial_width, initial_height));
+            .with_inner_size(winit::dpi::LogicalSize::new(initial_width, initial_height))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(560.0, 360.0));
         // On macOS the custom chrome keeps the native frame: an invisible
         // title bar over our own bar, so the traffic lights, the shadow and
         // the rounded corners are the system's -- the way 0.57.4 integrated,
@@ -1750,14 +1945,17 @@ impl App {
         if !self.system_decorations {
             use winit::platform::macos::WindowAttributesExtMacOS as _;
             attributes = attributes
+                .with_transparent(true)
                 .with_decorations(true)
                 .with_titlebar_transparent(true)
                 .with_fullsize_content_view(true)
                 .with_title_hidden(true);
         }
         if let Some(saved) = &self.restore {
-            attributes = attributes
-                .with_inner_size(winit::dpi::PhysicalSize::new(saved.width, saved.height));
+            if saved.width >= 560 && saved.height >= 360 {
+                attributes = attributes
+                    .with_inner_size(winit::dpi::PhysicalSize::new(saved.width, saved.height));
+            }
             if saved.maximized {
                 if let Some((left, top, width, height)) = unterm_services::work_area() {
                     let restore_w = if saved.width > 0 && saved.width < width {
@@ -1840,7 +2038,10 @@ impl App {
         // that already holds output, one column is not a narrow view of it,
         // it is the loss of it. Stand in the same default `window_width`
         // uses until the first real `Resized` says otherwise.
-        let sized = is_drawable_size(size.width, size.height);
+        let sized = is_drawable_size(size.width, size.height)
+            && size.width >= 200
+            && size.height >= 80
+            && window.is_minimized() != Some(true);
         let (window_width, window_height) = if sized {
             (size.width as f32, size.height as f32)
         } else {
@@ -1994,6 +2195,7 @@ impl App {
         let background =
             picture.map(|image| renderer.upload_image(image.width, image.height, &image.rgba));
         crate::startup_trace::mark("background.ready");
+        let present_mode = preferred_present_mode(&surface.get_capabilities(&shared.adapter));
         let live = Live {
             window,
             surface,
@@ -2007,6 +2209,7 @@ impl App {
             width: (window_width as u32).max(1),
             height: (window_height as u32).max(1),
             composition: None,
+            present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             mica: false,
         };
@@ -2046,30 +2249,29 @@ impl App {
         // scrollbar and keyboard focus behind when another pane is clicked.
         let session_id = self.focused_session();
         self.engine.set_primary_pane(session_id);
+        let visible_panes: Vec<usize> = if placements.is_empty() {
+            if session_id == 0 {
+                Vec::new()
+            } else {
+                vec![session_id]
+            }
+        } else {
+            placements
+                .iter()
+                .map(|placement| placement.session_id)
+                .collect()
+        };
+        self.engine.set_visible_panes(&visible_panes);
         // The very number `needs_redraw` compares, read before any screen
         // is fetched so an update landing mid-draw still earns its frame.
         // This used to record a sum of per-pane snapshot revisions instead
         // — a different counter than the one compared, never equal in Core
         // mode — and every idle tick redrew the whole window forever: the
         // chronic 90%-CPU "GUI 卡" was this one line of double bookkeeping.
-        let generation = {
-            let panes: Vec<usize> = if placements.is_empty() {
-                if session_id == 0 {
-                    Vec::new()
-                } else {
-                    vec![session_id]
-                }
-            } else {
-                placements
-                    .iter()
-                    .map(|placement| placement.session_id)
-                    .collect()
-            };
-            if panes.is_empty() {
-                0
-            } else {
-                self.engine.render_generation(&panes)
-            }
+        let generation = if visible_panes.is_empty() {
+            0
+        } else {
+            self.engine.render_generation(&visible_panes)
         };
 
         let mut quads = unterm_render::quads::FrameQuads::default();
@@ -2096,13 +2298,96 @@ impl App {
                 tex_bottom: uv[3],
             });
         }
+        // Liquid Obsidian Inset Floating Canvas: fill the terminal viewport's
+        // outer shell with smoked-glass `chrome.surface`, then carve an inset
+        // rounded dark-obsidian canvas card with a 1px specular glass rim.
+        {
+            let metrics = self.window.font.metrics();
+            let pt = self.chrome_pt();
+            let chrome = self.chrome();
+            let shell_left = self.dock_width(metrics);
+            let shell_top = self.top_bar_height();
+            let shell_right = (window_width - self.git_panel_width_for(window_width)).max(shell_left);
+            let shell_bottom = (self.window_height() - self.status_bar_height()).max(shell_top);
+            let shell_w = (shell_right - shell_left).max(0.0);
+            let shell_h = (shell_bottom - shell_top).max(0.0);
+            if shell_w > 0.0 && shell_h > 0.0 {
+                quads.backgrounds.push(unterm_render::quads::Quad {
+                    left: shell_left,
+                    top: shell_top,
+                    width: shell_w,
+                    height: shell_h,
+                    color: self.frame_surface(chrome.surface),
+                });
+                let margin = self.canvas_inset_margin();
+                if placements.len() > 1 {
+                    // Multi-Pane Liquid Obsidian Split Mode: each split pane
+                    // lives inside its own independent rounded obsidian glass
+                    // card separated by a clean smoked-glass gutter.
+                    let pane_r = (10.0 * pt).round();
+                    for placement in &placements {
+                        let (px, py, pw, ph) =
+                            self.split_card_rect(placement, &placements, window_width);
+                        let is_focused = placement.session_id == session_id;
+                        let rim = if is_focused {
+                            let mut c = chrome.focus_rail;
+                            c[3] = if chrome.is_light { 0.68 } else { 0.62 };
+                            c
+                        } else {
+                            chrome.selected_outline
+                        };
+                        let border = if is_focused { 1.5 } else { 1.0 };
+                        quads.backgrounds.extend(unterm_render::rounded::panel(
+                            px - border,
+                            py - border,
+                            pw + border * 2.0,
+                            ph + border * 2.0,
+                            pane_r + border,
+                            rim,
+                        ));
+                        quads.backgrounds.extend(unterm_render::rounded::panel(
+                            px,
+                            py,
+                            pw,
+                            ph,
+                            pane_r,
+                            self.window.colors.background,
+                        ));
+                    }
+                } else {
+                    let canvas_left = shell_left + margin;
+                    let canvas_top = shell_top + (margin * 0.5).round();
+                    let canvas_w = (shell_w - margin * 2.0).max(1.0);
+                    let canvas_h = (shell_h - margin * 1.5).max(1.0);
+                    let canvas_r = (11.0 * pt).round();
+                    // 1px specular glass rim around the inset obsidian canvas
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        canvas_left - 1.0,
+                        canvas_top - 1.0,
+                        canvas_w + 2.0,
+                        canvas_h + 2.0,
+                        canvas_r + 1.0,
+                        chrome.selected_outline,
+                    ));
+                    // Deep obsidian floating canvas interior
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        canvas_left,
+                        canvas_top,
+                        canvas_w,
+                        canvas_h,
+                        canvas_r,
+                        self.window.colors.background,
+                    ));
+                }
+            }
+        }
         let cursor = self.cursor_style;
         let solid_cursor = self.cursor_is_solid();
         let blink = self.blink_phase();
         let mut screen_blink = (false, false);
         let mut terminal_has_content = false;
         for placement in &placements {
-            let Ok(snapshot) = self.engine.read_styled_screen(placement.session_id) else {
+            let Ok(snapshot) = self.engine.styled_screen(placement.session_id) else {
                 continue;
             };
             // The screen can be bigger than the space it is drawn in for a
@@ -2110,8 +2395,11 @@ impl App {
             // and nothing below stops at the pane's edge on its own. Unclipped,
             // those rows land on the status bar and those columns on the pane
             // beside it.
-            let snapshot = crate::terminal::clip_to_grid(&snapshot, placement.cols, placement.rows)
-                .unwrap_or(snapshot);
+            let snapshot = match crate::terminal::clip_to_grid(&snapshot, placement.cols, placement.rows)
+            {
+                Some(clipped) => std::sync::Arc::new(clipped),
+                None => snapshot,
+            };
             let background_start = quads.backgrounds.len();
             let glyph_start = quads.glyphs.len();
             let image_start = quads.inline_images.len();
@@ -2157,46 +2445,15 @@ impl App {
                 for image in &mut quads.inline_images[image_start..] {
                     image.glyph.quad.color = tint;
                 }
-            } else if placements.len() > 1 {
-                // Zero-height split-pane focus indicator: a crisp 2pt accent
-                // top line with a subtle 4pt ambient glow on the focused pane.
-                let metrics = self.window.font.metrics();
-                let pt = self.chrome_pt();
-                let chrome = self.chrome();
-                let grid_right = placement.origin.0 + placement.cols as f32 * metrics.width;
-                let max_grid_right = placements
-                    .iter()
-                    .map(|p| p.origin.0 + p.cols as f32 * metrics.width)
-                    .fold(0.0_f32, f32::max);
-                let pane_right = if (grid_right - max_grid_right).abs() <= 0.5 {
-                    self.terminal_left() + self.terminal_width()
-                } else {
-                    grid_right
-                };
-                let pane_width = (pane_right - placement.origin.0).max(0.0);
-                let bar_h = (2.0 * pt).round().max(2.0);
-                let glow_h = (4.0 * pt).round().max(2.0);
-                let mut glow = chrome.focus_rail;
-                glow[3] = 0.14;
-                quads.backgrounds.push(unterm_render::quads::Quad {
-                    left: placement.origin.0,
-                    top: placement.origin.1,
-                    width: pane_width,
-                    height: bar_h,
-                    color: chrome.focus_rail,
-                });
-                quads.backgrounds.push(unterm_render::quads::Quad {
-                    left: placement.origin.0,
-                    top: placement.origin.1 + bar_h,
-                    width: pane_width,
-                    height: glow_h,
-                    color: glow,
-                });
             }
+            // In Liquid Obsidian split-card mode, active pane focus is carried
+            // cleanly by the card's colored rounded border (`chrome.focus_rail`)
+            // rather than a flat top stripe that collides with the first text
+            // row and the top-right close button.
         }
         if placements.is_empty() {
             if session_id != 0 {
-                let Ok(snapshot) = self.engine.read_styled_screen(session_id) else {
+                let Ok(snapshot) = self.engine.styled_screen(session_id) else {
                     return;
                 };
                 self.window.mouse_modes = snapshot.mouse;
@@ -2226,12 +2483,13 @@ impl App {
             }
         }
         self.append_selection(&mut quads);
-        quads.backgrounds.extend(dividers);
+        if placements.len() <= 1 {
+            quads.backgrounds.extend(dividers);
+        }
         self.append_scrollbar(&mut quads);
         self.append_bell_flash(&mut quads);
         self.append_hovered_link(&mut quads);
         self.append_ghost_text(&mut quads);
-        self.append_preedit(&mut quads);
         self.append_search_matches(&mut quads);
         self.append_search_bar(window_width, &mut quads);
         self.append_copy_mode(&mut quads);
@@ -2240,6 +2498,7 @@ impl App {
         // Everything from here up is a panel, and a panel has to cover what
         // is behind it rather than sit in the same layer as it.
         let overlays = quads.mark();
+        self.append_preedit(&mut quads);
         self.append_inbox(window_width, &mut quads);
         self.append_git_panel(window_width, &mut quads);
         self.append_composer(window_width, &mut quads);
@@ -2319,10 +2578,13 @@ impl App {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        // Behind Mica the frame is cleared to nothing and the terminal gets
-        // its background as a quad of its own: the one surface that stays
-        // opaque, because text reads best on a solid ground.
+        // Behind Mica / macOS vibrancy the frame is cleared to transparent so
+        // the live OS blur shows through the outer smoked-glass shell. On
+        // Windows we keep a solid terminal backing quad; on macOS the inset
+        // rounded Liquid Obsidian terminal card draws its own opaque surface,
+        // leaving the 7pt smoked-glass margin visible around all four edges.
         let clear = if live.mica {
+            #[cfg(windows)]
             quads.backgrounds.insert(
                 0,
                 unterm_render::quads::Quad {
@@ -2333,6 +2595,8 @@ impl App {
                     color: self.window.colors.background,
                 },
             );
+            #[cfg(not(windows))]
+            let _ = mica_terminal;
             [0.0, 0.0, 0.0, 0.0]
         } else {
             self.window.colors.background
@@ -2382,9 +2646,9 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return false;
         };
+        let pane = self.pane_under_pointer().unwrap_or(live.session_id);
         let metrics = self.window.font.metrics();
-        let left = self.terminal_left();
-        let top = self.terminal_top();
+        let (left, top) = self.session_origin(pane);
         let column = ((self.window.pointer.0 - left).max(0.0) / metrics.width.max(1.0)) as usize;
         let row = ((self.window.pointer.1 - top).max(0.0) / metrics.height.max(1.0)) as usize;
 
@@ -2395,7 +2659,7 @@ impl App {
         };
         match crate::mouse::route(self.window.mouse_modes, kind, button, column, row, held) {
             crate::mouse::Route::ToProgram(event) => {
-                let _ = self.engine.report_mouse(live.session_id, event);
+                let _ = self.engine.report_mouse(pane, event);
                 true
             }
             crate::mouse::Route::ToTerminal => false,
@@ -2439,7 +2703,7 @@ impl App {
         let Some((session_id, _left, track_top, track)) = self.active_pane_scrollbar() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(session_id) else {
             return;
         };
         let total = snapshot.scrollback_rows + snapshot.rows;
@@ -2872,6 +3136,7 @@ impl App {
                 .is_some_and(|until| until > std::time::Instant::now()),
             // Decided once, at startup, and true for the rest of the process.
             core_local: crate::engine_backend::core_fallback_reason().is_some(),
+            update_available: crate::updates::available(),
         }
     }
 
@@ -2903,13 +3168,13 @@ impl App {
     /// you had. Drawn in the scheme's own highlight, with its own text colour,
     /// because those two were chosen together.
     fn append_selection(&mut self, quads: &mut unterm_render::quads::FrameQuads) {
-        let Some(selection) = self.window.drag.and_then(|drag| drag.selection()) else {
+        let Some(selection) = self.current_selection() else {
             return;
         };
         let Some(live) = self.window.state.as_ref() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(live.session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(live.session_id) else {
             return;
         };
 
@@ -2960,7 +3225,7 @@ impl App {
         if fresh {
             return;
         }
-        if let Err(err) = unterm_engine::SessionEngine::set_cell_pixel_size(&self.engine, size.0, size.1) {
+        if let Err(err) = self.engine.report_cell_size_async(size.0, size.1) {
             // An older Core does not know the method.
             log::debug!("could not report the cell size: {err:#}");
         }
@@ -2987,7 +3252,7 @@ impl App {
         if fresh {
             return;
         }
-        match unterm_engine::SessionEngine::set_terminal_colors(&self.engine, colors) {
+        match self.engine.report_terminal_colors_async(colors) {
             Ok(()) => self.colors_reported = Some((colors, std::time::Instant::now())),
             // An older Core does not know the method; try again later rather
             // than every tick.
@@ -3063,12 +3328,28 @@ impl App {
         }
     }
 
-    /// The left dock's own surface: see-through behind
-    /// Mica, so the backdrop is what shows there, and the chrome's tone
-    /// otherwise.
+    /// The outer Liquid Obsidian smoked-glass shell surface:
+    /// - Windows Mica Alt: fully transparent so DWM Mica shows through.
+    /// - macOS NSVisualEffectView: translucent warm smoked-obsidian tint
+    ///   (54% alpha) composited over the live behind-window blur.
+    /// - Fallback / Linux: opaque chrome surface.
     fn frame_surface(&self, surface: [f32; 4]) -> [f32; 4] {
         if self.window.state.as_ref().is_some_and(|live| live.mica) {
-            [surface[0], surface[1], surface[2], 0.0]
+            #[cfg(target_os = "macos")]
+            {
+                // Deep smoked-obsidian glass tint over NSVisualEffectView:
+                // lets desktop wallpaper & windows blur through while staying
+                // richly dark even above bright/white windows behind it.
+                if crate::chrome::is_light_surface(self.window.colors.background) {
+                    [surface[0], surface[1], surface[2], 0.72]
+                } else {
+                    [0.055, 0.053, 0.050, 0.74]
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                [surface[0], surface[1], surface[2], 0.0]
+            }
         } else {
             surface
         }
@@ -3272,6 +3553,7 @@ impl App {
                             })
                             .unwrap_or_default()
                     }),
+                    custom_title: self.window.tab_titles.contains_key(&tab),
                     agent: facts
                         .as_ref()
                         .and_then(|facts| {
@@ -3542,21 +3824,17 @@ impl App {
         };
         let scroll = self.window.tree.as_ref().map(|tree| tree.scroll).unwrap_or(0);
 
+        // Seamless Liquid Obsidian smoked-glass shell: fill from top_bar_height
+        // all the way to window_height with zero top/bottom corner gaps and no
+        // harsh vertical seam against the inset floating obsidian canvas.
+        let full_top = self.top_bar_height();
+        let full_height = (self.window_height() - full_top).max(height);
         quads.backgrounds.push(unterm_render::quads::Quad {
             left,
-            top,
+            top: full_top,
             width,
-            height,
+            height: full_height,
             color: self.frame_surface(chrome.surface),
-        });
-        // The seam, so the strip and the terminal read as two surfaces of one
-        // window rather than one surface that changed colour.
-        quads.backgrounds.push(unterm_render::quads::Quad {
-            left: left + width - 1.0,
-            top,
-            width: 1.0,
-            height,
-            color: chrome.outer_edge,
         });
 
         // The row the pointer is on lifts like the tab strip's do. In rows
@@ -3564,13 +3842,16 @@ impl App {
         // guessing one.
         if let Some(at) = self.tree_row_at(self.window.pointer.0, self.window.pointer.1) {
             if at >= scroll && at - scroll < rows.len() {
-                quads.backgrounds.push(unterm_render::quads::Quad {
-                    left,
-                    top: top + (at - scroll) as f32 * metrics.height,
-                    width: width - 1.0,
-                    height: metrics.height,
-                    color: chrome.hover_bg,
-                });
+                let pt = self.chrome_pt();
+                let inset = (4.0 * pt).round();
+                quads.backgrounds.extend(unterm_render::rounded::panel(
+                    left + inset,
+                    top + (at - scroll) as f32 * metrics.height,
+                    (width - inset * 2.0).max(1.0),
+                    metrics.height,
+                    crate::ui_tokens::CORNER_RADIUS * pt,
+                    chrome.hover_bg,
+                ));
             }
         }
 
@@ -3603,13 +3884,17 @@ impl App {
     fn sidebar_selection_fill(&self, active: bool) -> [f32; 4] {
         let chrome = self.chrome();
         if active {
+            // Neutral. The amber pill already says which row is in front;
+            // tinting the whole card amber as well turned it a muddy brown
+            // (`#5a4e42`) and spent the accent DESIGN.md keeps for attention.
             chrome.selected_bg
         } else {
             chrome.hover_bg
         }
     }
 
-    /// Fluent's selection pill at the leading edge of a row.
+    /// Liquid Obsidian glowing warm-orange selection pill, cleanly inset from
+    /// the rounded card rim so it never collides with the corner curve.
     fn append_selection_pill(
         &self,
         tile_left: f32,
@@ -3621,11 +3906,14 @@ impl App {
         let wide = (crate::ui_tokens::SELECTION_PILL_WIDTH * pt).round().max(2.0);
         let tall = (crate::ui_tokens::SELECTION_PILL_HEIGHT * pt)
             .round()
-            .min((tile_height - 4.0 * pt).max(wide));
-        let inset = (1.5 * pt).round().max(1.0);
+            .min((tile_height - 8.0 * pt).max(wide));
+        let inset = (4.0 * pt).round().max(3.0);
+        let pill_x = tile_left + inset;
+        let pill_y = (tile_top + (tile_height - tall) / 2.0).round();
+        // A crisp pill, no halo: the glow behind it only blurred its edge.
         quads.backgrounds.extend(unterm_render::rounded::panel(
-            tile_left + inset,
-            (tile_top + (tile_height - tall) / 2.0).round(),
+            pill_x,
+            pill_y,
             wide,
             tall,
             wide / 2.0,
@@ -3634,31 +3922,10 @@ impl App {
     }
 
     /// A row's second line fitted to `room`: what comes before the branch cut
-    /// at its end if it must be, the branch cut once in its middle.
+    /// at its end if it must be (keeping the `·` separator intact), the branch
+    /// cut once in its middle.
     fn fit_subtitle(&mut self, subtitle: &str, room: f32) -> String {
-        if self.chrome_width(subtitle) <= room {
-            return subtitle.to_string();
-        }
-        const MARK: &str = "\u{e0a0} ";
-        let Some(at) = subtitle.find(MARK) else {
-            return self.chrome_fit(subtitle, room);
-        };
-        let (before, branch) = (&subtitle[..at], &subtitle[at + MARK.len()..]);
-        let mark = self.chrome_width(MARK);
-        // Whatever precedes the branch keeps its words while the branch still
-        // has room for a recognisable few characters; past that it gives way.
-        let floor = self.chrome_width("feat/abc\u{2026}xyz");
-        let before = if self.chrome_width(before) + mark + floor <= room {
-            before.to_string()
-        } else {
-            self.chrome_fit(before, (room * 0.4).max(0.0))
-        };
-        let rest = room - self.chrome_width(&before) - mark;
-        let branch = crate::sidebar::fit_middle(branch, rest, &mut |text| self.chrome_width(text));
-        if branch.is_empty() {
-            return self.chrome_fit(&before, room);
-        }
-        format!("{before}{MARK}{branch}")
+        crate::sidebar::fit_subtitle(subtitle, room, &mut |text| self.chrome_width(text))
     }
 
     /// One row of the strip on its rail: the tab's icon centred, its status
@@ -3764,12 +4031,11 @@ impl App {
                 let wide = self.chrome_width(&glyph);
                 let icon_left = (left + (width - wide) / 2.0).round();
                 let icon_top = (tile_top + (tile_height - line) / 2.0 + nudge).round();
-                let color = if crate::sidebar::is_agent_icon(*icon) {
-                    let mut c = chrome.focus_rail;
-                    if !*active && !hovered {
-                        c[3] = 0.86;
-                    }
-                    c
+                // Amber only on the agent in front; a column of amber marks
+                // spent the accent on every Claude tab at once. What an agent
+                // is doing is the status badge's job, not the icon's.
+                let color = if crate::sidebar::is_agent_icon(*icon) && *active {
+                    chrome.focus_rail
                 } else if *active || hovered {
                     foreground
                 } else {
@@ -3953,7 +4219,7 @@ impl App {
         let Some(pane_id) = self.window.tabs.active_pane(tab_id) else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(pane_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(pane_id) else {
             return;
         };
         let mut tail: Vec<String> = snapshot
@@ -4045,7 +4311,7 @@ impl App {
     fn sidebar_row_bounds(&self, index: usize) -> Option<(f32, f32)> {
         let (_left, top, _width, height, _) = self.sidebar_dock()?;
         let pt = crate::chrome_font::point(self.window.scale);
-        let first = top + crate::ui_tokens::CHROME_SECTION_GAP * pt;
+        let first = top + self.sidebar_brand_height() + crate::ui_tokens::CHROME_SECTION_GAP * pt;
         let visible = self.sidebar_visible_rows()?;
         let rows = self.sidebar_rows();
         let scroll = crate::sidebar::clamp_scroll(self.window.sidebar_scroll, rows.len(), visible);
@@ -4096,8 +4362,8 @@ impl App {
         }
         let window_width = self.window.state.as_ref().map(|live| live.width).unwrap_or(800) as f32;
         let width = self.sidebar_width_now(window_width);
-        let top = self.terminal_top() - self.chrome_inset();
-        let height = self.terminal_height() + self.chrome_inset() * 2.0;
+        let top = self.top_bar_height();
+        let height = (self.window_height() - top - self.status_bar_height()).max(0.0);
         Some((0.0, top, width, height, self.sidebar_row_height()))
     }
 
@@ -4106,9 +4372,16 @@ impl App {
         (self.chrome_row_height() * crate::ui_tokens::SIDEBAR_ROW_LINES).round()
     }
 
-    /// The footer's one line of actions, with comfortable vertical margin.
+    /// The footer's height: zero on the expanded Liquid Obsidian sidebar
+    /// (where `+` lives right next to the `UNTERM` brand header and Settings
+    /// lives in the top-right menu / `⌘,`), and one compact square on the
+    /// collapsed icon rail.
     fn sidebar_footer_height(&self) -> f32 {
-        (self.chrome_row_height() + 8.0 * self.chrome_pt()).round()
+        if self.sidebar_on_rail() {
+            (self.chrome_row_height() + 8.0 * self.chrome_pt()).round()
+        } else {
+            0.0
+        }
     }
 
     /// How tall one row of the strip is. Heights follow what a row holds: a
@@ -4276,6 +4549,7 @@ impl App {
                         | crate::statusbar::SegmentKind::Proxy
                         | crate::statusbar::SegmentKind::Profile
                         | crate::statusbar::SegmentKind::Core
+                        | crate::statusbar::SegmentKind::Update
                 )
             );
         let icon = if self.window.dragging_sidebar_width || self.sidebar_grip_at(x, y) {
@@ -4302,20 +4576,40 @@ impl App {
         }
     }
 
+    fn canvas_inset_margin(&self) -> f32 {
+        (7.0 * self.chrome_pt()).round()
+    }
+
     fn terminal_padding_left(&self) -> f32 {
-        (self.terminal_padding[0] * self.window.scale).round()
+        let pt = self.chrome_pt();
+        let min_clear = self.canvas_inset_margin() + (11.0 * pt).round();
+        (self.terminal_padding[0] * self.window.scale)
+            .round()
+            .max(min_clear)
     }
 
     fn terminal_padding_right(&self) -> f32 {
-        (self.terminal_padding[1] * self.window.scale).round()
+        let pt = self.chrome_pt();
+        let min_clear = self.canvas_inset_margin() + (11.0 * pt).round();
+        (self.terminal_padding[1] * self.window.scale)
+            .round()
+            .max(min_clear)
     }
 
     fn terminal_padding_top(&self) -> f32 {
-        (self.terminal_padding[2] * self.window.scale).round()
+        let pt = self.chrome_pt();
+        let min_clear = (self.canvas_inset_margin() * 0.5).round() + (9.0 * pt).round();
+        (self.terminal_padding[2] * self.window.scale)
+            .round()
+            .max(min_clear)
     }
 
     fn terminal_padding_bottom(&self) -> f32 {
-        (self.terminal_padding[3] * self.window.scale).round()
+        let pt = self.chrome_pt();
+        let min_clear = self.canvas_inset_margin() + (8.0 * pt).round();
+        (self.terminal_padding[3] * self.window.scale)
+            .round()
+            .max(min_clear)
     }
 
     /// How tall one chrome row is: its text plus the padding above and below.
@@ -4416,10 +4710,20 @@ impl App {
     /// height stopped being right when rows took the height of what they
     /// hold -- a strip half empty still said it overflowed, drew a
     /// scrollbar, and scrolled its first project out of sight.
+    /// Height of the Liquid Obsidian brand header (`[Logo] UNTERM   +`) at the
+    /// top of the expanded left sidebar. Zero when folded to the icon rail.
+    fn sidebar_brand_height(&self) -> f32 {
+        if self.sidebar_on_rail() {
+            return 0.0;
+        }
+        let pt = crate::chrome_font::point(self.window.scale);
+        (30.0 * pt).round()
+    }
+
     fn sidebar_visible_rows(&self) -> Option<usize> {
         let (_left, top, _width, height, _row_height) = self.sidebar_dock()?;
         let pt = crate::chrome_font::point(self.window.scale);
-        let first = top + crate::ui_tokens::CHROME_SECTION_GAP * pt;
+        let first = top + self.sidebar_brand_height() + crate::ui_tokens::CHROME_SECTION_GAP * pt;
         let footer_top = top + height - self.sidebar_footer_height();
         let extents: Vec<f32> = self
             .sidebar_rows()
@@ -4436,7 +4740,7 @@ impl App {
             return None;
         }
         let pt = crate::chrome_font::point(self.window.scale);
-        let first = top + crate::ui_tokens::CHROME_SECTION_GAP * pt;
+        let first = top + self.sidebar_brand_height() + crate::ui_tokens::CHROME_SECTION_GAP * pt;
         if y < first {
             return None;
         }
@@ -4450,72 +4754,34 @@ impl App {
             .map(|(index, _, _)| index)
     }
 
-    /// 0 = new session, 1 = the shell picker, 2 = settings — one row,
-    /// three zones. Pure geometry: the footer is pinned to the bottom
-    /// edge, so no session list has to be walked to find it.
+    /// 0 = new session (`+` button next to the `UNTERM` brand header when
+    /// expanded, or pinned to the bottom of the collapsed icon rail).
+    /// Right-clicking the `+` button opens the Shell Selector.
     fn sidebar_footer_action_at(&mut self, x: f32, y: f32) -> Option<usize> {
         let (left, top, width, height, _) = self.sidebar_dock()?;
-        let row_height = self.sidebar_footer_height();
-        let footer_top = top + height - row_height;
-        if x < left || x >= left + width || y < footer_top || y >= top + height {
+        if x < left || x >= left + width || y < top || y >= top + height {
             return None;
         }
-        // The rail's footer is one square: a new session.
+        // The rail's footer is one square at the bottom: a new session.
         if self.sidebar_on_rail() {
-            return Some(0);
+            let row_height = self.sidebar_footer_height();
+            let footer_top = top + height - row_height;
+            return (y >= footer_top && y < top + height).then_some(0);
         }
+        // Expanded sidebar: `+` sits cleanly on the trailing edge of the
+        // `[Logo] UNTERM` brand header row.
         let pt = crate::chrome_font::point(self.window.scale);
-        let inset = crate::ui_tokens::CHROME_PANEL_INSET * pt;
-        if x < left + inset || x >= left + width - inset {
-            return None;
-        }
-        let footer_left = left + inset;
-        let footer_width = (width - inset * 2.0).max(0.0);
-        let pad_y = (5.0 * pt).round();
-        let pill_h = (row_height - pad_y * 2.0).max(1.0);
-        let (picker_left, picker_right, settings_left) =
-            self.sidebar_footer_zones(footer_left, footer_width, pill_h, pt);
-        if x >= settings_left {
-            Some(2)
-        } else if x >= picker_right {
-            // The stretch between the split's dropdown and settings is
-            // just floor: a click there chose neither and does nothing.
-            None
-        } else if x >= picker_left {
-            Some(1)
-        } else {
+        let side_inset = (10.0 * pt).round();
+        let brand_h = self.sidebar_brand_height();
+        let mid_y = top + (brand_h * 0.56).round();
+        let btn_size = (22.0 * pt).round().max(18.0);
+        let btn_left = left + width - side_inset - btn_size;
+        let btn_top = (mid_y - btn_size / 2.0).round();
+        if x >= btn_left && x < btn_left + btn_size && y >= btn_top && y < btn_top + btn_size {
             Some(0)
+        } else {
+            None
         }
-    }
-
-    /// Where the footer's three controls sit: `(picker_left, picker_right,
-    /// settings_left)`.
-    ///
-    /// The shell picker rides the trailing edge of the new-session label --
-    /// a split button, the way a browser's new-tab button carries its
-    /// dropdown -- rather than being parked across the row next to settings,
-    /// where it read as a control nobody could name. One function for both
-    /// hit-testing and drawing, so the two cannot drift apart.
-    fn sidebar_footer_zones(
-        &mut self,
-        footer_left: f32,
-        footer_width: f32,
-        row_height: f32,
-        pt: f32,
-    ) -> (f32, f32, f32) {
-        use unterm_services::i18n::t;
-        let square = crate::sidebar::footer_mark_width(row_height);
-        let settings_text = format!("\u{EB51}  {}", t("sidebar.settings"));
-        let settings_width = (self.chrome_width(&settings_text) + 16.0 * pt)
-            .round()
-            .max(square)
-            .min((footer_width * 0.42).max(square));
-        let settings_left = (footer_left + footer_width - settings_width)
-            .max(footer_left + square * 2.0);
-        let gap = (6.0 * pt).round();
-        let split_right = (settings_left - gap).max(footer_left + square);
-        let picker_left = (split_right - square).max(footer_left);
-        (picker_left, split_right, settings_left)
     }
 
     /// A press on the tab strip. Returns true when the strip took it.
@@ -4634,26 +4900,22 @@ impl App {
             return;
         };
         let pt = crate::chrome_font::point(self.window.scale);
-        let inset = crate::ui_tokens::CHROME_PANEL_INSET * pt;
-        let radius = crate::ui_tokens::CORNER_RADIUS * pt;
+        let inset = (10.0 * pt).round();
+        let radius = (9.0 * pt).round();
         let chrome = self.chrome();
         let foreground = self.chrome_foreground();
 
+        // Seamless Liquid Obsidian smoked-glass shell: fill from top_bar_height
+        // all the way to window_height with zero top/bottom corner gaps and no
+        // harsh vertical seam against the inset floating obsidian canvas.
+        let full_top = self.top_bar_height();
+        let full_height = (self.window_height() - full_top).max(height);
         quads.backgrounds.push(unterm_render::quads::Quad {
-            left,
-            top,
-            width,
-            height,
+            left: 0.0,
+            top: full_top,
+            width: left + width,
+            height: full_height,
             color: self.frame_surface(chrome.surface),
-        });
-        // The seam, so the strip and the terminal read as two surfaces of one
-        // window rather than one surface that changed colour.
-        quads.backgrounds.push(unterm_render::quads::Quad {
-            left: left + width - 1.0,
-            top,
-            width: 1.0,
-            height,
-            color: chrome.outer_edge,
         });
 
         // The bottom row is reserved for the actions, so the list never
@@ -4661,8 +4923,82 @@ impl App {
         let footer_height = self.sidebar_footer_height();
         let footer_reserve = top + height - footer_height;
         let rows = self.sidebar_rows();
-        let first_row = top + crate::ui_tokens::CHROME_SECTION_GAP * pt;
+        let brand_h = self.sidebar_brand_height();
+        let first_row = top + brand_h + crate::ui_tokens::CHROME_SECTION_GAP * pt;
         let visible = self.sidebar_visible_rows().unwrap_or(1);
+
+        // Liquid Obsidian Brand Header (`[Twin Glass Panes] UNTERM       +`)
+        // aligned on one crisp horizontal midline directly below the traffic lights.
+        if brand_h > 0.0 {
+            let mid_y = top + (brand_h * 0.56).round();
+            let line_h = self.window.chrome_font.metrics().height;
+            let mark_h = (15.0 * pt).round().max(12.0);
+            let mark_w = (mark_h * crate::brand::ASPECT).round().max(12.0);
+            let brand_left = left + inset + 2.0 * pt;
+            let brand_top = (mid_y - mark_h / 2.0).round();
+            let key_for = |part: u32| unterm_render::atlas::GlyphKey {
+                stack: crate::chrome_font::STACK,
+                face: usize::MAX,
+                glyph_index: u32::MAX - part,
+                pixel_size: mark_h as u32,
+            };
+            if self.window.atlas.get(key_for(0)).is_none() {
+                let mark = crate::brand::rasterize(mark_w as usize, mark_h as usize);
+                self.window.atlas.insert(key_for(0), &mark.chevron);
+                self.window.atlas.insert(key_for(1), &mark.dot);
+            }
+            let mut pane_tint = foreground;
+            pane_tint[3] *= 0.88;
+            for (part, tint) in [(0, pane_tint), (1, crate::brand::DOT_COLOR)] {
+                if let Some(slot) = self.window.atlas.get(key_for(part)) {
+                    quads.glyphs.push(unterm_render::quads::glyph_quad(
+                        slot,
+                        brand_left,
+                        brand_top + mark_h,
+                        tint,
+                        &self.window.atlas,
+                    ));
+                }
+            }
+            let mut wm_color = foreground;
+            wm_color[3] *= 0.80;
+            let wm_top = (mid_y - line_h / 2.0 - 1.5 * pt).max(top);
+            self.append_chrome(
+                "UNTERM",
+                wm_color,
+                (brand_left + mark_w + 7.0 * pt, wm_top),
+                quads,
+            );
+            // Trailing `+` New Session button aligned on the exact same midline
+            // (left-click: new session, right-click: shell selector).
+            let btn_size = (22.0 * pt).round().max(18.0);
+            let btn_left = left + width - inset - btn_size;
+            let btn_top = (mid_y - btn_size / 2.0).round();
+            let plus_hovered =
+                self.sidebar_footer_action_at(self.window.pointer.0, self.window.pointer.1)
+                    == Some(0);
+            if plus_hovered {
+                quads.backgrounds.extend(unterm_render::rounded::panel(
+                    btn_left,
+                    btn_top,
+                    btn_size,
+                    btn_size,
+                    (6.0 * pt).round(),
+                    chrome.hover_bg,
+                ));
+            }
+            let plus_w = self.chrome_width("+");
+            self.append_chrome(
+                "+",
+                if plus_hovered {
+                    chrome.focus_rail
+                } else {
+                    chrome.dim_text
+                },
+                (btn_left + ((btn_size - plus_w) / 2.0).max(0.0), wm_top),
+                quads,
+            );
+        }
 
         // Follow the selection when it moves. A strip longer than the window
         // that stays put while tabs are switched shows a list with nothing
@@ -4754,6 +5090,24 @@ impl App {
 
         let on_rail = self.sidebar_on_rail();
         let project_colors = self.window.sidebar_hues.colors(&rows, chrome.is_light);
+        // Reserve one consistent icon gutter whenever any tab shows an agent
+        // mark, so plain shell rows align vertically with agent rows instead
+        // of jutting out to the left.
+        let agent_icon_gutter = if on_rail {
+            0.0
+        } else {
+            rows.iter()
+                .filter_map(|row| match row {
+                    crate::sidebar::Row::Tab { icon, .. }
+                        if crate::sidebar::is_agent_icon(*icon) =>
+                    {
+                        Some(*icon)
+                    }
+                    _ => None,
+                })
+                .map(|icon| self.chrome_width(&icon.to_string()) + 7.0 * pt)
+                .fold(0.0_f32, f32::max)
+        };
         for (index, row_top, row_height) in self.sidebar_layout(&rows, scroll, first_row, footer_reserve) {
             let row = &rows[index];
             if on_rail {
@@ -4842,16 +5196,9 @@ impl App {
                         && self.window.pointer.1 >= tile_top
                         && self.window.pointer.1 < tile_top + tile_height;
                     if *active || hovered {
-                        if *active {
-                            quads.backgrounds.extend(unterm_render::rounded::panel(
-                                row_left - 1.0,
-                                tile_top - 1.0,
-                                row_width + 2.0,
-                                tile_height + 2.0,
-                                radius + 1.0,
-                                chrome.selected_outline,
-                            ));
-                        }
+                        // No amber rim: with the pill and a rim both in
+                        // accent, the card went back to being the loudest
+                        // shape in the window.
                         quads.backgrounds.extend(unterm_render::rounded::panel(
                             row_left,
                             tile_top,
@@ -4860,6 +5207,16 @@ impl App {
                             radius,
                             self.sidebar_selection_fill(*active),
                         ));
+                        // Delicate 1px top specular highlight bevel on active frosted glass card
+                        if *active && !chrome.is_light && row_width > radius * 2.0 {
+                            quads.backgrounds.push(unterm_render::quads::Quad {
+                                left: row_left + radius,
+                                top: tile_top,
+                                width: row_width - radius * 2.0,
+                                height: 1.0,
+                                color: [1.0, 0.98, 0.95, 0.07],
+                            });
+                        }
                     }
                     if *active {
                         let now = std::time::Instant::now();
@@ -4890,35 +5247,35 @@ impl App {
                     }
 
                     let line = self.window.chrome_font.metrics().height;
-                    let nudge = crate::ui_tokens::CHROME_TEXT_BASELINE_NUDGE * pt;
                     let line_gap = (2.0 * pt).round();
                     let (first_top, second_top) = if subtitle.is_some() {
+                        let nudge = crate::ui_tokens::CHROME_TEXT_BASELINE_NUDGE * pt;
                         let block = line * 2.0 + line_gap;
                         let first = (tile_top + (tile_height - block) / 2.0 + nudge).max(tile_top);
                         (first, Some(first + line + line_gap))
                     } else {
-                        ((tile_top + (tile_height - line) / 2.0 + nudge).max(tile_top), None)
+                        ((tile_top + (tile_height - line) / 2.0 - 0.8 * pt).max(tile_top), None)
                     };
 
-                    let mut pen = row_left + 8.0 * pt;
-                    pen = self.append_chrome(
-                        &icon.to_string(),
-                        if crate::sidebar::is_agent_icon(*icon) {
-                            let mut c = chrome.focus_rail;
-                            if !*active && !hovered {
-                                c[3] = 0.86;
-                            }
-                            c
-                        } else if *active {
+                    // Generous leading padding so content clears the inset
+                    // warm-orange selection pill cleanly. Plain shell tabs omit
+                    // the boxy `>_` glyph for ultra-clean Design D typography;
+                    // AI Agent sessions (Claude / Codex / Gemini) keep their
+                    // warm-orange agent mark.
+                    let icon_left = row_left + 13.0 * pt;
+                    if crate::sidebar::is_agent_icon(*icon) {
+                        // Amber on the row in front only (see the rail):
+                        // the badge at the row's end carries the state.
+                        let c = if *active {
+                            chrome.focus_rail
+                        } else if hovered {
                             foreground
                         } else {
                             chrome.dim_text
-                        },
-                        (pen, first_top),
-                        quads,
-                    );
-                    pen += 7.0 * pt;
-                    let text_left = pen;
+                        };
+                        self.append_chrome(&icon.to_string(), c, (icon_left, first_top), quads);
+                    }
+                    let text_left = icon_left + agent_icon_gutter;
 
                     // The row's one status mark, against the right edge of
                     // the first line: a hand asks, a spinner works, a tick
@@ -4987,154 +5344,13 @@ impl App {
             }
         }
 
-        // Two full-width actions pinned to the bottom: new session
-        // (with the shell picker on its trailing split, the way a
-        // browser's new-tab button carries its dropdown) and settings.
-        // The tab navigator moved into the chevron menu and the
-        // palette — relocated, never dropped.
+        // Collapsed icon rail keeps its single `+` button pinned at the bottom.
+        // Expanded Liquid Obsidian sidebar has `+` integrated directly into
+        // the `[Logo] UNTERM  +` brand header, leaving the bottom completely
+        // clean smoked glass.
         if on_rail {
             self.append_sidebar_rail_footer(left, width, footer_top, footer_height, quads);
-            return;
         }
-        use unterm_services::i18n::t;
-        // The footer is one chrome line, not a two-line list row.
-        let row_height = footer_height;
-        let pad_y = (5.0 * pt).round();
-        let pill_top = footer_top + pad_y;
-        let pill_h = (row_height - pad_y * 2.0).max(1.0);
-        let text_offset = ((pill_h - self.window.chrome_font.metrics().height) / 2.0
-            + crate::ui_tokens::CHROME_TEXT_BASELINE_NUDGE * pt)
-            .max(0.0);
-        let footer_left = left + inset;
-        let footer_width = (width - inset * 2.0).max(0.0);
-        quads.backgrounds.push(unterm_render::quads::Quad {
-            left: footer_left,
-            top: footer_top,
-            width: footer_width,
-            height: 1.0,
-            color: chrome.inner_highlight,
-        });
-        let hovered = self.sidebar_footer_action_at(self.window.pointer.0, self.window.pointer.1);
-        let square = crate::sidebar::footer_mark_width(pill_h);
-        let (picker_left, picker_right, settings_left) =
-            self.sidebar_footer_zones(footer_left, footer_width, pill_h, pt);
-        let main_width = (picker_left - footer_left).max(1.0);
-        let split_width = (picker_right - footer_left).max(1.0);
-        let settings_width = (footer_left + footer_width - settings_left).max(square);
-        let ink = |on: bool| if on { foreground } else { chrome.dim_text };
-
-        // Left capsule: [+ 新建会话 | ▾]
-        quads.backgrounds.extend(unterm_render::rounded::panel(
-            footer_left - 1.0,
-            pill_top - 1.0,
-            split_width + 2.0,
-            pill_h + 2.0,
-            radius + 1.0,
-            chrome.selected_outline,
-        ));
-        quads.backgrounds.extend(unterm_render::rounded::panel(
-            footer_left,
-            pill_top,
-            split_width,
-            pill_h,
-            radius,
-            chrome.group_bg,
-        ));
-        if hovered == Some(0) {
-            quads.backgrounds.extend(unterm_render::rounded::panel(
-                footer_left,
-                pill_top,
-                main_width,
-                pill_h,
-                radius,
-                chrome.hover_bg,
-            ));
-        }
-        if hovered == Some(1) {
-            quads.backgrounds.extend(unterm_render::rounded::panel(
-                picker_left,
-                pill_top,
-                square,
-                pill_h,
-                radius,
-                chrome.hover_bg,
-            ));
-        }
-        // Subtle 1px divider between "+ 新建会话" and "▾"
-        quads.backgrounds.push(unterm_render::quads::Quad {
-            left: picker_left,
-            top: pill_top + 4.0 * pt,
-            width: 1.0,
-            height: (pill_h - 8.0 * pt).max(1.0),
-            color: chrome.selected_outline,
-        });
-
-        // Right capsule: [⚙ 设置]
-        quads.backgrounds.extend(unterm_render::rounded::panel(
-            settings_left - 1.0,
-            pill_top - 1.0,
-            settings_width + 2.0,
-            pill_h + 2.0,
-            radius + 1.0,
-            chrome.selected_outline,
-        ));
-        quads.backgrounds.extend(unterm_render::rounded::panel(
-            settings_left,
-            pill_top,
-            settings_width,
-            pill_h,
-            radius,
-            if hovered == Some(2) {
-                chrome.hover_bg
-            } else {
-                chrome.group_bg
-            },
-        ));
-
-        let mut pen = footer_left + 8.0 * pt;
-        pen = self.append_chrome(
-            "+",
-            ink(hovered == Some(0)),
-            (pen, pill_top + text_offset),
-            quads,
-        );
-        pen += 5.0 * pt;
-        let new_label = self.chrome_fit(
-            &t("sidebar.new_session"),
-            (picker_left - pen - 5.0 * pt).max(0.0),
-        );
-        self.append_chrome(
-            &new_label,
-            ink(hovered == Some(0)),
-            (pen, pill_top + text_offset),
-            quads,
-        );
-        let wide = self.chrome_width("\u{25BE}");
-        let mut picker_ink = ink(hovered == Some(1));
-        if hovered != Some(1) {
-            picker_ink[3] *= 0.78;
-        }
-        self.append_chrome(
-            "\u{25BE}",
-            picker_ink,
-            (
-                picker_left + ((square - wide) / 2.0).max(0.0),
-                pill_top + text_offset + 1.0 * pt,
-            ),
-            quads,
-        );
-        let settings_label = format!("\u{EB51}  {}", t("sidebar.settings"));
-        let settings_fit = self.chrome_fit(&settings_label, (settings_width - 10.0 * pt).max(0.0));
-        let settings_text_w = self.chrome_width(&settings_fit);
-        self.append_chrome(
-            &settings_fit,
-            ink(hovered == Some(2)),
-            (
-                settings_left + ((settings_width - settings_text_w) / 2.0).max(4.0 * pt),
-                pill_top + text_offset,
-            ),
-            quads,
-        );
     }
 
     /// The line of facts about the pane in front, for the top bar.
@@ -5217,25 +5433,25 @@ impl App {
         let chrome = self.chrome();
         let foreground = self.chrome_foreground();
 
-        // Opaque even over Mica. With the frame extended into the client
-        // area, DWM draws its own minimise/maximise/close there, and a
-        // transparent bar showed them through ours -- every button twice.
-        // The backdrop shows in the strip instead.
+        // Opaque on Windows (DWM draws native caption buttons underneath if
+        // transparent). On macOS, use `frame_surface` so the entire top bar
+        // shares the live behind-window smoked-glass vibrancy seamlessly.
+        let top_bg = {
+            #[cfg(target_os = "macos")]
+            {
+                self.frame_surface(chrome.surface)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                chrome.surface
+            }
+        };
         quads.backgrounds.push(unterm_render::quads::Quad {
             left: 0.0,
             top: 0.0,
             width: window_width,
             height,
-            color: chrome.surface,
-        });
-        // A hairline under it, so the bar and the terminal read as two surfaces
-        // of one window rather than one surface with a seam.
-        quads.backgrounds.push(unterm_render::quads::Quad {
-            left: 0.0,
-            top: height - 1.0,
-            width: window_width,
-            height: 1.0,
-            color: chrome.outer_edge,
+            color: top_bg,
         });
 
         let bar = self.top_bar(window_width);
@@ -5257,41 +5473,18 @@ impl App {
         }
         let pt = self.chrome_pt();
         let radius = crate::ui_tokens::CORNER_RADIUS * pt;
+        let topbar_nudge = if cfg!(target_os = "macos") {
+            crate::ui_tokens::TOPBAR_TEXT_NUDGE
+        } else {
+            -0.8
+        };
         let text_top = ((height - self.window.chrome_font.metrics().height) / 2.0
-            + crate::ui_tokens::TOPBAR_TEXT_NUDGE * pt)
+            + topbar_nudge * pt)
             .max(0.0);
 
-        // Group the trailing action icons + menu chevron inside one quiet
-        // toolbar capsule so they read as a cohesive control cluster rather
-        // than unanchored glyphs beside the Cockpit/Proxy pills.
-        let action_bounds = bar
-            .iter()
-            .filter(|p| matches!(p.item, crate::topbar::Item::Action(_) | crate::topbar::Item::Menu))
-            .fold(None::<(f32, f32)>, |acc, p| match acc {
-                Some((l, r)) => Some((l.min(p.left), r.max(p.left + p.width))),
-                None => Some((p.left, p.left + p.width)),
-            });
-        if let Some((group_left, group_right)) = action_bounds {
-            let inset = (3.0 * pt).round();
-            let group_h = (height - inset * 2.0).max(1.0);
-            let group_w = (group_right - group_left).max(1.0);
-            quads.backgrounds.extend(unterm_render::rounded::panel(
-                group_left - 1.0,
-                inset - 1.0,
-                group_w + 2.0,
-                group_h + 2.0,
-                radius + 1.0,
-                chrome.inner_highlight,
-            ));
-            quads.backgrounds.extend(unterm_render::rounded::panel(
-                group_left,
-                inset,
-                group_w,
-                group_h,
-                radius,
-                chrome.group_bg,
-            ));
-        }
+        // Liquid Obsidian Top Bar: trailing monochrome action icons float
+        // directly on the smoked-glass top bar with soft hover-only pills
+        // (no heavy boxed container capsule).
 
         for piece in &bar {
             let is_hovered = hovered == Some(piece.item);
@@ -5345,7 +5538,9 @@ impl App {
                 let mut fill = crate::window_buttons::fill(style, button, state, chrome.is_light);
                 if button != crate::window_buttons::Button::Close {
                     if let Some(custom) = self.chrome_overrides.button_hover_background {
-                        fill = [custom[0], custom[1], custom[2], custom[3] * hover];
+                        if crate::chrome::is_light_surface(custom) == chrome.is_light {
+                            fill = [custom[0], custom[1], custom[2], custom[3] * hover];
+                        }
                     }
                 }
                 match style {
@@ -5377,7 +5572,12 @@ impl App {
                         self.chrome_overrides.button_foreground
                     };
                     if let Some(custom) = custom {
-                        color = [custom[0], custom[1], custom[2], custom[3] * color[3]];
+                        // Only honor legacy `[window_frame]` button_fg when it
+                        // actually contrasts with the active theme's surface
+                        // polarity (e.g. skip dark-mode `#cccccc` on light UI).
+                        if crate::chrome::is_light_surface(custom) != chrome.is_light {
+                            color = [custom[0], custom[1], custom[2], custom[3] * color[3]];
+                        }
                     }
                 }
                 quads.backgrounds.extend(crate::window_buttons::glyph(
@@ -5477,30 +5677,27 @@ impl App {
 
             let proxy_on = piece.item == crate::topbar::Item::Proxy
                 && unterm_services::launch_env::unterm_proxy_enabled();
-            if piece.item == crate::topbar::Item::Proxy && !piece.label.is_empty() {
-                let inset = 3.0 * pt;
-                let pill_h = height - inset * 2.0;
+            if piece.item == crate::topbar::Item::Proxy && !piece.label.is_empty() && (proxy_on || is_hovered) {
+                let inset = 4.0 * pt;
+                let pill_h = (height - inset * 2.0).max(1.0);
                 let pill_r = pill_h / 2.0;
-                let outline = if proxy_on {
-                    chrome.status_ok_outline
-                } else {
-                    chrome.selected_outline
-                };
-                quads.backgrounds.extend(unterm_render::rounded::panel(
-                    piece.left - 1.0,
-                    inset - 1.0,
-                    piece.width + 2.0,
-                    pill_h + 2.0,
-                    pill_r + 1.0,
-                    outline,
-                ));
+                if proxy_on {
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        piece.left - 1.0,
+                        inset - 1.0,
+                        piece.width + 2.0,
+                        pill_h + 2.0,
+                        pill_r + 1.0,
+                        chrome.status_ok_outline,
+                    ));
+                }
                 let mut fill = if proxy_on {
                     chrome.status_ok_bg
                 } else {
                     chrome.hover_bg
                 };
-                if is_hovered {
-                    fill[3] = (fill[3] + 0.10).min(1.0);
+                if is_hovered && proxy_on {
+                    fill[3] = (fill[3] + 0.08).min(1.0);
                 }
                 quads.backgrounds.extend(unterm_render::rounded::panel(
                     piece.left,
@@ -5545,28 +5742,84 @@ impl App {
                 // full strength, as 0.57.4 set it.
                 crate::topbar::Item::Wordmark => foreground,
                 crate::topbar::Item::Stats => chrome.dim_text,
-                // The title is context, not a label to read first: it
-                // sits below the brand and the tally in the bar's own
-                // order of voices, framed by a subtle centered pill.
+                // Liquid Obsidian Dynamic Island capsule: full-pill smoked
+                // glass with a 1px specular rim and glowing status dot.
+                // `piece.left` and `piece.width` already include the capsule
+                // padding and status dot from `topbar::layout_with_proxy`.
                 crate::topbar::Item::Title => {
-                    let pad_x = (8.0 * pt).round();
+                    let (pad_x, dot_d, dot_gap) = crate::topbar::title_island_metrics(pt);
                     let inset = (3.5 * pt).round();
                     let pill_h = (height - inset * 2.0).max(1.0);
+                    // On macOS shift +1.5pt to align with traffic lights and
+                    // inset canvas; on Windows/Linux center directly in the bar.
+                    let pill_top = if cfg!(target_os = "macos") {
+                        inset + (1.5 * pt).round()
+                    } else {
+                        ((height - pill_h) / 2.0).round()
+                    };
+                    let pill_r = pill_h / 2.0;
+                    let pill_left = piece.left;
+                    let pill_w = piece.width;
+                    let mut island_bg = self.window.colors.background;
+                    island_bg[3] = 0.88;
                     quads.backgrounds.extend(unterm_render::rounded::panel(
-                        piece.left - pad_x,
-                        inset,
-                        piece.width + pad_x * 2.0,
-                        pill_h,
-                        radius,
-                        chrome.group_bg,
+                        pill_left - 1.0,
+                        pill_top - 1.0,
+                        pill_w + 2.0,
+                        pill_h + 2.0,
+                        pill_r + 1.0,
+                        chrome.selected_outline,
                     ));
-                    let mut quiet = chrome.dim_text;
-                    if crate::topbar::native_traffic_lights()
-                        || crate::window_buttons::style() != crate::window_buttons::Style::Fluent
-                    {
-                        quiet[3] *= 0.85;
-                    }
-                    quiet
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        pill_left,
+                        pill_top,
+                        pill_w,
+                        pill_h,
+                        pill_r,
+                        island_bg,
+                    ));
+                    let dot_x = pill_left + pad_x;
+                    let dot_y = pill_top + ((pill_h - dot_d) / 2.0).round();
+                    // Quiet by default, luminous when an agent needs you
+                    // (DESIGN.md §1): the dot is muted ink until something
+                    // is waiting, and only then amber with its halo.
+                    let agent_waiting = crate::cockpit::attention_count(
+                        &unterm_services::cockpit::status::snapshot(),
+                    ) > 0;
+                    let dot_color = if agent_waiting {
+                        let halo_d = dot_d + (4.0 * pt).round();
+                        let mut halo = chrome.focus_rail;
+                        halo[3] = 0.28;
+                        quads.backgrounds.extend(unterm_render::rounded::panel(
+                            dot_x - (halo_d - dot_d) / 2.0,
+                            dot_y - (halo_d - dot_d) / 2.0,
+                            halo_d,
+                            halo_d,
+                            halo_d / 2.0,
+                            halo,
+                        ));
+                        chrome.focus_rail
+                    } else {
+                        let mut quiet = chrome.dim_text;
+                        quiet[3] *= 0.6;
+                        quiet
+                    };
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        dot_x,
+                        dot_y,
+                        dot_d,
+                        dot_d,
+                        dot_d / 2.0,
+                        dot_color,
+                    ));
+                    let text_x = dot_x + dot_d + dot_gap;
+                    let title_nudge = if cfg!(target_os = "macos") { -1.5 } else { -1.2 };
+                    let title_top = (pill_top
+                        + (pill_h - self.window.chrome_font.metrics().height) / 2.0
+                        + title_nudge * pt)
+                        .max(0.0);
+                    self.append_chrome(&text, foreground, (text_x, title_top), quads);
+                    continue;
                 }
                 crate::topbar::Item::Cockpit if cockpit_waiting => {
                     crate::cockpit::Badge::NeedsYou.color()
@@ -5576,6 +5829,11 @@ impl App {
                 _ => chrome.dim_text,
             };
             if piece.item == crate::topbar::Item::Wordmark {
+                // When the expanded sidebar already displays `[Logo] UNTERM`
+                // directly below, omit the duplicate top-left wordmark icon.
+                if self.sidebar_brand_height() > 0.0 {
+                    continue;
+                }
                 // The icon's mark, in the icon's two colours — the
                 // prompt chevron in the chrome's foreground, the status
                 // dot in the icon's amber. Same geometry the installer
@@ -5825,7 +6083,7 @@ impl App {
         let Some((session_id, left, track_top, track)) = self.active_pane_scrollbar() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(session_id) else {
             return;
         };
 
@@ -5943,7 +6201,7 @@ impl App {
         // Only the check that a window exists; the geometry below is the App's.
         self.window.state.as_ref()?;
         let session_id = self.focused_session();
-        let snapshot = self.engine.read_styled_screen(session_id).ok()?;
+        let snapshot = self.engine.styled_screen(session_id).ok()?;
         if !snapshot.cursor.visible {
             return None;
         }
@@ -6014,7 +6272,7 @@ impl App {
     fn hovered_link(&self) -> Option<(crate::links::Link, (f32, f32))> {
         let live = self.window.state.as_ref()?;
         let session_id = self.pane_under_pointer().unwrap_or(live.session_id);
-        let snapshot = self.engine.read_styled_screen(session_id).ok()?;
+        let snapshot = self.engine.styled_screen(session_id).ok()?;
         let metrics = self.window.font.metrics();
         let origin = self.session_origin(session_id);
         let (x, y) = (
@@ -6047,7 +6305,7 @@ impl App {
         // The viewport's top row, so a selection made while scrolled back stays
         // on the text it was made on rather than on whatever is there later.
         let top = session_id
-            .and_then(|session_id| self.engine.read_styled_screen(session_id).ok())
+            .and_then(|session_id| self.engine.styled_screen(session_id).ok())
             .map(|snapshot| snapshot.lines.first().map(|line| line.row).unwrap_or(0))
             .unwrap_or(0);
 
@@ -6081,7 +6339,7 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(live.session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(live.session_id) else {
             return;
         };
 
@@ -6107,7 +6365,7 @@ impl App {
     /// The columns of the non-space run around a column, on one grid row.
     fn word_bounds_at(&self, row: i64, column: usize) -> Option<(usize, usize)> {
         let live = self.window.state.as_ref()?;
-        let snapshot = self.engine.read_styled_screen(live.session_id).ok()?;
+        let snapshot = self.engine.styled_screen(live.session_id).ok()?;
         let line = snapshot.lines.iter().find(|line| line.row == row)?;
         let chars: Vec<char> = selection_row_text(&line.cells).chars().collect();
         if chars.is_empty() {
@@ -6149,7 +6407,7 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(live.session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(live.session_id) else {
             return;
         };
         let width = snapshot.cols.max(1);
@@ -6206,7 +6464,7 @@ impl App {
                 let cols = self
                     .window.state
                     .as_ref()
-                    .and_then(|live| self.engine.read_styled_screen(live.session_id).ok())
+                    .and_then(|live| self.engine.styled_screen(live.session_id).ok())
                     .map_or(1, |snapshot| snapshot.cols.max(1));
                 if forward {
                     (
@@ -6345,7 +6603,7 @@ impl App {
             Action::ScrollPageUp | Action::ScrollPageDown => {
                 let rows = self
                     .engine
-                    .read_styled_screen(session_id)
+                    .styled_screen(session_id)
                     .map(|snapshot| snapshot.rows)
                     .unwrap_or(24);
                 let page = crate::scroll::lines_for_page(rows);
@@ -6457,6 +6715,8 @@ impl App {
                 self.draw();
                 if let Some(live) = self.window.state.as_ref() {
                     crate::win_chrome::set_startup_cloak(&live.window, false);
+                    crate::win_chrome::bring_to_front(&live.window);
+                    live.window.focus_window();
                 }
             }
             Err(err) => {
@@ -6706,6 +6966,12 @@ impl App {
             return;
         };
         let session_id = live.session_id;
+        // If the user has an active selection inside the current input line,
+        // delete it first so pasting replaces the selected text like an editor.
+        if self.current_selection().is_some() {
+            let pane = self.focused_session();
+            let _ = self.delete_active_selection(pane);
+        }
         let tx = self.clipboard_tx.clone();
         crate::clipboard::run(tx, move || {
             let result = arboard::Clipboard::new()
@@ -6749,10 +7015,10 @@ impl App {
         if !crate::ghost::pane_takes_predictions(pane as u64) {
             return;
         }
-        let Some((_input, ghost)) = unterm_services::ghost_text::current_ghost(pane as u64) else {
+        let Some((input, ghost)) = unterm_services::ghost_text::current_ghost(pane as u64) else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(pane) else {
+        let Ok(snapshot) = self.engine.styled_screen(pane) else {
             return;
         };
         if !snapshot.cursor.visible {
@@ -6775,6 +7041,20 @@ impl App {
         let available = pane_cols.saturating_sub(snapshot.cursor.x);
         let ghost = crate::ghost::truncate_to_columns(&ghost, available);
         if ghost.is_empty() {
+            return;
+        }
+        let columns: usize = ghost.chars().map(|ch| {
+            let mut buf = [0u8; 4];
+            termwiz::cell::unicode_column_width(ch.encode_utf8(&mut buf), None)
+        }).sum();
+        let Some(line) = snapshot.lines.get(row) else {
+            return;
+        };
+        // The shell has echoed what the prediction is for, and is not
+        // already showing its own prediction in those cells.
+        if !crate::ghost::echo_matches(&line.cells, snapshot.cursor.x, &input)
+            || !crate::ghost::cells_are_free(&line.cells, snapshot.cursor.x, columns)
+        {
             return;
         }
         let metrics = self.window.font.metrics();
@@ -6854,7 +7134,7 @@ impl App {
             let _ = self.engine.destroy_session(session.id);
             return;
         }
-        self.window.tabs.set_active_pane(session.id);
+        self.focus_session(session.id);
         self.resize_panes();
         self.show_notice(unterm_services::i18n::t("interaction.split"));
         if let Some(live) = self.window.state.as_ref() {
@@ -6893,7 +7173,7 @@ impl App {
         for session in sessions {
             let asked = self
                 .engine
-                .read_styled_screen(session.id)
+                .styled_screen(session.id)
                 .map(|snapshot| snapshot.focus_reporting)
                 .unwrap_or(false);
             if asked {
@@ -6974,6 +7254,8 @@ impl App {
         let active_pane = self.focused_session();
         let pane_ids: Vec<u64> = sessions.iter().map(|session| session.id as u64).collect();
         let mut announcements: Vec<(u64, String)> = Vec::new();
+        let mut screen_tails: std::collections::HashMap<usize, Vec<String>> =
+            std::collections::HashMap::new();
         for session in &sessions {
             // Schedule process/manifest detection for the focused pane at normal
             // cadence and background panes at a gentler 10s cadence.
@@ -7022,6 +7304,7 @@ impl App {
                 continue;
             }
             let tail = pulse.tail.clone();
+            screen_tails.insert(session.id, tail.clone());
             if notice.revision != 0
                 && notice.revision != pulse.revision
                 && session.id != active_pane
@@ -7131,13 +7414,10 @@ impl App {
                 if status.last_signal == "process"
                     && status.state == unterm_services::cockpit::status::AgentState::Working
                 {
-                    if let Ok(pulse) =
-                        self.engine
-                            .read_pane_pulse(session.id, None, COCKPIT_TAIL_ROWS)
-                    {
+                    if let Some(tail) = screen_tails.get(&session.id) {
                         unterm_services::cockpit::status::on_screen_tail(
                             session.id as u64,
-                            &pulse.tail,
+                            tail,
                         );
                     }
                     unterm_services::cockpit::status::on_title_change(
@@ -7232,13 +7512,7 @@ impl App {
                 task_hint: status.task_hint.clone(),
             })
             .collect();
-        let _ = std::thread::Builder::new()
-            .name("cockpit-instance-publish".to_string())
-            .spawn(move || {
-                if let Err(err) = unterm_services::server_info::set_agents(agents) {
-                    log::debug!("could not publish cockpit snapshot: {err:#}");
-                }
-            });
+        unterm_services::server_info::publish_agents_async(agents);
 
         let current_instance =
             unterm_services::server_info::current_instance_id().unwrap_or_default();
@@ -7914,6 +8188,81 @@ impl App {
         self.window.drawn_revision = None;
     }
 
+    /// The active terminal selection — either currently being dragged or
+    /// retained after releasing the mouse button.
+    fn current_selection(&self) -> Option<unterm_engine::next_core::selection::Selection> {
+        self.window
+            .drag
+            .and_then(|drag| drag.selection())
+            .or(self.window.active_selection)
+    }
+
+    /// Delete the currently selected text span when it lies inside the active
+    /// input line containing the cursor (e.g. shell prompt or Claude Code /
+    /// Codex / Agy input box). Returns `true` when the selection was consumed.
+    fn delete_active_selection(&mut self, pane: usize) -> bool {
+        let Some(selection) = self.current_selection() else {
+            return false;
+        };
+        let Ok(snapshot) = self.engine.styled_screen(pane) else {
+            return false;
+        };
+        let modes = self.engine.pane_modes(pane).unwrap_or_default();
+        let Ok(cursor_row_idx) = usize::try_from(snapshot.cursor.y) else {
+            return false;
+        };
+        let Some(seq) = crate::select::selection_delete_sequence(
+            selection,
+            &snapshot.lines,
+            cursor_row_idx,
+            snapshot.cursor.x,
+            modes.application_cursor_keys,
+            modes.alt_screen_active,
+        ) else {
+            return false;
+        };
+        unterm_services::ghost_text::cancel_input(pane as u64);
+        let _ = self.engine.scroll_viewport_to(pane, isize::MAX);
+        let _ = self.engine.write_input(pane, &seq);
+        self.window.drag = None;
+        self.window.active_selection = None;
+        self.window.selected = None;
+        self.window.drawn_revision = None;
+        if let Some(live) = self.window.state.as_ref() {
+            live.window.request_redraw();
+        }
+        true
+    }
+
+    /// Move the live terminal cursor to a clicked cell when the click lands
+    /// inside the active logical input line (shell or AI CLI prompt).
+    fn move_cursor_to_click(
+        &mut self,
+        pane: usize,
+        target: unterm_engine::next_core::selection::SelectionPoint,
+    ) {
+        let Ok(snapshot) = self.engine.styled_screen(pane) else {
+            return;
+        };
+        let modes = self.engine.pane_modes(pane).unwrap_or_default();
+        let Ok(cursor_row_idx) = usize::try_from(snapshot.cursor.y) else {
+            return;
+        };
+        let Some(seq) = crate::select::cursor_move_sequence(
+            target,
+            &snapshot.lines,
+            cursor_row_idx,
+            snapshot.cursor.x,
+            modes.application_cursor_keys,
+            modes.alt_screen_active,
+        ) else {
+            return;
+        };
+        unterm_services::ghost_text::cancel_input(pane as u64);
+        let _ = self.engine.write_input(pane, &seq);
+        self.window.drawn_revision = None;
+    }
+
     fn toggle_git_panel(&mut self) {
         self.window.git_panel = match self.window.git_panel {
             Some(_) => None,
@@ -7978,20 +8327,17 @@ impl App {
         let chrome = self.chrome();
         let pointer = self.window.pointer;
 
-        quads.backgrounds.extend(unterm_render::rounded::panel(
-            left,
-            top,
-            width,
-            height,
-            self.corner_radius(),
-            chrome.surface,
-        ));
+        // Seamless Liquid Obsidian smoked-glass right dock matching the left
+        // sidebar: extends from top_bar_height to window_height with no harsh
+        // vertical seam against the inset floating obsidian terminal canvas.
+        let full_top = self.top_bar_height();
+        let full_height = (self.window_height() - full_top).max(height);
         quads.backgrounds.push(unterm_render::quads::Quad {
             left,
-            top,
-            width: 1.0,
-            height,
-            color: chrome.outer_edge,
+            top: full_top,
+            width,
+            height: full_height,
+            color: self.frame_surface(chrome.surface),
         });
         let max_cols = ((width / metrics.width.max(1.0)) as usize).saturating_sub(2).max(8);
         let fitted_heading = crate::sidebar::fit(&heading, max_cols);
@@ -8087,7 +8433,7 @@ impl App {
         let selected_tail: Vec<String> = rows
             .get(self.window.inbox_selected)
             .filter(|row| row.instance_id.is_empty() || row.instance_id == here)
-            .and_then(|row| self.engine.read_styled_screen(row.pane_id as usize).ok())
+            .and_then(|row| self.engine.styled_screen(row.pane_id as usize).ok())
             .map(|snapshot| {
                 let mut tail: Vec<String> = snapshot
                     .lines
@@ -8397,7 +8743,7 @@ impl App {
         let selected_tail_len = rows
             .get(self.window.inbox_selected)
             .filter(|row| row.instance_id.is_empty() || row.instance_id == here)
-            .and_then(|row| self.engine.read_styled_screen(row.pane_id as usize).ok())
+            .and_then(|row| self.engine.styled_screen(row.pane_id as usize).ok())
             .map(|snapshot| {
                 snapshot
                     .lines
@@ -8494,7 +8840,7 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return;
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(live.session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(live.session_id) else {
             return;
         };
         let found = crate::copy_mode::labelled(&snapshot.lines);
@@ -8618,7 +8964,7 @@ impl App {
                 let lines: Vec<String> = self
                     .window.state
                     .as_ref()
-                    .and_then(|live| self.engine.read_styled_screen(live.session_id).ok())
+                    .and_then(|live| self.engine.styled_screen(live.session_id).ok())
                     .map(|snapshot| {
                         snapshot
                             .lines
@@ -8650,7 +8996,7 @@ impl App {
     fn line_text(&self, row: usize) -> String {
         self.window.state
             .as_ref()
-            .and_then(|live| self.engine.read_styled_screen(live.session_id).ok())
+            .and_then(|live| self.engine.styled_screen(live.session_id).ok())
             .and_then(|snapshot| {
                 snapshot
                     .lines
@@ -8665,7 +9011,7 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return (0, Vec::new());
         };
-        let Ok(snapshot) = self.engine.read_styled_screen(live.session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(live.session_id) else {
             return (0, Vec::new());
         };
         let widths = snapshot
@@ -8687,7 +9033,7 @@ impl App {
     /// The text copy mode has selected.
     fn copy_mode_selection(&self, mode: &crate::copy_mode::CopyMode) -> Option<String> {
         let live = self.window.state.as_ref()?;
-        let snapshot = self.engine.read_styled_screen(live.session_id).ok()?;
+        let snapshot = self.engine.styled_screen(live.session_id).ok()?;
         let ((start_row, start_col), (end_row, end_col)) = mode.selection()?;
         let last = snapshot.lines.len().saturating_sub(1);
 
@@ -9605,7 +9951,7 @@ impl App {
             return;
         };
         if self.last_session_written.as_ref() != Some(&state) {
-            crate::session_restore::save(&state);
+            crate::session_restore::save_async(state.clone());
             self.last_session_written = Some(state);
         }
     }
@@ -9815,6 +10161,9 @@ impl App {
                     self.show_notice(reason.to_string());
                 }
             }
+            Some(crate::statusbar::SegmentKind::Update) => {
+                crate::updates::install();
+            }
             _ => {}
         }
         self.window.drawn_revision = None;
@@ -9979,6 +10328,10 @@ impl App {
     }
 
     fn resolve_settings_http_port() -> u16 {
+        let local = unterm_settings::served_port();
+        if local != 0 {
+            return local;
+        }
         let current = unterm_services::server_info::read_current();
         if current.http_port != 0 {
             return current.http_port;
@@ -9995,9 +10348,22 @@ impl App {
     }
 
     /// Open Settings (`http://127.0.0.1:{port}`), falling back to the in-window
-    /// settings palette if the local HTTP server has not started yet.
+    /// settings palette only if the local HTTP server cannot be started or the
+    /// browser cannot be launched.
     fn open_settings(&mut self) {
-        let port = Self::resolve_settings_http_port();
+        let mut port = Self::resolve_settings_http_port();
+        if port == 0 && !crate::admin::is_admin_window() {
+            // Lazy-start the local Web Settings server on demand if startup
+            // discovery didn't record a port (e.g. Windows file-lock race or
+            // Core started without an HTTP port).
+            let token = unterm_services::server_info::read_current().auth_token;
+            let token = if token.is_empty() {
+                unterm_services::server_info::read().auth_token
+            } else {
+                token
+            };
+            port = unterm_settings::start_web_settings_server(token);
+        }
         if port == 0 {
             self.open_native_settings();
             return;
@@ -10040,22 +10406,22 @@ impl App {
             .unwrap_or_else(|| locale.to_string());
         let cursor_desc = match (self.cursor_style.shape, self.cursor_style.blinking) {
             (crate::terminal::CursorShape::Block, true) => {
-                if is_zh { "闪烁方块 (Blinking Block)" } else { "Blinking Block" }
+                if is_zh { "闪烁方块" } else { "Blinking Block" }
             }
             (crate::terminal::CursorShape::Block, false) => {
-                if is_zh { "常亮方块 (Steady Block)" } else { "Steady Block" }
+                if is_zh { "常亮方块" } else { "Steady Block" }
             }
             (crate::terminal::CursorShape::Bar, true) => {
-                if is_zh { "闪烁竖线 (Blinking Bar)" } else { "Blinking Bar" }
+                if is_zh { "闪烁竖线" } else { "Blinking Bar" }
             }
             (crate::terminal::CursorShape::Bar, false) => {
-                if is_zh { "常亮竖线 (Steady Bar)" } else { "Steady Bar" }
+                if is_zh { "常亮竖线" } else { "Steady Bar" }
             }
             (crate::terminal::CursorShape::Underline, true) => {
-                if is_zh { "闪烁下划线 (Blinking Underline)" } else { "Blinking Underline" }
+                if is_zh { "闪烁下划线" } else { "Blinking Underline" }
             }
             (crate::terminal::CursorShape::Underline, false) => {
-                if is_zh { "常亮下划线 (Steady Underline)" } else { "Steady Underline" }
+                if is_zh { "常亮下划线" } else { "Steady Underline" }
             }
         };
         let scrollback_lines = Self::current_scrollback_lines();
@@ -10088,9 +10454,9 @@ impl App {
         let mut entries = vec![
             crate::palette::Entry {
                 label: if is_zh {
-                    "网络代理与 Clash 节点设置 (Proxy & Clash)".to_string()
+                    "网络代理与 Clash 节点".to_string()
                 } else {
-                    "Network Proxy & Clash Node Settings".to_string()
+                    "Network Proxy & Clash".to_string()
                 },
                 hint: proxy_hint,
                 command: crate::palette::Command::OpenProxySettings,
@@ -10112,7 +10478,7 @@ impl App {
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "界面语言 (UI Language)".to_string()
+                    "界面语言".to_string()
                 } else {
                     "UI Language".to_string()
                 },
@@ -10149,7 +10515,7 @@ impl App {
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "光标形状与闪烁 (Cursor Style)".to_string()
+                    "光标形状与闪烁".to_string()
                 } else {
                     "Cursor Style & Blink".to_string()
                 },
@@ -10158,7 +10524,7 @@ impl App {
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "历史回滚行数 (Scrollback Limit)".to_string()
+                    "历史回滚行数".to_string()
                 } else {
                     "Scrollback History Limit".to_string()
                 },
@@ -10187,25 +10553,25 @@ impl App {
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "AI 助手 MCP 接入管理 (逐项开关)".to_string()
+                    "AI 助手 MCP 接入管理".to_string()
                 } else {
-                    "AI Clients MCP Manager (Per-Client)".to_string()
+                    "AI Clients MCP Manager".to_string()
                 },
-                hint: format!("{connected_clients}/{total_clients} connected"),
+                hint: format!("{connected_clients}/{total_clients}"),
                 command: crate::palette::Command::OpenMcpClients,
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "一键配置全部本机 AI 助手 (Auto-Setup All)".to_string()
+                    "一键配置全部本机 AI 助手".to_string()
                 } else {
-                    "Auto-Configure All AI Agents (MCP)".to_string()
+                    "Auto-Configure All AI Agents".to_string()
                 },
-                hint: "Claude \u{00b7} Codex \u{00b7} Gemini \u{00b7} Agy \u{00b7} Cursor".to_string(),
+                hint: "Claude \u{00b7} Codex \u{00b7} Agy".to_string(),
                 command: crate::palette::Command::SetupAiAgents,
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "AI 自主权与安全审批级别 (Autonomy)".to_string()
+                    "AI 自主权与安全审批级别".to_string()
                 } else {
                     "AI Autonomy & Safety Guardrail".to_string()
                 },
@@ -10214,11 +10580,11 @@ impl App {
             },
             crate::palette::Entry {
                 label: if is_zh {
-                    "Git 自动检查点与一键回滚 (Checkpoints)".to_string()
+                    "Git 自动检查点与一键回滚".to_string()
                 } else {
-                    "Git Checkpoints & 1-Click Rollback".to_string()
+                    "Git Checkpoints & Rollback".to_string()
                 },
-                hint: "git stash / rollback".to_string(),
+                hint: "git stash".to_string(),
                 command: crate::palette::Command::OpenCheckpoints,
             },
             crate::palette::Entry {
@@ -10655,12 +11021,8 @@ impl App {
             let _ = std::fs::write(&path, default_conf);
         }
         let target = path.display().to_string();
-        if let Err(err) = crate::links::open_file_location(&target, None) {
-            log::warn!("could not open {target}: {err}");
-            self.show_notice(format!("unterm.conf: {target}"));
-        } else {
-            self.show_notice(format!("unterm.conf \u{00b7} {target}"));
-        }
+        crate::links::open_file_location_async(target.clone(), None);
+        self.show_notice(format!("unterm.conf \u{00b7} {target}"));
     }
 
     fn read_proxy_json() -> serde_json::Value {
@@ -11146,7 +11508,7 @@ impl App {
             }));
         }
         let target = path.display().to_string();
-        let _ = crate::links::open_file_location(&target, None);
+        crate::links::open_file_location_async(target.clone(), None);
         self.show_notice(format!("proxy.json \u{00b7} {target}"));
     }
 
@@ -12774,7 +13136,14 @@ impl App {
             summary.record_sample(&status.agent, &sample, outcome);
         }
 
+        let budget = crate::telemetry::configured_daily_budget_usd();
+        let budget_alert = summary.budget_alert(budget);
+
         let mut entries = Vec::new();
+        let total_hint = match &budget_alert {
+            Some(alert) if alert.level != crate::telemetry::BudgetLevel::Normal => alert.badge(),
+            _ => "Live cross-session summary".to_string(),
+        };
         entries.push(crate::palette::Entry {
             label: if is_zh {
                 format!(
@@ -12791,9 +13160,38 @@ impl App {
                     summary.agents.len()
                 )
             },
-            hint: "Live cross-session summary".to_string(),
+            hint: total_hint,
             command: crate::palette::Command::Nothing,
         });
+        if let Some(alert) = &budget_alert {
+            entries.push(crate::palette::Entry {
+                label: match alert.level {
+                    crate::telemetry::BudgetLevel::Exceeded => {
+                        if is_zh {
+                            format!("⛔ 已超出每日费用预算：{}", alert.badge())
+                        } else {
+                            format!("⛔ Daily budget exceeded: {}", alert.badge())
+                        }
+                    }
+                    crate::telemetry::BudgetLevel::Warning => {
+                        if is_zh {
+                            format!("⚠ 接近每日费用预算上限：{}", alert.badge())
+                        } else {
+                            format!("⚠ Approaching daily budget: {}", alert.badge())
+                        }
+                    }
+                    crate::telemetry::BudgetLevel::Normal => {
+                        if is_zh {
+                            format!("✓ 今日预算水位：{}", alert.badge())
+                        } else {
+                            format!("✓ Daily budget status: {}", alert.badge())
+                        }
+                    }
+                },
+                hint: "UNTERM_DAILY_BUDGET_USD".to_string(),
+                command: crate::palette::Command::Nothing,
+            });
+        }
         for agent in &summary.agents {
             entries.push(crate::palette::Entry {
                 label: format!("  ✦ {} ({} panes)", agent.agent, agent.sessions_seen),
@@ -12802,6 +13200,39 @@ impl App {
             });
         }
         self.window.palette = Some(crate::palette::Palette::new(entries));
+        self.window.drawn_revision = None;
+    }
+
+    fn open_prompt_templates_palette(&mut self) {
+        let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
+        let user_path = unterm_protocol::state_path("prompts.json");
+        let templates = crate::prompts::load_all_templates(user_path.as_deref(), is_zh);
+        let entries: Vec<crate::palette::Entry> = templates
+            .into_iter()
+            .map(|tpl| crate::palette::Entry {
+                label: tpl.title,
+                hint: if tpl.hint.is_empty() {
+                    "~/.unterm/prompts.json".to_string()
+                } else {
+                    tpl.hint
+                },
+                command: crate::palette::Command::InsertPromptTemplate { text: tpl.prompt },
+            })
+            .collect();
+        self.window.palette = Some(crate::palette::Palette::new(entries));
+        self.window.drawn_revision = None;
+    }
+
+    fn insert_prompt_template(&mut self, text: &str) {
+        let pane = self.focused_session();
+        let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
+        let _ = self.engine.scroll_viewport_to(pane, isize::MAX);
+        let _ = self.engine.write_input(pane, text);
+        self.show_notice(if is_zh {
+            "\u{2713} 已插入 Prompt 模板到当前输入框（按 Enter 发送）".to_string()
+        } else {
+            "\u{2713} Inserted prompt template into active pane (press Enter to send)".to_string()
+        });
         self.window.drawn_revision = None;
     }
 
@@ -12977,25 +13408,26 @@ impl App {
             height: self.terminal_height(),
             color: [0.02, 0.02, 0.02, 0.82],
         });
-        let fill = mix(
-            self.window.colors.background,
-            self.window.colors.foreground,
-            0.10,
-        );
+        let chrome = self.chrome();
+        let fill = if chrome.is_light {
+            mix(self.window.colors.background, [1.0, 1.0, 1.0, 1.0], 0.72)
+        } else {
+            [0.095, 0.091, 0.086, 0.97]
+        };
         self.append_flyout(left, top, card_width, card_height, fill, quads);
 
         let fg = self.window.colors.foreground;
         let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
         let title = unterm_services::i18n::branded(if is_zh {
-            "\u{25C6} 手机扫码远程监控与审批 (Pocket Unterm)"
+            "\u{2726} 手机扫码远程监控与审批 · Unterm Pocket"
         } else {
-            "\u{25C6} Pocket Unterm Mobile Remote"
+            "\u{2726} Pocket Unterm Mobile Remote"
         });
         crate::terminal::append_text(
             &title,
             &mut self.window.font,
             &mut self.window.atlas,
-            [0.38, 0.69, 0.94, 1.0],
+            chrome.focus_rail,
             (left + metrics.width * 2.0, top + metrics.height * 0.8),
             quads,
         );
@@ -13129,12 +13561,13 @@ impl App {
     }
 
     fn open_terminal_link(&mut self, link: &crate::links::Link) {
-        let cwd_str = self
-            .current_directory()
-            .map(|p| p.to_string_lossy().to_string());
-        if let Err(err) = crate::links::open_link_in_cwd(link, cwd_str.as_deref()) {
-            log::warn!("could not open {}: {err}", link.uri);
-        }
+        let cwd_str = if link.uri.starts_with("unterm-file://") {
+            self.current_directory()
+                .map(|p| p.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        crate::links::open_link_in_cwd_async(link.clone(), cwd_str);
     }
 
     /// The picker's rows: every theme the product ships.
@@ -13796,8 +14229,9 @@ impl App {
         self.window.tab_id = Some(tab_id);
         if let Some(pane_id) = self.window.tabs.active_pane(tab_id) {
             self.focus_session(pane_id);
+        } else {
+            self.resize_panes();
         }
-        self.resize_panes();
         self.window.drawn_revision = None;
     }
 
@@ -14356,7 +14790,7 @@ impl App {
                     Some(l) => format!("{path}:{l}"),
                     None => path,
                 };
-                let _ = crate::links::open_file_location(&loc, None);
+                crate::links::open_file_location_async(loc, None);
             }
             crate::palette::Command::OpenAgentTelemetry => self.open_agent_telemetry(),
             crate::palette::Command::SendCompactToAgent { pane_id } => {
@@ -14395,6 +14829,10 @@ impl App {
             }
             crate::palette::Command::OpenTelemetrySummary => {
                 self.open_telemetry_summary_palette()
+            }
+            crate::palette::Command::OpenPromptTemplates => self.open_prompt_templates_palette(),
+            crate::palette::Command::InsertPromptTemplate { text } => {
+                self.insert_prompt_template(&text)
             }
             crate::palette::Command::ConfirmSafePaste { pane_id, text } => {
                 self.perform_paste_input(pane_id, &text)
@@ -14927,9 +15365,13 @@ impl App {
             return false;
         };
         let metrics = self.window.font.metrics();
-        let left = self.terminal_left();
-        let width = self.terminal_width();
-        let top = (live.height as f32 - self.status_bar_height() - metrics.height)
+        let window_width = live.width as f32;
+        let margin = self.canvas_inset_margin();
+        let shell_left = self.dock_width(metrics);
+        let shell_right = (window_width - self.git_panel_width_for(window_width)).max(shell_left);
+        let left = (shell_left + margin).min(window_width);
+        let width = (shell_right - margin - left).max(0.0);
+        let top = (live.height as f32 - self.status_bar_height() - margin - metrics.height)
             .max(self.terminal_top());
         if self.window.pointer.0 < left
             || self.window.pointer.0 >= left + width
@@ -15194,7 +15636,7 @@ impl App {
         quads: &mut unterm_render::quads::FrameQuads,
     ) {
         let scale = self.window.scale.max(0.5);
-        let radius = (8.0 * scale).round();
+        let radius = (14.0 * scale).round();
         let ease = self
             .window
             .flyout_opened_at
@@ -15207,21 +15649,22 @@ impl App {
         let top = top + lift_y;
         let fade = 0.72 + 0.28 * ease;
         for step in (1..=6).rev() {
-            let spread = step as f32 * 2.0 * scale;
-            let alpha = (0.035 * (7 - step) as f32 / 6.0 + 0.012) * ease;
+            let spread = step as f32 * 2.5 * scale;
+            let alpha = (0.048 * (7 - step) as f32 / 6.0 + 0.015) * ease;
             quads.backgrounds.extend(unterm_render::rounded::panel(
                 left - spread,
-                top - spread + 4.0 * scale,
+                top - spread + 5.0 * scale,
                 width + spread * 2.0,
                 height + spread * 2.0,
                 radius + spread,
                 [0.0, 0.0, 0.0, alpha],
             ));
         }
-        let mut stroke = if crate::chrome::is_light_surface(self.window.colors.background) {
-            [0.0, 0.0, 0.0, 0.10]
+        let is_light = crate::chrome::is_light_surface(self.window.colors.background);
+        let mut stroke = if is_light {
+            [0.0, 0.0, 0.0, 0.12]
         } else {
-            mix(self.window.colors.background, self.window.colors.foreground, 0.18)
+            [1.0, 0.96, 0.92, 0.14]
         };
         stroke[3] *= fade;
         quads.backgrounds.extend(unterm_render::rounded::panel(
@@ -15237,6 +15680,16 @@ impl App {
         quads.backgrounds.extend(unterm_render::rounded::panel(
             left, top, width, height, radius, card_fill,
         ));
+        // Subtle 1px top specular highlight bevel on dark smoked-glass modals
+        if !is_light && width > radius * 2.0 {
+            quads.backgrounds.push(unterm_render::quads::Quad {
+                left: left + radius,
+                top,
+                width: width - radius * 2.0,
+                height: 1.0,
+                color: [1.0, 0.97, 0.92, 0.18 * fade],
+            });
+        }
     }
 
     fn append_palette(&mut self, window_width: f32, quads: &mut unterm_render::quads::FrameQuads) {
@@ -15317,49 +15770,57 @@ impl App {
             })
             .collect();
 
-        if matches!(
+        let chrome = self.chrome();
+        let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
+        let scrim_alpha = if matches!(
             view,
             crate::palette::View::ShellSelector | crate::palette::View::Confirm
         ) {
-            // Match the old selector's dimmed stage: it reads as a modal
-            // choice, not as terminal output that happened to be highlighted.
-            // A close prompt gets it for a stronger reason -- it is the one
-            // question that must not be dismissed by habit.
-            quads.backgrounds.push(unterm_render::quads::Quad {
-                left: self.terminal_left(),
-                top: self.terminal_top(),
-                width: self.terminal_width(),
-                height: self.terminal_height(),
-                color: [0.02, 0.02, 0.02, 0.82],
-            });
-        }
-        // A Fluent flyout: an 8px card lifted off the terminal by a soft
-        // shadow and edged with a one-pixel stroke. There is no blur to draw
-        // a shadow with, so it is built from a few translucent rounded
-        // layers that grow outward and sink a little, which reads the same
-        // at the distance a shadow is seen from.
-        let fill = if view == crate::palette::View::ShellSelector {
-            [0.102, 0.102, 0.102, 1.0]
+            0.64
         } else {
-            mix(self.window.colors.background, self.window.colors.foreground, 0.10)
+            0.38
+        };
+        quads.backgrounds.push(unterm_render::quads::Quad {
+            left: self.terminal_left(),
+            top: self.terminal_top(),
+            width: self.terminal_width(),
+            height: self.terminal_height(),
+            color: [0.01, 0.01, 0.01, scrim_alpha],
+        });
+
+        // Liquid Obsidian smoked-glass modal fill
+        let fill = if chrome.is_light {
+            mix(self.window.colors.background, [1.0, 1.0, 1.0, 1.0], 0.72)
+        } else {
+            [0.095, 0.091, 0.086, 0.97]
         };
         self.append_flyout(left, top, width, height, fill, quads);
 
         let foreground = self.window.colors.foreground;
         if view == crate::palette::View::ShellSelector {
+            let title_text = if is_zh {
+                "\u{2726}  新建会话 · 选择 Shell"
+            } else {
+                "\u{2726}  New Session · Select Shell"
+            };
+            let sub_text = if is_zh {
+                "选择新标签页使用的 Shell 或配置文件"
+            } else {
+                "Choose a shell or profile for the new tab"
+            };
             crate::terminal::append_text(
-                "\u{25C6}  Select Shell / New Tab",
+                title_text,
                 &mut self.window.font,
                 &mut self.window.atlas,
-                [0.38, 0.69, 0.94, 1.0],
+                chrome.focus_rail,
                 (left + metrics.width, top),
                 quads,
             );
             crate::terminal::append_text(
-                "Choose the shell for the new tab",
+                sub_text,
                 &mut self.window.font,
                 &mut self.window.atlas,
-                mix(foreground, self.window.colors.background, 0.35),
+                chrome.dim_text,
                 (left + metrics.width, top + metrics.height),
                 quads,
             );
@@ -15368,7 +15829,7 @@ impl App {
                 top: top + metrics.height * 2.0 + metrics.height * 0.48,
                 width: (width - metrics.width * 2.0).max(0.0),
                 height: 1.0,
-                color: mix(self.window.colors.background, foreground, 0.25),
+                color: chrome.selected_outline,
             });
         } else if view == crate::palette::View::Confirm {
             // The question, then a rule, then the answers. Nothing to
@@ -15468,9 +15929,9 @@ impl App {
             quads.backgrounds.push(unterm_render::quads::Quad {
                 left: left + metrics.width * (query_cols + 1) as f32,
                 top: query_top + 2.0,
-                width: (metrics.width * 0.15).max(1.0),
+                width: (metrics.width * 0.16).max(2.0),
                 height: (metrics.height - 4.0).max(1.0),
-                color: foreground,
+                color: chrome.focus_rail,
             });
             if !palette.query.is_empty() {
                 let clear_hovered = card.clear_button_at(self.window.pointer.0, self.window.pointer.1);
@@ -15496,7 +15957,7 @@ impl App {
             }
         }
 
-        let hint_ink = self.chrome().dim_text;
+        let hint_ink = chrome.dim_text;
         for (index, (text, hint, selected)) in rows.iter().enumerate() {
             let row_top = top + metrics.height * (index + card.leading_rows) as f32;
             if *selected {
@@ -15504,23 +15965,29 @@ impl App {
                 let row_radius = crate::ui_tokens::CORNER_RADIUS * pt;
                 let row_left = left + metrics.width * 0.5;
                 let row_width = (width - metrics.width * 1.4).max(1.0);
+                let mut rim = chrome.focus_rail;
+                rim[3] = 0.36;
+                quads.backgrounds.extend(unterm_render::rounded::panel(
+                    row_left - 1.0,
+                    row_top - 0.5,
+                    row_width + 2.0,
+                    (metrics.height + 1.0).max(1.0),
+                    row_radius + 1.0,
+                    rim,
+                ));
+                let row_fill = match view {
+                    crate::palette::View::Confirm => {
+                        mix(chrome.selected_bg, chrome.focus_rail, 0.22)
+                    }
+                    _ => mix(chrome.selected_bg, chrome.focus_rail, 0.14),
+                };
                 quads.backgrounds.extend(unterm_render::rounded::panel(
                     row_left,
                     row_top + 0.5,
                     row_width,
                     (metrics.height - 1.0).max(1.0),
                     row_radius,
-                    match view {
-                        crate::palette::View::ShellSelector => [0.176, 0.176, 0.176, 1.0],
-                        // A decision's default answer has to be obvious
-                        // at a glance: this is the one that Enter takes.
-                        crate::palette::View::Confirm => {
-                            mix(self.window.colors.background, self.window.colors.foreground, 0.36)
-                        }
-                        crate::palette::View::Search => {
-                            mix(self.window.colors.background, self.window.colors.foreground, 0.24)
-                        }
-                    },
+                    row_fill,
                 ));
                 self.append_selection_pill(row_left, row_top, metrics.height, quads);
             }
@@ -15547,17 +16014,52 @@ impl App {
                 quads,
             );
             if !hint.is_empty() {
+                let pt = self.chrome_pt();
+                let cap_pad_x = (5.0 * pt).round();
+                let max_hint_right = left + width - metrics.width * 1.2 - cap_pad_x;
                 let hint_cols = crate::sidebar::columns(hint) as f32;
-                let hint_left = (left + width - metrics.width * (hint_cols + 1.5))
-                    .max(left + metrics.width * (crate::sidebar::columns(text) as f32 + 2.5));
-                crate::terminal::append_text(
-                    hint,
-                    &mut self.window.font,
-                    &mut self.window.atlas,
-                    hint_ink,
-                    (hint_left, row_top),
-                    quads,
-                );
+                let hint_w = metrics.width * hint_cols;
+                let min_hint_left = left + metrics.width * (crate::sidebar::columns(text) as f32 + 2.5);
+                let hint_left = (max_hint_right - hint_w).max(min_hint_left);
+                if hint_left + hint_w + cap_pad_x <= left + width - 4.0 {
+                    // Hardware keycap badge behind right-aligned hints / shortcuts
+                    let cap_pad_y = (2.0 * pt).round();
+                    let cap_r = (4.0 * pt).round();
+                    let cap_bg = if chrome.is_light {
+                        [0.0, 0.0, 0.0, 0.06]
+                    } else {
+                        [1.0, 1.0, 1.0, 0.06]
+                    };
+                    let cap_rim = if chrome.is_light {
+                        [0.0, 0.0, 0.0, 0.12]
+                    } else {
+                        [1.0, 1.0, 1.0, 0.12]
+                    };
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        hint_left - cap_pad_x - 1.0,
+                        row_top + cap_pad_y - 1.0,
+                        hint_w + cap_pad_x * 2.0 + 2.0,
+                        (metrics.height - cap_pad_y * 2.0 + 2.0).max(1.0),
+                        cap_r + 1.0,
+                        cap_rim,
+                    ));
+                    quads.backgrounds.extend(unterm_render::rounded::panel(
+                        hint_left - cap_pad_x,
+                        row_top + cap_pad_y,
+                        hint_w + cap_pad_x * 2.0,
+                        (metrics.height - cap_pad_y * 2.0).max(1.0),
+                        cap_r,
+                        cap_bg,
+                    ));
+                    crate::terminal::append_text(
+                        hint,
+                        &mut self.window.font,
+                        &mut self.window.atlas,
+                        if *selected { foreground } else { hint_ink },
+                        (hint_left, row_top),
+                        quads,
+                    );
+                }
             }
         }
 
@@ -15600,8 +16102,13 @@ impl App {
 
         if view == crate::palette::View::ShellSelector {
             let footer_top = top + metrics.height * (card.leading_rows + rows.len()) as f32;
+            let footer_hint = if is_zh {
+                "\u{2191}\u{2193} 移动   Enter 打开   1-9 快捷选择   Esc 关闭"
+            } else {
+                "\u{2191}\u{2193} Move   Enter Open   1-9 Quick Select   Esc Close"
+            };
             crate::terminal::append_text(
-                "\u{2191}\u{2193} move   Enter select   1-9 quick select   Esc close",
+                footer_hint,
                 &mut self.window.font,
                 &mut self.window.atlas,
                 mix(foreground, self.window.colors.background, 0.45),
@@ -15658,7 +16165,7 @@ impl App {
             return;
         }
         let session_id = self.focused_session();
-        let Ok(snapshot) = self.engine.read_styled_screen(session_id) else {
+        let Ok(snapshot) = self.engine.styled_screen(session_id) else {
             return;
         };
         let top_row = snapshot.lines.first().map(|line| line.row).unwrap_or(0);
@@ -15708,32 +16215,69 @@ impl App {
         };
         let metrics = self.window.font.metrics();
         let height = self.window.state.as_ref().map(|live| live.height).unwrap_or(0) as f32;
-        let left = self.terminal_left();
-        let width = self.terminal_width();
-        let top = (height - self.status_bar_height() - metrics.height).max(self.terminal_top());
+        let pt = self.chrome_pt();
+        let margin = self.canvas_inset_margin();
+        let shell_left = self.dock_width(metrics);
+        let shell_right = (window_width - self.git_panel_width_for(window_width)).max(shell_left);
+        let left = (shell_left + margin).min(window_width);
+        let width = (shell_right - margin - left).max(0.0);
+        let top = (height - self.status_bar_height() - margin - metrics.height).max(self.terminal_top());
+        let chrome = self.chrome();
+        let bar_bg = if chrome.is_light {
+            mix(self.window.colors.background, [1.0, 1.0, 1.0, 1.0], 0.72)
+        } else {
+            [0.095, 0.091, 0.086, 0.96]
+        };
+        // Liquid Obsidian smoked-glass search bar with 1px warm-orange top accent hairline
+        quads.backgrounds.push(unterm_render::quads::Quad {
+            left,
+            top: top - 1.0,
+            width,
+            height: 1.0,
+            color: {
+                let mut accent = chrome.focus_rail;
+                accent[3] = 0.45;
+                accent
+            },
+        });
         quads.backgrounds.push(unterm_render::quads::Quad {
             left,
             top,
-            width: width.min(window_width - left),
+            width,
             height: metrics.height,
-            color: self.window.colors.foreground,
+            color: bar_bg,
         });
-        let background = self.window.colors.background;
         let button_cells = 21usize;
         let columns = (width / metrics.width.max(1.0)).floor().max(0.0) as usize;
-        let label = crate::sidebar::fit(&label, columns.saturating_sub(button_cells + 2));
+        let max_label_cols = columns.saturating_sub(button_cells + 2);
+        let label = if crate::terminal::text_columns(&label) <= max_label_cols {
+            label
+        } else {
+            let mut kept = Vec::new();
+            let mut used = 1usize;
+            for ch in label.chars().rev() {
+                let w = crate::terminal::column_width(ch);
+                if used + w > max_label_cols {
+                    break;
+                }
+                kept.push(ch);
+                used += w;
+            }
+            kept.reverse();
+            format!("\u{2026}{}", kept.into_iter().collect::<String>())
+        };
         crate::terminal::append_text(
             &label,
             &mut self.window.font,
             &mut self.window.atlas,
-            background,
+            self.window.colors.foreground,
             (left + metrics.width, top),
             quads,
         );
 
         let has_pattern = !search.pattern.is_empty();
         let has_match = search.current().is_some();
-        let dim_ink = self.chrome().dim_text;
+        let dim_ink = chrome.dim_text;
         let buttons = [
             ("✦AI", 5usize),
             ("⌫", 3usize),
@@ -15742,19 +16286,30 @@ impl App {
             (mode, 4usize),
             ("×", 3usize),
         ];
+        let btn_radius = (4.5 * pt).round();
         let mut pen = left + width - button_cells as f32 * metrics.width;
         for (text, cells) in buttons {
             let button_width = cells as f32 * metrics.width;
-            quads.backgrounds.push(unterm_render::quads::Quad {
-                left: pen + 1.0,
-                top: top + 1.0,
-                width: (button_width - 2.0).max(0.0),
-                height: (metrics.height - 2.0).max(0.0),
-                color: self.window.colors.background,
-            });
+            let btn_bg = if text == "✦AI" && has_match {
+                let mut c = chrome.focus_rail;
+                c[3] = 0.16;
+                c
+            } else {
+                chrome.hover_bg
+            };
+            quads.backgrounds.extend(unterm_render::rounded::panel(
+                pen + 2.0,
+                top + 2.0,
+                (button_width - 4.0).max(1.0),
+                (metrics.height - 4.0).max(1.0),
+                btn_radius,
+                btn_bg,
+            ));
             let text_width = text.chars().count() as f32 * metrics.width;
             let ink = if (text == "⌫" && !has_pattern) || (text == "✦AI" && !has_match) {
                 dim_ink
+            } else if text == "✦AI" {
+                chrome.focus_rail
             } else {
                 self.window.colors.foreground
             };
@@ -15838,7 +16393,7 @@ impl App {
         // This process's own instance, not the machine's active one: with two
         // windows open, `read()` answers for whichever registered last, and
         // both titles claim to be it.
-        let instance = unterm_services::server_info::read_current().id;
+        let instance = unterm_services::server_info::current_instance_id().unwrap_or_default();
         // Inside a product the code name ("alpha") reads like a pre-release
         // label to its users; it is for agents telling windows apart, and
         // they read it from instance.list, not the title.
@@ -15880,44 +16435,53 @@ impl App {
         let Some(live) = self.window.state.as_ref() else {
             return;
         };
-        let Some((origin, metrics)) = self.preedit_origin() else {
+        let Some((origin, metrics, max_cols)) = self.preedit_layout() else {
             return;
         };
+        let visible_cols = self.window.preedit.columns().min(max_cols).max(1);
         live.window.set_ime_cursor_area(
             winit::dpi::PhysicalPosition::new(origin.0 as f64, origin.1 as f64),
             winit::dpi::PhysicalSize::new(
-                (self.window.preedit.columns().max(1) as f32 * metrics.width) as u32,
+                (visible_cols as f32 * metrics.width) as u32,
                 metrics.height as u32,
             ),
         );
     }
 
-    /// Where composed text is drawn, and the cell size it is drawn on.
-    fn preedit_origin(&self) -> Option<((f32, f32), unterm_render::quads::CellMetrics)> {
+    /// Where composed text is drawn, the cell size it is drawn on, and the
+    /// maximum column span available inside the active pane/modal.
+    fn preedit_layout(&self) -> Option<((f32, f32), unterm_render::quads::CellMetrics, usize)> {
         let metrics = self.window.font.metrics();
         if let Some(palette) = self.window.palette.as_ref() {
             if palette.view == crate::palette::View::Search {
                 let card = self.palette_card()?;
                 let query_columns = crate::terminal::text_columns(&palette.query);
+                let max_cols = ((card.width / metrics.width.max(1.0)).floor() as usize)
+                    .saturating_sub(4)
+                    .max(1);
                 return Some((
                     (
                         card.left + metrics.width * (3 + query_columns) as f32,
                         card.top + metrics.height * usize::from(palette.title.is_some()) as f32,
                     ),
                     metrics,
+                    max_cols,
                 ));
             }
         }
         if let Some(search) = self.window.search.as_ref() {
-            let height = self.window.state.as_ref()?.height as f32;
+            let state = self.window.state.as_ref()?;
+            let height = state.height as f32;
             let top = (height - self.status_bar_height() - metrics.height).max(self.terminal_top());
             let columns = crate::terminal::text_columns(&search.pattern);
+            let max_cols = ((self.terminal_width() / metrics.width.max(1.0)).floor() as usize).max(1);
             return Some((
                 (
                     self.terminal_left() + metrics.width * (9 + columns) as f32,
                     top,
                 ),
                 metrics,
+                max_cols,
             ));
         }
         if let Some(composer) = self.window.composer.as_ref() {
@@ -15929,13 +16493,17 @@ impl App {
             let shown = composer.queued().len().min(MAX_COMPOSER_ROWS);
             let row_top = metrics.height * (2 + shown + 1) as f32;
             let columns = crate::terminal::text_columns(&composer.typing);
+            let max_cols = ((width / metrics.width.max(1.0)).floor() as usize)
+                .saturating_sub(4)
+                .max(1);
             return Some((
                 (left + metrics.width * (3 + columns) as f32, row_top),
                 metrics,
+                max_cols,
             ));
         }
         let live = self.window.state.as_ref()?;
-        let snapshot = self.engine.read_styled_screen(live.session_id).ok()?;
+        let snapshot = self.engine.styled_screen(live.session_id).ok()?;
         let placement = self
             .placements()
             .into_iter()
@@ -15944,16 +16512,19 @@ impl App {
             Some(placement) => (placement.origin, placement.cols),
             None => ((self.terminal_left(), self.terminal_top()), snapshot.cols),
         };
+        let pane_cols = pane_cols.max(1);
         let cursor = (snapshot.cursor.x, snapshot.cursor.y.max(0) as usize);
+        let visible_cols = self.window.preedit.columns().min(pane_cols);
         Some((
             crate::ime::origin(
                 cursor,
                 pane_origin,
                 (metrics.width, metrics.height),
                 pane_cols,
-                self.window.preedit.columns(),
+                visible_cols,
             ),
             metrics,
+            pane_cols,
         ))
     }
 
@@ -16005,8 +16576,10 @@ impl App {
     /// our overlay is not enough -- the platform's own marked text has to
     /// go, and toggling IME off and on is the one lever winit exposes that
     /// makes AppKit discard it.
+    #[cfg(target_os = "macos")]
     fn clear_orphan_preedit(&mut self) {
         self.window.preedit = crate::ime::Preedit::default();
+        self.window.ime_source_switched_at = None;
         if let Some(live) = self.window.state.as_ref() {
             live.window.set_ime_allowed(false);
             live.window.set_ime_allowed(true);
@@ -16018,17 +16591,18 @@ impl App {
         if self.window.preedit.is_empty() {
             return;
         }
-        let Some((origin, metrics)) = self.preedit_origin() else {
+        let Some((origin, metrics, max_cols)) = self.preedit_layout() else {
             return;
         };
+        let (visible_text, visible_cols, visible_caret) = self.window.preedit.visible_slice(max_cols);
+        let text = visible_text.to_string();
         quads.backgrounds.push(unterm_render::quads::Quad {
             left: origin.0,
             top: origin.1,
-            width: self.window.preedit.columns() as f32 * metrics.width,
+            width: visible_cols as f32 * metrics.width,
             height: metrics.height,
             color: self.window.colors.foreground,
         });
-        let text = self.window.preedit.text.clone();
         let background = self.window.colors.background;
         crate::terminal::append_text(
             &text,
@@ -16040,7 +16614,7 @@ impl App {
         );
         // A caret inside the composition, so a user editing what they have
         // typed so far can see where they are.
-        let caret = self.window.preedit.caret_column() as f32 * metrics.width;
+        let caret = visible_caret as f32 * metrics.width;
         quads.backgrounds.push(unterm_render::quads::Quad {
             left: origin.0 + caret,
             top: origin.1,
@@ -16048,6 +16622,33 @@ impl App {
             height: metrics.height,
             color: background,
         });
+    }
+
+    /// Deliver committed IME text either to the active modal or to the focused
+    /// PTY pane, shared by `WindowEvent::Ime(Ime::Commit)` and the Windows
+    /// subclass fallback that recovers commits `winit` drops.
+    fn commit_ime_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.window.preedit = crate::ime::Preedit::default();
+        self.window.active_selection = None;
+        if self.commit_ime_to_modal(text) {
+            self.window.drawn_revision = None;
+            if let Some(live) = self.window.state.as_ref() {
+                live.window.request_redraw();
+            }
+        } else if self.window.state.is_some() {
+            self.window.quiet_since = None;
+            crate::statsbar::note_user_input();
+            let pane = self.focused_session();
+            let _ = self.engine.scroll_viewport_to(pane, isize::MAX);
+            if self.engine.write_input(pane, text).is_ok() {
+                crate::ghost::observe_text(pane as u64, text);
+            }
+            self.window.pending_input_redraw_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(4));
+        }
     }
 
     /// The lines between split panes.
@@ -16293,36 +16894,31 @@ impl App {
         if placements.len() < 2 {
             return Vec::new();
         }
-        let metrics = self.window.font.metrics();
+        let pt = self.chrome_pt();
+        let window_width = self.window_width();
         let Some(active) = self.window.tab_id.and_then(|tab| self.window.tabs.active_pane(tab)) else {
             return Vec::new();
         };
-        let max_grid_right = placements
-            .iter()
-            .map(|placement| placement.origin.0 + placement.cols as f32 * metrics.width)
-            .fold(f32::NEG_INFINITY, f32::max);
+        let btn_size = (20.0 * pt).round().max(18.0);
+        let inset_x = (6.0 * pt).round();
+        let inset_y = (6.0 * pt).round();
         placements
-            .into_iter()
-            // 0.57.4 intentionally shows exactly one close affordance: on the
-            // active pane.  A button on every pane leaves an X floating in the
-            // middle of a left/right split and reads as a misplaced control.
+            .iter()
+            // Show exactly one close affordance on the active split pane card.
             .filter(|placement| placement.session_id == active)
             .map(|placement| {
-                let grid_right = placement.origin.0 + placement.cols as f32 * metrics.width;
-                let pane_right = if (grid_right - max_grid_right).abs() <= 0.5 {
-                    self.terminal_left() + self.terminal_width()
-                } else {
-                    grid_right
-                };
-                let button_width = metrics.width * 3.0;
-                let button_height = metrics.height;
+                let (card_left, card_top, card_w, _card_h) =
+                    self.split_card_rect(placement, &placements, window_width);
+                let card_right = card_left + card_w;
+                let left = (card_right - inset_x - btn_size).max(card_left + 2.0);
+                let top = card_top + inset_y;
                 (
                     placement.session_id,
-                    (pane_right - button_width).max(0.0),
-                    placement.origin.1 - metrics.height * 0.28,
-                    button_width,
-                    button_height,
-                    pane_right,
+                    left,
+                    top,
+                    btn_size,
+                    btn_size,
+                    card_right - inset_x,
                 )
             })
             .collect()
@@ -16345,32 +16941,26 @@ impl App {
             return;
         }
         let chrome = self.chrome();
+        let pt = self.chrome_pt();
         let hovered = self.pane_close_button_at(self.window.pointer.0, self.window.pointer.1);
-        for (session_id, left, top, width, height, pane_right) in buttons {
+        for (session_id, left, top, width, height, _pane_right) in buttons {
             let hover = hovered == Some(session_id);
-            let chip = (height * 0.82).min(width * 0.82);
-            let arm = (chip * 0.22).max(3.0);
-            let center_x = (pane_right - 5.0 * self.chrome_pt() - arm).max(left + arm);
+            let center_x = left + width / 2.0;
             let center_y = top + height / 2.0;
+            let arm = (3.4 * pt).round().max(3.0);
             if hover {
-                quads.backgrounds.push(unterm_render::quads::Quad {
-                    left: center_x - chip / 2.0,
-                    top: center_y - chip / 2.0,
-                    width: chip,
-                    height: chip,
-                    color: chrome.hover_bg,
-                });
+                quads.backgrounds.extend(unterm_render::rounded::panel(
+                    left,
+                    top,
+                    width,
+                    height,
+                    (5.0 * pt).round(),
+                    chrome.hover_bg,
+                ));
             }
-            let mut color = if hover {
-                self.chrome_foreground()
-            } else {
-                self.chrome_foreground()
-            };
-            color[3] *= if hover { 0.9 } else { 0.26 };
-            // The old renderer hand-stroked the X above terminal glyphs.
-            // Using a font glyph changes its baseline and makes it sink into
-            // the first text row, which is the severe offset seen here.
-            let thick = (height / 12.0).max(1.6);
+            let mut color = self.chrome_foreground();
+            color[3] *= if hover { 0.92 } else { 0.42 };
+            let thick = (1.25 * pt).max(1.4);
             let steps = ((arm * 4.0).round() as i32).max(24);
             for step in -steps..=steps {
                 let t = step as f32 / steps as f32;
@@ -16521,6 +17111,17 @@ impl App {
         }
         let left = (pane_right - right_inset - pill_w).max(placement.origin.0 + 4.0 * pt);
         let top = placement.origin.1 + 6.0 * pt;
+        // Hover-reveal only: keep the obsidian canvas completely pure and
+        // uncluttered at rest; surface the 1-click clear pill smoothly when
+        // the pointer approaches the top-right corner of the active pane.
+        let (px, py) = self.window.pointer;
+        let near_corner = px >= left - 44.0 * pt
+            && px <= pane_right + 12.0 * pt
+            && py >= placement.origin.1 - 8.0 * pt
+            && py <= top + pill_h + 24.0 * pt;
+        if !near_corner {
+            return None;
+        }
         Some((active, left, top, pill_w, pill_h, label))
     }
 
@@ -16749,6 +17350,137 @@ impl App {
             .map(|placement| placement.session_id)
     }
 
+    /// Compute the non-overlapping rounded card rectangle `(left, top, width, height)`
+    /// for one pane in multi-pane Liquid Obsidian split mode. Outer edges match
+    /// the single-pane inset canvas identically; interior seams split cleanly
+    /// at the midpoint between adjacent pane grids with a crisp smoked-glass gutter.
+    fn split_card_rect(
+        &self,
+        placement: &crate::panes::PanePlacement,
+        placements: &[crate::panes::PanePlacement],
+        window_width: f32,
+    ) -> (f32, f32, f32, f32) {
+        let metrics = self.window.font.metrics();
+        let pt = self.chrome_pt();
+        let margin = self.canvas_inset_margin();
+        let gutter = (6.0 * pt).round();
+        let shell_left = self.dock_width(metrics);
+        let shell_top = self.top_bar_height();
+        let shell_right = (window_width - self.git_panel_width_for(window_width)).max(shell_left);
+        let shell_bottom = (self.window_height() - self.status_bar_height()).max(shell_top);
+        let outer_left = shell_left + margin;
+        let outer_right = (shell_right - margin).max(outer_left + 1.0);
+        let outer_top = shell_top + (margin * 0.5).round();
+        let outer_bottom = (shell_bottom - margin).max(outer_top + 1.0);
+
+        let gx0 = placement.origin.0;
+        let gy0 = placement.origin.1;
+        let gx1 = gx0 + placement.cols as f32 * metrics.width;
+        let gy1 = gy0 + placement.rows as f32 * metrics.height;
+
+        let min_gx0 = placements
+            .iter()
+            .map(|p| p.origin.0)
+            .fold(f32::INFINITY, f32::min);
+        let max_gx1 = placements
+            .iter()
+            .map(|p| p.origin.0 + p.cols as f32 * metrics.width)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_gy0 = placements
+            .iter()
+            .map(|p| p.origin.1)
+            .fold(f32::INFINITY, f32::min);
+        let max_gy1 = placements
+            .iter()
+            .map(|p| p.origin.1 + p.rows as f32 * metrics.height)
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let left = if (gx0 - min_gx0).abs() <= 1.0 {
+            outer_left
+        } else {
+            let neighbor_right = placements
+                .iter()
+                .filter(|o| {
+                    let oy0 = o.origin.1;
+                    let oy1 = oy0 + o.rows as f32 * metrics.height;
+                    let ox1 = o.origin.0 + o.cols as f32 * metrics.width;
+                    ox1 <= gx0 + 1.0 && oy0 < gy1 && oy1 > gy0
+                })
+                .map(|o| o.origin.0 + o.cols as f32 * metrics.width)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if neighbor_right.is_finite() {
+                ((neighbor_right + gx0) / 2.0 + gutter / 2.0).round()
+            } else {
+                (gx0 - (6.0 * pt).round()).max(outer_left)
+            }
+        };
+
+        let right = if (gx1 - max_gx1).abs() <= 1.0 {
+            outer_right
+        } else {
+            let neighbor_left = placements
+                .iter()
+                .filter(|o| {
+                    let oy0 = o.origin.1;
+                    let oy1 = oy0 + o.rows as f32 * metrics.height;
+                    o.origin.0 >= gx1 - 1.0 && oy0 < gy1 && oy1 > gy0
+                })
+                .map(|o| o.origin.0)
+                .fold(f32::INFINITY, f32::min);
+            if neighbor_left.is_finite() {
+                ((gx1 + neighbor_left) / 2.0 - gutter / 2.0).round()
+            } else {
+                (gx1 + (6.0 * pt).round()).min(outer_right)
+            }
+        };
+
+        let top = if (gy0 - min_gy0).abs() <= 1.0 {
+            outer_top
+        } else {
+            let neighbor_bottom = placements
+                .iter()
+                .filter(|o| {
+                    let ox0 = o.origin.0;
+                    let ox1 = ox0 + o.cols as f32 * metrics.width;
+                    let oy1 = o.origin.1 + o.rows as f32 * metrics.height;
+                    oy1 <= gy0 + 1.0 && ox0 < gx1 && ox1 > gx0
+                })
+                .map(|o| o.origin.1 + o.rows as f32 * metrics.height)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if neighbor_bottom.is_finite() {
+                ((neighbor_bottom + gy0) / 2.0 + gutter / 2.0).round()
+            } else {
+                (gy0 - (5.0 * pt).round()).max(outer_top)
+            }
+        };
+
+        let bottom = if (gy1 - max_gy1).abs() <= 1.0 {
+            outer_bottom
+        } else {
+            let neighbor_top = placements
+                .iter()
+                .filter(|o| {
+                    let ox0 = o.origin.0;
+                    let ox1 = ox0 + o.cols as f32 * metrics.width;
+                    o.origin.1 >= gy1 - 1.0 && ox0 < gx1 && ox1 > gx0
+                })
+                .map(|o| o.origin.1)
+                .fold(f32::INFINITY, f32::min);
+            if neighbor_top.is_finite() {
+                ((gy1 + neighbor_top) / 2.0 - gutter / 2.0).round()
+            } else {
+                (gy1 + (5.0 * pt).round()).min(outer_bottom)
+            }
+        };
+
+        (
+            left,
+            top,
+            (right - left).max(1.0),
+            (bottom - top).max(1.0),
+        )
+    }
+
     fn placements(&self) -> Vec<crate::panes::PanePlacement> {
         let (Some(tab_id), Some(_live)) = (self.window.tab_id, self.window.state.as_ref()) else {
             return Vec::new();
@@ -16759,13 +17491,27 @@ impl App {
             .grid_for(self.terminal_width(), self.terminal_height());
         let left = self.terminal_left();
         let top = self.terminal_top();
-        self.window.tabs
-            .positions(tab_id, cols, rows)
+        let positioned = self.window.tabs.positions(tab_id, cols, rows);
+        let multi = positioned.len() > 1;
+        positioned
             .into_iter()
             .map(|placed| {
                 let mut placement = crate::panes::place(placed.pane_id, placed.rect, metrics);
                 placement.origin.0 += left;
                 placement.origin.1 += top;
+                // In multi-pane split mode, give interior horizontal seams one
+                // extra breathing column per side (total 3 cells) so adjacent
+                // rounded cards keep a crisp smoked-glass gutter AND inner text
+                // padding without overlapping each other.
+                if multi {
+                    if placed.rect.left > 0 && placement.cols > 2 {
+                        placement.origin.0 += metrics.width;
+                        placement.cols -= 1;
+                    }
+                    if placed.rect.left + placed.rect.width < cols && placement.cols > 2 {
+                        placement.cols -= 1;
+                    }
+                }
                 placement
             })
             .collect()
@@ -16776,6 +17522,15 @@ impl App {
     /// A shell wrapping at a width it is not shown at is the most confusing
     /// possible symptom, so this runs on every split and every resize.
     fn resize_panes(&mut self) {
+        // Never push a minimized / Windows iconic-titlebar size (~160x28) into
+        // ConPTY: a transient ~7-col resize wraps and scrolls away the shell's
+        // current prompt (`PS D:\pm\story>` -> `m\story>`) while PSReadLine
+        // still leaves the cursor at column 16.
+        if self.window.state.as_ref().is_some_and(|live| {
+            live.window.is_minimized() == Some(true) || live.width < 200 || live.height < 80
+        }) {
+            return;
+        }
         for placement in self.placements() {
             // Only a size the pane does not already have. Telling a PTY it is
             // the size it already is still costs a system call, and on Windows
@@ -16947,9 +17702,14 @@ impl App {
             // writes. A skipped request costs nothing: the busy tick fires
             // within the same interval and asks again, so the trailing
             // frame always lands.
+            let min_frame_gap = if crate::statsbar::user_typing_recently() {
+                std::time::Duration::from_millis(1)
+            } else {
+                std::time::Duration::from_millis(8)
+            };
             let frame_due = self
                 .window.presented_at
-                .map_or(true, |at| at.elapsed() >= std::time::Duration::from_millis(8));
+                .map_or(true, |at| at.elapsed() >= min_frame_gap);
             let asked_just_now = waiting.is_some_and(|waited| waited < UNANSWERED);
             if frame_due && !asked_just_now {
                 if let Some(live) = self.window.state.as_ref() {
@@ -17167,10 +17927,10 @@ impl Live {
                 format,
                 width: self.width,
                 height: self.height,
-                present_mode: wgpu::PresentMode::AutoVsync,
+                present_mode: self.present_mode,
                 alpha_mode: self.alpha_mode,
                 view_formats: vec![],
-                desired_maximum_frame_latency: 2,
+                desired_maximum_frame_latency: 1,
             },
         );
         if let Some(composition) = self.composition.as_ref() {
@@ -17250,6 +18010,51 @@ impl ApplicationHandler for App {
 
             WindowEvent::Focused(focused) => {
                 self.window.focused = focused;
+                if !focused {
+                    // Clear any in-flight pointer drag, menu modal, or held
+                    // modifier when focus leaves (e.g. clicking Minimize or
+                    // Cmd+M) so restoring the window never wakes up with
+                    // stuck drags/modifiers that swallow subsequent clicks.
+                    self.window.held_mouse_button = None;
+                    self.window.dragging_tab = None;
+                    self.window.dragging_scrollbar = false;
+                    self.window.dragging_sidebar_width = false;
+                    self.window.drag = None;
+                    self.window.swallow_left_after_secondary = false;
+                    self.window.quick_menu = None;
+                    self.window.shift_held = false;
+                    self.window.ctrl_held = false;
+                    self.window.alt_held = false;
+                    self.window.super_held = false;
+                    self.window.preedit = crate::ime::Preedit::default();
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.window.ime_source_switched_at = None;
+                    }
+                } else {
+                    // Restoring from minimize may deliver Focused(true) before
+                    // Occluded(false) or after a skipped Resized; ensure the
+                    // window is marked visible and its swapchain matches the
+                    // real inner size.
+                    self.window.occluded = false;
+                    let mut size_changed = false;
+                    if let Some(live) = self.window.state.as_mut() {
+                        let actual = live.window.inner_size();
+                        if is_drawable_size(actual.width, actual.height)
+                            && actual.width >= 200
+                            && actual.height >= 80
+                            && (actual.width != live.width || actual.height != live.height)
+                        {
+                            live.width = actual.width;
+                            live.height = actual.height;
+                            live.configure(live.renderer.format());
+                            size_changed = true;
+                        }
+                    }
+                    if size_changed {
+                        self.resize_panes();
+                    }
+                }
                 if focused
                     && self.capture_started_at.map_or(true, |started| {
                         started.elapsed() > std::time::Duration::from_millis(1200)
@@ -17285,13 +18090,14 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::DroppedFile(path) => {
-                // A file dropped on the terminal types its path, quoted when
-                // the shell would need it to be -- ready to be an argument.
+                // A file dropped on the terminal types its path, quoted safely
+                // for the host shell so `$()`, backticks, and spaces cannot
+                // trigger command substitution.
                 let text = path.display().to_string();
                 let plain = text
                     .chars()
                     .all(|ch| ch.is_alphanumeric() || "_-./:\\~".contains(ch));
-                let quoted = if plain { text } else { format!("\"{text}\"") };
+                let quoted = if plain { text } else { shell_quoted_path(&text) };
                 let pane = self.focused_session();
                 let _ = self.engine.paste_input(pane, &quoted);
                 self.window.drawn_revision = None;
@@ -17326,6 +18132,14 @@ impl ApplicationHandler for App {
                 // size now keeps the last size it really had and tells no
                 // pane anything.
                 if !is_drawable_size(size.width, size.height) {
+                    return;
+                }
+                // On Windows, minimizing/restoring can report an iconic
+                // titlebar size (~160x28) rather than (0, 0). Ignore iconic
+                // sizes so we don't crush ConPTY down to ~7 columns, while
+                // still accepting valid >= 200x80 restore sizes even if
+                // `is_minimized()` hasn't flipped yet on the restore frame.
+                if size.width < 200 || size.height < 80 {
                     return;
                 }
                 if let Some(live) = self.window.state.as_mut() {
@@ -17364,7 +18178,11 @@ impl ApplicationHandler for App {
                 // is input on its way to an echo.
                 self.window.quiet_since = None;
                 crate::statsbar::note_user_input();
-                self.window.last_ime_event = Some(std::time::Instant::now());
+                #[cfg(target_os = "macos")]
+                {
+                    self.window.last_ime_event = Some(std::time::Instant::now());
+                    self.window.ime_source_switched_at = None;
+                }
                 let modal_owns_ime = self.window.quick_menu.is_some()
                     || unterm_mcp::handler::pending_confirmation_view().is_some();
                 if modal_owns_ime {
@@ -17388,25 +18206,7 @@ impl ApplicationHandler for App {
                         self.window.drawn_revision = None;
                     }
                     Ime::Commit(text) => {
-                        self.window.preedit = crate::ime::Preedit::default();
-                        // A palette/search owns committed IME text while it is
-                        // open.  Only an unclaimed commit belongs to the PTY.
-                        if self.commit_ime_to_modal(&text) {
-                            self.window.drawn_revision = None;
-                            if let Some(live) = self.window.state.as_ref() {
-                                live.window.request_redraw();
-                            }
-                        } else if self.window.state.is_some() {
-                            self.window.quiet_since = None;
-                            crate::statsbar::note_user_input();
-                            let pane = self.focused_session();
-                            let _ = self.engine.scroll_viewport_to(pane, isize::MAX);
-                            if self.engine.write_input(pane, &text).is_ok() {
-                                crate::ghost::observe_text(pane as u64, &text);
-                            }
-                            self.window.pending_input_redraw_at =
-                                Some(std::time::Instant::now() + std::time::Duration::from_millis(4));
-                        }
+                        self.commit_ime_text(&text);
                     }
                     Ime::Enabled => self.place_ime_candidates(),
                     Ime::Disabled => {
@@ -17435,6 +18235,12 @@ impl ApplicationHandler for App {
                 if self.window.state.is_none() {
                     return;
                 }
+                // Receiving direct keyboard input proves the window is visible;
+                // never stay stuck in an occluded state that suppresses redraws.
+                if self.window.occluded {
+                    self.window.occluded = false;
+                    self.window.drawn_revision = None;
+                }
                 // A keystroke is about to produce an echo, and the resting
                 // tick would keep the loop from looking for almost 100ms --
                 // which is exactly the pause-then-type lag people report as
@@ -17442,48 +18248,87 @@ impl ApplicationHandler for App {
                 // before the shell has even seen the byte.
                 self.window.quiet_since = None;
                 crate::statsbar::note_user_input();
-                // An orphan composition is marked text whose input method
-                // has gone quiet: stranded by a source switch, it swallows
-                // every editing key from then on. A LIVE composition also
-                // reaches us here -- winit reports KeyboardInput alongside
-                // Ime events -- so silence, not arrival, is the test: only
-                // a preedit nobody has updated for two seconds is a ghost.
-                if !self.window.preedit.is_empty()
-                    && self
-                        .window.last_ime_event
-                        .map_or(true, |at| at.elapsed() > std::time::Duration::from_secs(2))
-                {
-                    self.clear_orphan_preedit();
-                }
-                // A composition that is still alive owns its keystrokes
-                // outright. winit hands over the same presses the input
-                // method is composing with, and forwarding them typed the
-                // pinyin under the hanzi it was about to become: the shell
-                // received "fangjianli" AND the 房间里 the user meant, and
-                // zle's column accounting never recovered. The orphan sweep
-                // above has already run, so a dead preedit cannot wedge
-                // this gate shut.
-                if !self.window.preedit.is_empty() {
-                    return;
-                }
-
+                // Windows explicitly flags keystrokes owned by an active IME
+                // (candidate selection, paging, composition edits) as
+                // `VK_PROCESSKEY` -> `NamedKey::Process`. Always honour that
+                // first and never tear down the IME session underneath it.
                 if matches!(
                     &event.logical_key,
                     winit::keyboard::Key::Named(winit::keyboard::NamedKey::Process)
                 ) {
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.window.last_ime_event = Some(std::time::Instant::now());
+                        self.window.ime_source_switched_at = None;
+                    }
+                    return;
+                }
+                // On Windows, every key owned by a live IME arrives above as
+                // `NamedKey::Process` (`VK_PROCESSKEY`). If a normal,
+                // non-modifier key reaches this point while `preedit` is still
+                // non-empty (e.g. IME hit its composition cap, auto-committed,
+                // or switched to English via Shift without emitting an empty
+                // `Ime::Preedit`), clear the stale overlay without toggling
+                // `set_ime_allowed` so typing is never permanently locked out.
+                #[cfg(target_os = "windows")]
+                if !self.window.preedit.is_empty()
+                    && !matches!(
+                        &event.logical_key,
+                        winit::keyboard::Key::Named(
+                            winit::keyboard::NamedKey::Shift
+                                | winit::keyboard::NamedKey::Control
+                                | winit::keyboard::NamedKey::Alt
+                                | winit::keyboard::NamedKey::Super
+                                | winit::keyboard::NamedKey::CapsLock
+                        )
+                    )
+                {
+                    self.window.preedit = crate::ime::Preedit::default();
+                    self.window.drawn_revision = None;
+                }
+                // On macOS, only sweep an orphan preedit after an actual
+                // keyboard input-source switch (`ime_watch`) with no subsequent
+                // IME activity. Never use a bare 2-second timeout: browsing or
+                // paging through CJK candidates does not emit new `Ime::Preedit`
+                // events, so a timeout kills the candidate box mid-selection.
+                #[cfg(target_os = "macos")]
+                if !self.window.preedit.is_empty()
+                    && self.window.ime_source_switched_at.is_some_and(|switched| {
+                        self.window.last_ime_event.map_or(true, |at| at < switched)
+                    })
+                {
+                    self.clear_orphan_preedit();
+                }
+                // A live composition owns its keystrokes outright so raw pinyin
+                // or candidate-selection digits never leak into the shell.
+                if !self.window.preedit.is_empty() {
                     return;
                 }
 
-                if let winit::keyboard::Key::Unidentified(winit::keyboard::NativeKey::Windows(vkey)) =
-                    event.logical_key
-                {
-                    if let Some(recovered) =
-                        recover_unidentified_windows_key(vkey, self.window.shift_held)
-                    {
-                        if !self.window.ctrl_held && !self.window.alt_held {
-                            event.text = Some(recovered.clone());
+                if let winit::keyboard::Key::Unidentified(ref native_key) = event.logical_key {
+                    // In `winit-0.30`, whenever a `VK_PACKET` (`SendInput`
+                    // Unicode) burst or coalesced `WM_CHAR` sequence (used by
+                    // WeType / third-party Windows IMEs to commit a multi-char
+                    // Chinese string) contains >1 grapheme, `winit` places the
+                    // full string in `event.text` while setting `logical_key`
+                    // to `Key::Unidentified(...)`. Promote `event.text` so the
+                    // whole string reaches the PTY instead of being dropped.
+                    if let Some(promoted) = recover_text_from_unidentified_key(
+                        event.text.as_deref(),
+                        self.window.ctrl_held,
+                        self.window.alt_held,
+                        self.window.super_held,
+                    ) {
+                        event.logical_key = winit::keyboard::Key::Character(promoted);
+                    } else if let winit::keyboard::NativeKey::Windows(vkey) = *native_key {
+                        if let Some(recovered) =
+                            recover_unidentified_windows_key(vkey, self.window.shift_held)
+                        {
+                            if !self.window.ctrl_held && !self.window.alt_held {
+                                event.text = Some(recovered.clone());
+                            }
+                            event.logical_key = winit::keyboard::Key::Character(recovered);
                         }
-                        event.logical_key = winit::keyboard::Key::Character(recovered);
                     }
                 }
 
@@ -17599,7 +18444,7 @@ impl ApplicationHandler for App {
                     return;
                 }
 
-                let Some(live) = self.window.state.as_ref() else {
+                let Some(live_session_id) = self.window.state.as_ref().map(|s| s.session_id) else {
                     return;
                 };
 
@@ -17630,7 +18475,70 @@ impl ApplicationHandler for App {
                 }
 
                 let pane = self.focused_session();
-                let startup_pending = live.session_id == 0;
+                let startup_pending = live_session_id == 0;
+                // When the user has an active selection inside the current input
+                // line (shell or AI CLI prompt):
+                // - Backspace/Delete deletes the selected span directly
+                // - Cmd+X / Ctrl+Shift+X cuts it
+                // - Typing a printable character replaces it
+                // - Any other non-modifier key clears the retained selection
+                if !startup_pending && self.current_selection().is_some() {
+                    let plain_delete = !self.window.ctrl_held
+                        && !self.window.alt_held
+                        && !self.window.shift_held
+                        && !self.window.super_held
+                        && matches!(
+                            &event.logical_key,
+                            Key::Named(winit::keyboard::NamedKey::Backspace)
+                                | Key::Named(winit::keyboard::NamedKey::Delete)
+                        );
+                    if plain_delete && self.delete_active_selection(pane) {
+                        return;
+                    }
+                    let is_cut = matches!(
+                        &event.logical_key,
+                        Key::Character(ch) if ch.eq_ignore_ascii_case("x")
+                    ) && ((cfg!(target_os = "macos")
+                        && self.window.super_held
+                        && !self.window.ctrl_held
+                        && !self.window.alt_held)
+                        || (!cfg!(target_os = "macos")
+                            && self.window.ctrl_held
+                            && self.window.shift_held
+                            && !self.window.alt_held));
+                    if is_cut {
+                        self.copy_selection();
+                        if self.delete_active_selection(pane) {
+                            return;
+                        }
+                    }
+                    let is_plain_printable = !self.window.ctrl_held
+                        && !self.window.alt_held
+                        && !self.window.super_held
+                        && matches!(
+                            &event.logical_key,
+                            Key::Character(_) | Key::Named(winit::keyboard::NamedKey::Space)
+                        );
+                    if is_plain_printable {
+                        // Delete selected span before letting the typed char
+                        // flow through to the shell so typing replaces selection.
+                        let _ = self.delete_active_selection(pane);
+                    }
+                    // Clear retained selection highlight on non-copy keys so it
+                    // never lingers once the user resumes typing/navigating.
+                    let is_copy_chord = matches!(
+                        &event.logical_key,
+                        Key::Character(ch) if ch.eq_ignore_ascii_case("c")
+                    ) && (self.window.super_held || self.window.ctrl_held);
+                    let is_paste_chord = matches!(
+                        &event.logical_key,
+                        Key::Character(ch) if ch.eq_ignore_ascii_case("v")
+                    ) && (self.window.super_held || self.window.ctrl_held);
+                    if !is_copy_chord && !is_paste_chord {
+                        self.window.active_selection = None;
+                        self.window.drawn_revision = None;
+                    }
+                }
                 if crate::ghost::is_accept_key(
                     &event.logical_key,
                     self.window.ctrl_held,
@@ -17662,7 +18570,13 @@ impl ApplicationHandler for App {
                     if startup_pending {
                         return;
                     }
-                    self.run_key_action(action, live.session_id);
+                    self.run_key_action(action, live_session_id);
+                    return;
+                }
+
+                // Do not leak literal characters to the shell when Command/Super
+                // is held (e.g. an unbound Cmd+<key> on macOS).
+                if self.window.super_held {
                     return;
                 }
 
@@ -17846,6 +18760,19 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 use unterm_engine::next_core::mouse_encoding::MouseEventKind;
                 use winit::event::MouseButton;
+
+                // Receiving direct mouse input proves the window is visible;
+                // clear any stuck `occluded` flag on Windows (e.g. after
+                // minimize/restore, screen lock, or DWM cloak) so clicking a
+                // tab or button can never silently suppress its redraw.
+                if self.window.occluded {
+                    self.window.occluded = false;
+                    self.window.quiet_since = None;
+                    self.window.drawn_revision = None;
+                    if let Some(live) = self.window.state.as_ref() {
+                        live.window.request_redraw();
+                    }
+                }
 
                 // A Ctrl+Left press consumed as a secondary click swallows
                 // the rest of that physical gesture: its release would
@@ -18147,6 +19074,17 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
+                // Clicking an unfocused split pane brings it to the front
+                // before forwarding mouse events so clicks never land in a
+                // different pane than the one the user clicked.
+                if button == MouseButton::Left && state == ElementState::Pressed {
+                    if let Some(pane) = self.pane_under_pointer() {
+                        if pane != self.focused_session() {
+                            self.focus_session(pane);
+                            return;
+                        }
+                    }
+                }
                 if self.report_mouse(kind, engine_button) {
                     return;
                 }
@@ -18278,6 +19216,7 @@ impl ApplicationHandler for App {
                             n if n >= 3 => self.select_line_at(cell),
                             _ => {
                                 self.window.drag = Some(crate::select::Drag::start(cell, shape));
+                                self.window.active_selection = None;
                                 self.window.selected = None;
                             }
                         }
@@ -18291,16 +19230,30 @@ impl ApplicationHandler for App {
                             .window.drag
                             .map(|drag| drag.selection().is_none())
                             .unwrap_or(false);
+                        let completed_selection =
+                            self.window.drag.and_then(|drag| drag.selection());
                         self.update_selection();
                         self.window.drag = None;
+                        self.window.active_selection = completed_selection;
                         if self.window.selected.is_some() {
                             // Selecting is copying, exactly as it was before:
                             // release the button and the text is already on
-                            // the clipboard.
+                            // the clipboard -- while keeping the selection
+                            // active so Backspace/Delete/typing/paste can edit it.
                             self.copy_selection();
-                        } else if was_click && !self.window.shift_held && !self.window.ctrl_held {
+                            self.window.drawn_revision = None;
+                        } else if was_click
+                            && !self.window.shift_held
+                            && !self.window.ctrl_held
+                            && !self.window.alt_held
+                            && !self.window.super_held
+                        {
                             if let Some(link) = self.link_under_pointer() {
                                 self.open_terminal_link(&link);
+                            } else {
+                                let cell = self.cell_under_pointer();
+                                let pane = self.focused_session();
+                                self.move_cursor_to_click(pane, cell);
                             }
                         }
                     }
@@ -18598,20 +19551,26 @@ impl ApplicationHandler for App {
             log::info!("woke after {}s away: {report}", away.as_secs());
         }
 
-        // An input-source switch mid-composition strands marked text that
-        // eats editing keys. But the pinyin IME announces a "switch" for
-        // its own internal mode flips too -- half-width punctuation, caps
-        // -- in the middle of a perfectly live composition, and killing
-        // that one commits its fragments as garbage. Same rule as the key
-        // path: only a composition whose IME has gone silent is a ghost.
+        // An input-source switch mid-composition strands marked text on macOS.
+        // Record when the switch happened instead of clearing immediately (a
+        // live CJK IME also fires this notification on internal mode flips);
+        // if no IME event follows within 300ms, clear the stranded preedit.
         #[cfg(target_os = "macos")]
-        if crate::ime_watch::input_source_changed()
-            && !self.window.preedit.is_empty()
-            && self
-                .window.last_ime_event
-                .map_or(true, |at| at.elapsed() > std::time::Duration::from_secs(2))
         {
-            self.clear_orphan_preedit();
+            if self.window.preedit.is_empty() {
+                let _ = crate::ime_watch::input_source_changed();
+                self.window.ime_source_switched_at = None;
+            } else {
+                if crate::ime_watch::input_source_changed() {
+                    self.window.ime_source_switched_at = Some(std::time::Instant::now());
+                }
+                if self.window.ime_source_switched_at.is_some_and(|switched| {
+                    switched.elapsed() >= std::time::Duration::from_millis(300)
+                        && self.window.last_ime_event.map_or(true, |at| at < switched)
+                }) {
+                    self.clear_orphan_preedit();
+                }
+            }
         }
         // What macOS asked us to open -- Finder's right-click, a folder on
         // the Dock icon -- becomes a tab, the same way it would anywhere.
@@ -18646,11 +19605,51 @@ impl ApplicationHandler for App {
             }
         }
         self.collect_clipboard_results();
+        {
+            let recovered = self
+                .window
+                .state
+                .as_ref()
+                .map(|live| crate::win_chrome::take_recovered_ime_commits(&live.window))
+                .unwrap_or_default();
+            for text in recovered {
+                self.commit_ime_text(&text);
+            }
+        }
         if crate::mcp_host::take_repaint() {
             self.window.drawn_revision = None;
             self.window.quiet_since = None;
         }
         self.tick();
+        // Keep visible parked windows updating when their pane output changes,
+        // instead of stalling until the user focuses them.
+        const PARKED_UNANSWERED: std::time::Duration = std::time::Duration::from_millis(100);
+        for parked in &mut self.parked {
+            if parked.state.occluded {
+                continue;
+            }
+            let Some(live) = parked.state.state.as_ref() else {
+                continue;
+            };
+            let asked_just_now = parked
+                .state
+                .redraw_requested_at
+                .is_some_and(|at| at.elapsed() < PARKED_UNANSWERED);
+            if asked_just_now {
+                continue;
+            }
+            let panes: Vec<usize> = parked
+                .state
+                .tab_id
+                .map(|tid| parked.state.tabs.pane_ids(tid))
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| vec![live.session_id]);
+            let revision = self.engine.render_generation(&panes);
+            if Some(revision) != parked.state.drawn_revision {
+                live.window.request_redraw();
+                parked.state.redraw_requested_at = Some(std::time::Instant::now());
+            }
+        }
         // Waiting until the next tick rather than spinning. Something has to
         // ask the engine whether a shell has written -- nothing wakes the loop
         // when one does -- but asking as fast as the CPU allows is how this
@@ -20020,6 +21019,15 @@ fn command_entries() -> Vec<crate::palette::Entry> {
     });
     entries.push(crate::palette::Entry {
         label: if is_zh {
+            "✨ AI Prompt 模板库 — 一键插入审查 / 单测 / 排障 / 安全审计 Prompt".to_string()
+        } else {
+            "✨ AI Prompt Templates — Insert Code Review / Test / Debug / Audit Prompts".to_string()
+        },
+        hint: "~/.unterm/prompts.json".to_string(),
+        command: crate::palette::Command::OpenPromptTemplates,
+    });
+    entries.push(crate::palette::Entry {
+        label: if is_zh {
             "📨 将上一条命令及输出直接投喂给当前活跃 AI Agent 窗格".to_string()
         } else {
             "📨 Send Last Command & Output to Active AI Agent Pane".to_string()
@@ -20961,19 +21969,39 @@ mod idle_cost_tests {
     }
 }
 
-/// Recover a character key when `winit` reports `Key::Unidentified(NativeKey::Windows(vkey))`.
+/// Promote `event.text` when `winit` reports `Key::Unidentified(...)` for a
+/// multi-character Unicode/IME burst (e.g. Windows `VK_PACKET` / WeType commits
+/// where `winit` puts the full string in `event.text` because grapheme count > 1).
+pub(crate) fn recover_text_from_unidentified_key(
+    text: Option<&str>,
+    ctrl_held: bool,
+    alt_held: bool,
+    super_held: bool,
+) -> Option<winit::keyboard::SmolStr> {
+    if ctrl_held || alt_held || super_held {
+        return None;
+    }
+    let text = text?;
+    if text.is_empty() || text.chars().all(char::is_control) {
+        return None;
+    }
+    Some(winit::keyboard::SmolStr::new(text))
+}
+
+/// Recover character(s) when `winit` reports `Key::Unidentified(NativeKey::Windows(vkey))`.
 ///
 /// In `winit-0.30.13`, `TranslateMessage(&msg)` posts `WM_CHAR` to the back of the
 /// thread message queue, and `DispatchMessageW(&msg)` immediately runs `WM_KEYDOWN`
 /// handling which peeks `WM_KEYFIRST..=WM_KEYLAST`. If a `WM_KEYUP` or another
 /// `WM_KEYDOWN` was already queued ahead of the newly posted `WM_CHAR` (common during
-/// fast typing or after a frame draw), `winit` fails to associate the `WM_CHAR` with
-/// the `WM_KEYDOWN`, emits `Key::Unidentified(NativeKey::Windows(vkey))`, and later
-/// discards the orphaned `WM_CHAR`.
+/// fast typing, `SendInput(KEYEVENTF_UNICODE)` / WeType bursts, or after a frame draw),
+/// `winit` fails to associate the `WM_CHAR` with the `WM_KEYDOWN`, emits
+/// `Key::Unidentified(NativeKey::Windows(vkey))`, and later discards the orphaned
+/// `WM_CHAR`(s).
 ///
-/// By peeking specifically `WM_CHAR..=WM_CHAR` with `PM_REMOVE` when `Unidentified`
-/// arrives, we skip any intervening `WM_KEYUP`/`WM_KEYDOWN` and recover the exact
-/// `WM_CHAR` that `TranslateMessage` just posted for this keystroke.
+/// By peeking `WM_CHAR..=WM_CHAR` with `PM_REMOVE` when `Unidentified` arrives, we
+/// skip any intervening `WM_KEYUP`/`WM_KEYDOWN` and recover every consecutive queued
+/// non-control `WM_CHAR` (including UTF-16 surrogate pairs) for that burst.
 pub(crate) fn recover_unidentified_windows_key(
     vkey: u16,
     shift_held: bool,
@@ -20981,9 +22009,10 @@ pub(crate) fn recover_unidentified_windows_key(
     #[cfg(windows)]
     {
         use winapi::um::winuser::{MSG, PM_REMOVE, PeekMessageW, WM_CHAR};
+        let mut collected = String::new();
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
-            if PeekMessageW(&mut msg, std::ptr::null_mut(), WM_CHAR, WM_CHAR, PM_REMOVE) != 0 {
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_CHAR, WM_CHAR, PM_REMOVE) != 0 {
                 let unit = msg.wParam as u16;
                 let ch: Option<char> = if (0xD800..=0xDBFF).contains(&unit) {
                     let mut low_msg: MSG = std::mem::zeroed();
@@ -21007,11 +22036,13 @@ pub(crate) fn recover_unidentified_windows_key(
                 };
                 if let Some(c) = ch {
                     if !c.is_control() {
-                        let mut buf = [0u8; 4];
-                        return Some(winit::keyboard::SmolStr::from(c.encode_utf8(&mut buf)));
+                        collected.push(c);
                     }
                 }
             }
+        }
+        if !collected.is_empty() {
+            return Some(winit::keyboard::SmolStr::new(collected));
         }
     }
     fallback_ascii_for_windows_vkey(vkey, shift_held)
@@ -21060,5 +22091,31 @@ mod ime_tests {
         );
         assert_eq!(fallback_ascii_for_windows_vkey(0x35, true), None);
         assert_eq!(fallback_ascii_for_windows_vkey(0x70, false), None); // F1
+    }
+
+    #[test]
+    fn unidentified_key_promotes_multi_char_chinese_text_burst() {
+        let sentence = "我今天想测试一下在终端里面输入一长串中文字符看看会不会卡住";
+        assert_eq!(
+            recover_text_from_unidentified_key(Some(sentence), false, false, false).as_deref(),
+            Some(sentence)
+        );
+        assert_eq!(
+            recover_text_from_unidentified_key(Some("你"), false, false, false).as_deref(),
+            Some("你")
+        );
+        // Never hijack Ctrl/Alt/Super chords or pure control bytes.
+        assert_eq!(
+            recover_text_from_unidentified_key(Some("c"), true, false, false),
+            None
+        );
+        assert_eq!(
+            recover_text_from_unidentified_key(Some("\x03"), false, false, false),
+            None
+        );
+        assert_eq!(
+            recover_text_from_unidentified_key(Some(""), false, false, false),
+            None
+        );
     }
 }

@@ -27,26 +27,26 @@ const cu = release.atomgitUrls;
 const hasStars = typeof stats.stars === "number" && stats.stars > 0;
 
 const shot = (name: string) => ({
-  src: `/assets/shots/${name}.webp?v=20261116`,
-  srcset: `/assets/shots/${name}-1000.webp?v=20261116 1000w, /assets/shots/${name}.webp?v=20261116 2000w`,
+  src: `/assets/shots/${name}.webp?v=20261130b`,
+  srcset: `/assets/shots/${name}-1000.webp?v=20261130b 1000w, /assets/shots/${name}.webp?v=20261130b 2000w`,
 });
 
 const nativeThemes = [
   {
     id: "obsidian",
-    name: "Obsidian",
-    tag: isZhCN ? "默认深色 · 极光蓝焦点" : "Default Dark · Cyan Focus",
-    bg: "#0D1117",
-    chrome: "#131720",
-    paneBg: "#0D1117",
-    paneDim: "#0A0D13",
-    text: "#EEF2F8",
-    muted: "#8E9AAC",
-    accent: "#38BDF8",
-    amber: "#F0C46E",
+    name: "Liquid Obsidian",
+    tag: isZhCN ? "默认深色 · 烟熏黑曜石 × 暖橙焦点" : "Liquid Obsidian · Ember Orange Focus",
+    bg: "#0E0E0C",
+    chrome: "#1A1917",
+    paneBg: "#0E0E0C",
+    paneDim: "#0B0B09",
+    text: "#F4F1EA",
+    muted: "#A8A29E",
+    accent: "#FF9F40",
+    amber: "#FB923C",
     green: "#34D399",
     purple: "#C084FC",
-    border: "#262D3A",
+    border: "#2D2A26",
     isLight: false,
   },
   {
@@ -166,12 +166,12 @@ const fleetSteps = [
 ];
 
 const agents = [
-  { name: "Claude Code", vendor: "Anthropic", dot: "bg-amber-400" },
-  { name: "Codex CLI", vendor: "OpenAI", dot: "bg-notion-teal" },
-  { name: "Gemini CLI", vendor: "Google", dot: "bg-sky-400" },
-  { name: "Antigravity (agy)", vendor: "Google DeepMind", dot: "bg-indigo-400" },
-  { name: "OpenCode · Qwen", vendor: "SST · Alibaba", dot: "bg-violet-400" },
-  { name: "Cursor · Windsurf", vendor: "1-Click MCP", dot: "bg-emerald-400" },
+  { name: "Claude Code", vendor: "Anthropic", dot: "bg-amber-400", href: "/for/claude-code" },
+  { name: "Codex CLI", vendor: "OpenAI", dot: "bg-notion-teal", href: "/for/codex" },
+  { name: "Antigravity (agy)", vendor: "Google DeepMind", dot: "bg-indigo-400", href: "/for/agy" },
+  { name: "Gemini CLI", vendor: "Google", dot: "bg-sky-400", href: null },
+  { name: "Qwen · Kimi · API", vendor: "CLI + Built-in API", dot: "bg-violet-400", href: null },
+  { name: "Cursor · Windsurf", vendor: "1-Click MCP", dot: "bg-emerald-400", href: null },
 ];
 
 // The recipes the home page points at; the guide has the rest.
@@ -245,11 +245,11 @@ unterm-cli agent inbox`;
     </h1>
     <p class="mt-6 text-lg sm:text-xl text-notion-muted max-w-2xl mx-auto leading-relaxed text-balance">{t("home.hero.sub")}</p>
     <div class="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs font-mono">
-      <span class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border text-sky-300">🌿 {isZhCN ? "原生 Git Worktree 并行工作台" : "Native Git Worktree Studio"}</span>
-      <span class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border text-amber-300">🔍 {isZhCN ? "内嵌 Diff 审查 · 单文件打回 Agent" : "Inline Diff Review · 1-Click Revert"}</span>
-      <span class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border text-purple-300">📊 {isZhCN ? "Token 水位预警 · 一键 /compact" : "Context HUD · 1-Click /compact"}</span>
-      <a href="#unzoo" class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-amber-400/40 hover:border-amber-300 text-amber-200 transition">🦁 {isZhCN ? "Unzoo Browser 受管预览 ↗" : "Unzoo Browser Synergy ↗"}</a>
-      <a href="#themes" class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border hover:border-sky-400/50 text-emerald-300 transition">🎨 {isZhCN ? "7 套原生主题 · 110ms 阻尼动效 ↗" : "7 Native Themes · 110ms Motion ↗"}</a>
+      <a href="#v076" class="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-400/45 hover:border-emerald-300 text-emerald-200 transition">✨ {isZhCN ? "v0.76.2 全栈安全加固 · 瘦身 6MB · 微信输入法修复 · AtomGit 自动更新" : "v0.76.2 Security Hardening · 6MB Slimmer · CJK IME Fix · AtomGit Updates"}</a>
+      <a href="#pain-points" class="px-2.5 py-1 rounded-md bg-rose-500/15 border border-rose-400/40 hover:border-rose-300 text-rose-200 transition">⚡ {t("home.hero.pill.pain")}</a>
+      <span class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border text-notion-teal">⚔️ {t("home.hero.pill.fleet")}</span>
+      <span class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-notion-border text-purple-300">📊 {t("home.hero.pill.hud")}</span>
+      <a href="#unzoo" class="px-2.5 py-1 rounded-md bg-notion-surface/90 border border-amber-400/40 hover:border-amber-300 text-amber-200 transition">🦁 {t("home.hero.pill.unzoo")}</a>
     </div>
     <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
       <!-- /api/download picks the right file for the visitor's platform at the edge (GitHub Release). -->
@@ -283,7 +283,7 @@ unterm-cli agent inbox`;
     </p>
   </div>
   <div class="relative max-w-6xl mx-auto px-4 sm:px-6 pb-20">
-    <div class="absolute inset-x-10 -inset-y-2 bg-gradient-to-r from-sky-500/10 via-amber-400/10 to-indigo-500/10 blur-3xl rounded-3xl"></div>
+    <div class="absolute inset-x-10 -inset-y-2 bg-gradient-to-r from-[#ea580c]/18 via-[#ff9f40]/12 to-[#ea580c]/10 blur-3xl rounded-3xl"></div>
     <img src={shot("hero-macos").src} srcset={shot("hero-macos").srcset}
          sizes="(min-width: 1152px) 1104px, 100vw"
          width="2000" height="1360" alt={t("home.hero.alt")}
@@ -292,12 +292,49 @@ unterm-cli agent inbox`;
   </div>
 </section>
 
+<!-- ============== 8 NATIVE TERMINAL PAIN POINTS SOLVED ============== -->
+<section id="pain-points" class="py-20 border-t border-notion-border relative overflow-hidden">
+  <div class="max-w-6xl mx-auto px-6">
+    <div class="max-w-3xl">
+      <div class="text-xs font-mono uppercase tracking-widest text-rose-400">
+        {t("home.pain.eyebrow")}
+      </div>
+      <h2 class="mt-3 text-3xl sm:text-4xl font-semibold tracking-tight text-notion-ink text-balance">
+        {t("home.pain.title")}
+      </h2>
+      <p class="mt-4 text-notion-muted leading-relaxed">
+        {t("home.pain.sub")}
+      </p>
+    </div>
+
+    <div class="mt-10 grid md:grid-cols-2 gap-4">
+      {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+        <div class="rounded-xl border border-notion-border bg-notion-surface/60 p-5 flex flex-col gap-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/25 px-2 py-0.5 rounded">
+              {t(`home.pain.${n}.tag`)}
+            </span>
+            <span class="text-xs font-mono text-emerald-400">{t(`home.pain.${n}.badge`)}</span>
+          </div>
+          <p class="text-sm text-notion-muted leading-relaxed">
+            {t(`home.pain.${n}.problem`)}
+          </p>
+          <p class="text-sm text-notion-ink leading-relaxed border-t border-notion-border/70 pt-3">
+            <strong class="text-emerald-300">{t("home.pain.fixLabel")}</strong>
+            {t(`home.pain.${n}.fix`)}
+          </p>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+
 <!-- ============== 7 NATIVE THEMES & SPLIT-PANE CRAFT ============== -->
 <section id="themes" class="py-20 border-t border-notion-border relative overflow-hidden">
   <div class="max-w-6xl mx-auto px-6">
     <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
       <div class="max-w-2xl">
-        <div class="text-xs font-mono uppercase tracking-widest text-sky-400">
+        <div class="text-xs font-mono uppercase tracking-widest text-notion-teal">
           {isZhCN ? "NATIVE CRAFT · 7 套原生主题与高辨识度分屏" : "NATIVE CRAFT · 7 THEMES & HIGH-CONTRAST SPLITS"}
         </div>
         <h2 class="mt-3 text-3xl sm:text-4xl font-semibold tracking-tight text-notion-ink text-balance">
@@ -319,7 +356,7 @@ unterm-cli agent inbox`;
             data-theme-json={JSON.stringify(th)}
             class={`theme-pill inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono border transition ${
               idx === 0
-                ? "bg-sky-500/15 border-sky-400 text-sky-200 shadow-sm"
+                ? "bg-[#ea580c]/15 border-[#ff9f40]/60 text-[#ff9f40] shadow-sm"
                 : "bg-notion-surface/60 border-notion-border text-notion-muted hover:text-notion-ink hover:border-notion-borderStrong"
             }`}
           >
@@ -333,21 +370,21 @@ unterm-cli agent inbox`;
     <!-- Live Interactive Terminal Mockup -->
     <div id="live-theme-window"
          class="mt-8 rounded-2xl border shadow-2xl overflow-hidden transition-colors duration-300"
-         style="background:#0D1117; border-color:#262D3A;">
+         style="background:#0E0E0C; border-color:#2D2A26;">
       <!-- 36px Unified Top Bar -->
       <div id="lt-topbar" class="flex items-center justify-between px-4 py-2.5 border-b text-xs font-mono transition-colors duration-300"
-           style="background:#131720; border-color:#262D3A; color:#EEF2F8;">
+           style="background:#1A1917; border-color:#2D2A26; color:#F4F1EA;">
         <div class="flex items-center gap-3 overflow-x-auto">
           <div class="flex items-center gap-1.5 shrink-0">
             <span class="w-3 h-3 rounded-full bg-[#FF5F56]"></span>
             <span class="w-3 h-3 rounded-full bg-[#FFBD2E]"></span>
             <span class="w-3 h-3 rounded-full bg-[#27C93F]"></span>
           </div>
-          <div id="lt-active-tab" class="flex items-center gap-2 px-3 py-1 rounded-md border relative shrink-0"
-               style="background:#1D2431; border-color:#38BDF8;">
-            <span id="lt-tab-dot" class="w-2 h-2 rounded-full" style="background:#38BDF8;"></span>
+          <div id="lt-active-tab" class="flex items-center gap-2 px-3 py-1 rounded-full border relative shrink-0"
+               style="background:#141311; border-color:rgba(255,159,64,0.45);">
+            <span id="lt-tab-dot" class="w-2 h-2 rounded-full" style="background:#FF9F40; box-shadow:0 0 8px rgba(255,159,64,0.65);"></span>
             <span class="font-semibold">payments-api · rate-limit</span>
-            <span id="lt-tab-badge" class="px-1.5 py-0.5 rounded text-[10px]" style="background:rgba(56,189,248,0.18); color:#38BDF8;">2 panes</span>
+            <span id="lt-tab-badge" class="px-1.5 py-0.5 rounded text-[10px]" style="background:rgba(255,159,64,0.16); color:#FF9F40;">2 panes</span>
           </div>
           <div id="lt-inactive-tab" class="hidden sm:flex items-center gap-2 px-3 py-1 rounded-md opacity-70 shrink-0">
             <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
@@ -356,10 +393,10 @@ unterm-cli agent inbox`;
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <span id="lt-theme-tag" class="px-2.5 py-1 rounded border text-[11px]"
-                style="border-color:#262D3A; color:#8E9AAC;">
+                style="border-color:#2D2A26; color:#A8A29E;">
             {nativeThemes[0].tag}
           </span>
-          <span class="px-2.5 py-1 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px]">
+          <span class="px-2.5 py-1 rounded bg-[#ea580c]/15 border border-[#ff9f40]/40 text-[#ff9f40] text-[11px]">
             ⚡ 3 · ✋ 1
           </span>
         </div>
@@ -369,22 +406,22 @@ unterm-cli agent inbox`;
       <div class="grid md:grid-cols-[1.2fr_1fr] gap-3 p-3.5">
         <!-- Active Pane (Pane 1) -->
         <div id="lt-pane-active" class="rounded-xl p-4 relative transition-all duration-300"
-             style="background:#0D1117; border:2px solid #38BDF8; box-shadow: 0 0 24px -6px rgba(56,189,248,0.35);">
-          <div id="lt-pane-bar" class="absolute top-0 inset-x-6 h-1 rounded-b" style="background:#38BDF8;"></div>
-          <div class="flex items-center justify-between pb-3 mb-3 border-b" id="lt-pane1-hdr" style="border-color:#262D3A;">
-            <div class="flex items-center gap-2 text-xs font-mono font-semibold" id="lt-pane1-title" style="color:#EEF2F8;">
-              <span id="lt-sparkle" style="color:#38BDF8;">✦</span>
+             style="background:#0E0E0C; border:1.5px solid rgba(255,159,64,0.55); box-shadow: 0 0 28px -8px rgba(234,88,12,0.35);">
+          <div id="lt-pane-bar" class="absolute top-0 inset-x-6 h-1 rounded-b" style="background:#FF9F40;"></div>
+          <div class="flex items-center justify-between pb-3 mb-3 border-b" id="lt-pane1-hdr" style="border-color:#2D2A26;">
+            <div class="flex items-center gap-2 text-xs font-mono font-semibold" id="lt-pane1-title" style="color:#F4F1EA;">
+              <span id="lt-sparkle" style="color:#FF9F40;">✦</span>
               <span>Antigravity (agy) · ~/code/payments-api</span>
             </div>
             <span id="lt-active-pill" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border"
-                  style="background:rgba(56,189,248,0.16); border-color:#38BDF8; color:#38BDF8;">
+                  style="background:rgba(255,159,64,0.14); border-color:rgba(255,159,64,0.5); color:#FF9F40;">
               ✦ ACTIVE · PANE 1
             </span>
           </div>
-          <pre class="text-xs sm:text-[13px] leading-relaxed font-mono overflow-x-auto" id="lt-code-1" style="color:#EEF2F8;"><code><span id="lt-c-accent" style="color:#38BDF8;font-weight:600;">* Antigravity v2.4</span> <span id="lt-c-muted" style="color:#8E9AAC;">· Governed MCP (mcp-trim: -30k tokens/req)</span>
-<span id="lt-c-amber" style="color:#F0C46E;font-weight:600;">&gt; add per-merchant token-bucket rate limiting to POST /v1/charge</span>
+          <pre class="text-xs sm:text-[13px] leading-relaxed font-mono overflow-x-auto" id="lt-code-1" style="color:#F4F1EA;"><code><span id="lt-c-accent" style="color:#FF9F40;font-weight:600;">* Antigravity v2.4</span> <span id="lt-c-muted" style="color:#A8A29E;">· Governed MCP (mcp-trim: -30k tokens/req)</span>
+<span id="lt-c-amber" style="color:#FB923C;font-weight:600;">&gt; add per-merchant token-bucket rate limiting to POST /v1/charge</span>
 
-<span style="color:#38BDF8;">●</span> Delegating burst e2e suite via <span id="lt-c-purple" style="color:#C084FC;font-weight:600;">agent_session.delegate</span>(agent="claude-code")
+<span style="color:#FF9F40;">●</span> Delegating burst e2e suite via <span id="lt-c-purple" style="color:#C084FC;font-weight:600;">agent_session.delegate</span>(agent="claude-code")
 <span id="lt-c-green" style="color:#34D399;font-weight:600;">● unterm.exec.wait</span> cargo nextest run -p payments-api rate_limit
   <span style="color:#34D399;font-weight:600;">PASS</span> [ 0.08s] payments::rate_limit::allows_burst_within_capacity
   <span style="color:#34D399;font-weight:600;">PASS</span> [ 0.11s] payments::rate_limit::rejects_101st_request_with_429
@@ -392,19 +429,19 @@ unterm-cli agent inbox`;
         </div>
 
         <!-- Inactive Dimmed Pane (Pane 2) -->
-        <div id="lt-pane-dim" class="rounded-xl p-4 border opacity-80 transition-all duration-300"
-             style="background:#0A0D13; border-color:#262D3A;">
-          <div class="flex items-center justify-between pb-3 mb-3 border-b" id="lt-pane2-hdr" style="border-color:#262D3A;">
-            <div class="flex items-center gap-2 text-xs font-mono" id="lt-pane2-title" style="color:#8E9AAC;">
+        <div id="lt-pane-dim" class="rounded-xl p-4 border opacity-85 transition-all duration-300"
+             style="background:#0B0B09; border-color:#2D2A26;">
+          <div class="flex items-center justify-between pb-3 mb-3 border-b" id="lt-pane2-hdr" style="border-color:#2D2A26;">
+            <div class="flex items-center gap-2 text-xs font-mono" id="lt-pane2-title" style="color:#A8A29E;">
               <span>●</span>
               <span>Claude Code · Delegated Subtask #1</span>
             </div>
             <span class="px-2 py-0.5 rounded text-[10px] font-mono border" id="lt-dim-pill"
-                  style="border-color:#262D3A; color:#8E9AAC;">
+                  style="border-color:#2D2A26; color:#A8A29E;">
               PANE 2 · WORKING
             </span>
           </div>
-          <pre class="text-xs sm:text-[13px] leading-relaxed font-mono overflow-x-auto" id="lt-code-2" style="color:#8E9AAC;"><code>Parent: agy (pane #1) · Autonomy: PauseOnDestructive
+          <pre class="text-xs sm:text-[13px] leading-relaxed font-mono overflow-x-auto" id="lt-code-2" style="color:#A8A29E;"><code>Parent: agy (pane #1) · Autonomy: PauseOnDestructive
 
 + async fn burst_120_charges_returns_429() &#123;
 +   let app = TestServer::spawn_with_limits(100).await;
@@ -418,31 +455,158 @@ unterm-cli agent inbox`;
 
       <!-- 26px Bottom Status Bar -->
       <div id="lt-statusbar" class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-t text-[11px] font-mono transition-colors duration-300"
-           style="background:#131720; border-color:#262D3A; color:#8E9AAC;">
+           style="background:#1A1917; border-color:#2D2A26; color:#A8A29E;">
         <div class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-          <span id="lt-sb-left" style="color:#EEF2F8;">MCP 165 tools · Core #98742</span>
+          <span id="lt-sb-left" style="color:#F4F1EA;">MCP 165 tools · Core #98742</span>
           <span>│</span>
-          <span id="lt-sb-agent" style="color:#38BDF8;">✦ agy · governed · mcp-trim (-30k tok)</span>
+          <span id="lt-sb-agent" style="color:#FF9F40;">✦ agy · governed · mcp-trim (-30k tok)</span>
         </div>
         <div class="flex items-center gap-3">
           <span>⎇ feat/rate-limit *2</span>
           <span>│</span>
           <span>⚡ 0.4ms input</span>
           <span>│</span>
-          <span id="lt-sb-theme" class="font-semibold" style="color:#38BDF8;">Obsidian</span>
+          <span id="lt-sb-theme" class="font-semibold" style="color:#FF9F40;">Liquid Obsidian</span>
         </div>
       </div>
     </div>
   </div>
 </section>
 
-<!-- ============== V0.72.0 FLEET ARENA, OSC 133 NAVIGATION, REMOTE CORE & UNZOO SYNERGY ============== -->
+<!-- ============== NEW IN V0.76.0 · AGENT RUNTIME, PLUGINS, CONNECTORS & CRAFT ============== -->
+<section id="v076" class="py-20 border-t border-notion-border relative overflow-hidden">
+  <div class="max-w-6xl mx-auto px-6">
+    <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
+      <div class="max-w-3xl">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/12 border border-emerald-400/35 text-xs font-mono text-emerald-300">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+          <span>{isZhCN ? "NEW IN V0.76.2 · 安全加固 · 减重 6MB · 智能体运行时" : "NEW IN V0.76.2 · SECURITY HARDENING · 6MB SLIMMER · AGENT RUNTIME"}</span>
+        </div>
+        <h2 class="mt-4 text-3xl sm:text-4xl font-semibold tracking-tight text-notion-ink text-balance">
+          {isZhCN
+            ? "插件与密钥隔离连接器、全栈安全加固与 6MB 体积瘦身、Windows 微信输入法/防卡死精修，以及 AtomGit 自动更新闭环。"
+            : "Plugins & secret-isolated connectors, full-stack security hardening, 6 MB slimmer binaries, Windows CJK IME & ConPTY stability, and AtomGit auto-update fallback."}
+        </h2>
+        <p class="mt-3 text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "v0.76 系列把 Unterm 升级为完整的本地优先智能体运行时，并在 v0.76.2 完成全仓库 Code Review 加固：全链路 CSPRNG 与 fail-closed 鉴权、Windows ConPTY 零假死与微信输入法长句不丢字、安装包瘦身 ~6MB 与 CLI 聚焦 18 个核心命令、国内 AtomGit 镜像自动校验更新，以及 Windows MSI 原生零误报 + 自动加 PATH。"
+            : "The v0.76 series turns Unterm into a complete local-first agent runtime, hardened end-to-end in v0.76.2: OS CSPRNG & fail-closed MCP auth, non-blocking Windows ConPTY & CJK IME recovery, ~6 MB slimmer binaries with a focused 18-command CLI, AtomGit mirror auto-update fallback with SHA-256 verification, and AV-clean Windows MSI with automatic PATH setup."}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+        <a href={isZhCN ? "/blog/agent-runtime-v076-zh" : "/blog/agent-runtime-v076"}
+           class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-notion-surface hover:bg-notion-sunken border border-notion-border hover:border-notion-teal/60 text-sm text-notion-teal font-medium transition">
+          <span>{isZhCN ? "阅读 v0.76.0 发布详解" : "Read the v0.76.0 deep dive"}</span>
+          <span>→</span>
+        </a>
+        <a href="/changelog"
+           class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-notion-border hover:border-notion-borderStrong text-sm text-notion-muted hover:text-notion-ink transition">
+          <span>{isZhCN ? "完整更新日志" : "Full changelog"}</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="mt-10 grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-emerald-300">🧩 PLUGINS RUNTIME</span>
+          <span class="text-notion-faint">#77</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "插件系统：Core 旁的受管扩展进程" : "Companion Plugins Beside Core"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "在 Core 旁启动独立插件程序，清单声明控制页、多语言设置项与角色绑定，重启沿用原端口，并把带风险词标注的 MCP 工具自动注入受管智能体。"
+            : "Run companion programs beside Core with manifest-declared control pages, i18n settings & role bindings, stable port reuse on restart, and risk-annotated MCP tools."}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-sky-300">🔐 CONNECTORS</span>
+          <span class="text-notion-faint">#78</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "在线服务连接器：密钥不经过智能体" : "Connectors with Agent-Isolated Secrets"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "将 GitHub、Linear、Stripe、Notion、Jira 及自定义 MCP 服务经由 connector-stdio 交给受管智能体；API Key 留在系统凭据库，绝不进入提示词或环境变量。"
+            : "Wire GitHub, Linear, Stripe, Notion, Jira, and custom MCP servers to managed agents via connector-stdio while keeping every secret sealed in the OS credential vault."}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-violet-300">🤖 API AGENT · QWEN · KIMI</span>
+          <span class="text-notion-faint">#79</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "内置 API 智能体与 Qwen / Kimi 托管" : "Built-in API Agent & Qwen / Kimi CLI"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "新增内置 OpenAI / Anthropic 兼容 API 智能体（预置国内编码套餐）、托管 Qwen Code 与 Kimi Code CLI，以及 /api/agents/models 实时模型发现接口。"
+            : "Ships a built-in OpenAI/Anthropic-compatible API agent with domestic coding-plan presets, managed Qwen Code & Kimi Code CLI, and /api/agents/models discovery."}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-amber-300">⏱️ WATCHERS & HELPERS</span>
+          <span class="text-notion-faint">#80</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "有变化就运行、灵活调度与长期帮手" : "Change Watchers, Schedules & Helpers"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "监听网页、文件夹、IMAP 邮件与日历变化自动触发任务；支持工作日 / 每隔 / 定时一次调度，以及长期帮手委派（delegate / handover）与按需工具裁剪。"
+            : "Trigger runs on webpage, folder, IMAP mail, or calendar changes; schedule weekday, interval, or one-shot jobs; delegate long-lived helpers with scoped tools."}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-rose-300">🛡️ REVIEWER · 📱 MOBILE</span>
+          <span class="text-notion-faint">#81 · #82</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "浏览器审核员与零云端手机操控" : "Consequence Reviewer & Zero-Cloud Mobile"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "浏览器里的发送、发布、付款、删除经审核员核对授权且单次放行，并从回复学提醒规则；手机经局域网或 Tailscale 直连看对话、审批、接手与发任务。"
+            : "Reviewer checks authorization before browser sends, publishes, payments, or deletes and learns alert rules from replies; view, approve, and dispatch from your phone over LAN/Tailscale."}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-notion-border bg-notion-surface/55 p-5 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-notion-teal">⚡ ENGINE & WINDOWS CRAFT</span>
+          <span class="text-notion-faint">#83 · #84 · #86</span>
+        </div>
+        <h3 class="font-semibold text-notion-ink">
+          {isZhCN ? "Claude 回看不再跳动提速 38% · 零误报" : "38% Faster Claude Repaints & AV-Clean Win"}
+        </h3>
+        <p class="text-sm text-notion-muted leading-relaxed">
+          {isZhCN
+            ? "CSI 3 J 分段重绘期间锁定回看行并复用行缓冲（7.8ms → 4.8ms）；补全去重影；清理 NO_COLOR / CLAUDECODE 透传；Windows 改原生 GDI 截图与注册表 API 消除杀毒误报。"
+            : "Holds scrollback rows across chunked CSI 3 J repaints with row recycling (7.8ms → 4.8ms), eliminates ghost-text double images, strips launcher NO_COLOR/CLAUDECODE, and switches Windows capture to native GDI."}
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============== MULTI-AGENT ORCHESTRATION, OSC 133 NAVIGATION, REMOTE CORE & UNZOO SYNERGY ============== -->
 <section id="unzoo" class="py-20 border-t border-notion-border relative overflow-hidden">
   <div class="max-w-6xl mx-auto px-6">
     <div class="max-w-3xl">
       <div class="text-xs font-mono uppercase tracking-widest text-amber-400">
-        {isZhCN ? "NEW IN V0.72.0 · 原生多 Agent 竞速工作站 · Remote Core · 165 MCP 工具" : "NEW IN V0.72.0 · NATIVE FLEET ARENA · REMOTE CORE · 165 MCP TOOLS"}
+        {isZhCN ? "MULTI-AGENT ORCHESTRATION · 原生多 Agent 竞速工作站 · Remote Core · 165 MCP 工具" : "MULTI-AGENT ORCHESTRATION · NATIVE FLEET ARENA · REMOTE CORE · 165 MCP TOOLS"}
       </div>
       <h2 class="mt-3 text-3xl sm:text-4xl font-semibold tracking-tight text-notion-ink text-balance">
         {isZhCN
@@ -451,14 +615,14 @@ unterm-cli agent inbox`;
       </h2>
       <p class="mt-4 text-notion-muted leading-relaxed">
         {isZhCN
-          ? "v0.72.0 将多智能体协同彻底原生窗口化：在各自隔离的 Git Worktree 同时拉起 Claude / Codex / Agy 并行解题、实时汇总跨会话 Token 与费用、通过 SSH 隧道直连远端无头 Core，并与 Unzoo 受管浏览器形成「终端 + 浏览器」双引擎闭环。"
-          : "v0.72.0 brings native multi-agent orchestration right into the GPU window: race Claude, Codex, and Agy in isolated Git worktrees, aggregate cross-session token/cost telemetry, attach to remote headless Cores over SSH, and pair over zero-config local MCP with Unzoo Browser."}
+          ? "将多智能体协同彻底原生窗口化：在各自隔离的 Git Worktree 同时拉起 Claude / Codex / Agy 并行解题、实时汇总跨会话 Token 与费用、通过 SSH 隧道直连远端无头 Core，并与 Unzoo 受管浏览器形成「终端 + 浏览器」双引擎闭环。"
+          : "Native multi-agent orchestration right inside the GPU window: race Claude, Codex, and Agy in isolated Git worktrees, aggregate cross-session token/cost telemetry, attach to remote headless Cores over SSH, and pair over zero-config local MCP with Unzoo Browser."}
       </p>
     </div>
 
     <div class="mt-10 grid md:grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="rounded-xl border border-notion-border bg-notion-surface/50 p-5">
-        <div class="text-xs font-mono text-emerald-400">⚔️ NATIVE FLEET ARENA</div>
+        <div class="text-xs font-mono text-notion-teal">⚔️ NATIVE FLEET ARENA</div>
         <div class="mt-2 font-semibold text-notion-ink">
           {isZhCN ? "多 Agent 隔离 Worktree 并行竞速" : "Parallel Multi-Agent Arena"}
         </div>
@@ -470,7 +634,7 @@ unterm-cli agent inbox`;
       </div>
 
       <div class="rounded-xl border border-notion-border bg-notion-surface/50 p-5">
-        <div class="text-xs font-mono text-sky-400">📜 OSC 133 & SEARCH → AI</div>
+        <div class="text-xs font-mono text-notion-teal">📜 OSC 133 & SEARCH → AI</div>
         <div class="mt-2 font-semibold text-notion-ink">
           {isZhCN ? "失败命令块直达与搜索喂 AI" : "Failed-Block Jump & Search-to-AI"}
         </div>
@@ -507,7 +671,7 @@ unterm-cli agent inbox`;
     </div>
 
     <!-- Unterm x Unzoo Browser Synergy Banner -->
-    <div class="mt-6 rounded-2xl border border-amber-400/30 bg-gradient-to-r from-amber-500/10 via-notion-surface/80 to-sky-500/10 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+    <div class="mt-6 rounded-2xl border border-[#ff9f40]/30 bg-gradient-to-r from-[#ea580c]/14 via-notion-surface/85 to-[#ff9f40]/10 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
       <div class="max-w-2xl">
         <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-mono">
           <span>🦁 UNTERM × UNZOO BROWSER</span>
@@ -583,8 +747,8 @@ unterm-cli agent inbox`;
       </ul>
       <p class="mt-6 text-sm text-notion-faint">{t("home.drive.note")}</p>
     </div>
-    <div class="rounded-xl border border-notion-border bg-[#141615] shadow-2xl shadow-black/50 overflow-hidden">
-      <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10 bg-[#242625]">
+    <div class="rounded-xl border border-notion-border bg-notion-sunken shadow-2xl shadow-black/50 overflow-hidden">
+      <div class="flex items-center gap-2 px-4 py-2.5 border-b border-white/10 bg-notion-surface">
         <span class="w-3 h-3 rounded-full bg-red-500/70"></span><span class="w-3 h-3 rounded-full bg-yellow-500/70"></span><span class="w-3 h-3 rounded-full bg-green-500/70"></span>
         <span class="ml-2 text-xs font-mono text-zinc-400">zsh</span>
       </div>
@@ -624,15 +788,28 @@ unterm-cli agent inbox`;
     <h2 class="text-3xl font-semibold tracking-tight text-notion-ink">{t("home.agents.title")}</h2>
     <p class="mt-3 text-notion-muted max-w-2xl mx-auto">{t("home.agents.sub")}</p>
     <div class="mt-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-      {agents.map((a) => (
-        <div class="rounded-xl border border-notion-border bg-notion-surface/50 px-4 py-4 text-left">
-          <div class="flex items-center gap-2">
-            <span class={`inline-block h-2 w-2 rounded-full ${a.dot}`}></span>
-            <span class="text-sm font-semibold text-notion-ink">{a.name}</span>
+      {agents.map((a) =>
+        a.href ? (
+          <a href={pathPrefix + a.href} class="group rounded-xl border border-notion-border bg-notion-surface/50 hover:border-notion-teal/60 hover:bg-notion-surface px-4 py-4 text-left transition">
+            <div class="flex items-center gap-2">
+              <span class={`inline-block h-2 w-2 rounded-full ${a.dot}`}></span>
+              <span class="text-sm font-semibold text-notion-ink group-hover:text-white">{a.name}</span>
+            </div>
+            <div class="mt-1 text-xs text-notion-teal flex items-center justify-between">
+              <span>{a.vendor}</span>
+              <span>→</span>
+            </div>
+          </a>
+        ) : (
+          <div class="rounded-xl border border-notion-border bg-notion-surface/50 px-4 py-4 text-left">
+            <div class="flex items-center gap-2">
+              <span class={`inline-block h-2 w-2 rounded-full ${a.dot}`}></span>
+              <span class="text-sm font-semibold text-notion-ink">{a.name}</span>
+            </div>
+            <div class="mt-1 text-xs text-notion-faint">{a.vendor}</div>
           </div>
-          <div class="mt-1 text-xs text-notion-faint">{a.vendor}</div>
-        </div>
-      ))}
+        )
+      )}
     </div>
   </div>
 </section>
@@ -833,7 +1010,7 @@ unterm-cli agent inbox`;
           themeBtns.forEach((b) => {
             const on = b === btn;
             b.className = "theme-pill inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono border transition " +
-              (on ? "bg-sky-500/15 border-sky-400 text-sky-200 shadow-sm" : "bg-notion-surface/60 border-notion-border text-notion-muted hover:text-notion-ink hover:border-notion-borderStrong");
+              (on ? "bg-[#ea580c]/15 border-[#ff9f40]/60 text-[#ff9f40] shadow-sm" : "bg-notion-surface/60 border-notion-border text-notion-muted hover:text-notion-ink hover:border-notion-borderStrong");
           });
           const win = document.getElementById("live-theme-window");
           const top = document.getElementById("lt-topbar");
@@ -868,7 +1045,7 @@ unterm-cli agent inbox`;
           if (sb) { sb.style.background = th.chrome; sb.style.borderColor = th.border; sb.style.color = th.muted; }
           if (actTab) { actTab.style.background = th.paneBg; actTab.style.borderColor = th.accent; }
           if (tabDot) { tabDot.style.background = th.accent; }
-          if (tabBadge) { tabBadge.style.color = th.accent; tabBadge.style.background = th.isLight ? "rgba(2,132,199,0.12)" : "rgba(56,189,248,0.18)"; }
+          if (tabBadge) { tabBadge.style.color = th.accent; tabBadge.style.background = th.isLight ? "rgba(194,65,12,0.12)" : "rgba(255,159,64,0.16)"; }
           if (thTag) { thTag.textContent = th.tag; thTag.style.borderColor = th.border; thTag.style.color = th.muted; }
           if (pAct) { pAct.style.background = th.paneBg; pAct.style.borderColor = th.accent; }
           if (pBar) { pBar.style.background = th.accent; }
@@ -878,7 +1055,7 @@ unterm-cli agent inbox`;
           if (p1Title) { p1Title.style.color = th.text; }
           if (p2Title) { p2Title.style.color = th.muted; }
           if (sparkle) { sparkle.style.color = th.accent; }
-          if (actPill) { actPill.style.borderColor = th.accent; actPill.style.color = th.accent; actPill.style.background = th.isLight ? "rgba(2,132,199,0.10)" : "rgba(56,189,248,0.15)"; }
+          if (actPill) { actPill.style.borderColor = th.accent; actPill.style.color = th.accent; actPill.style.background = th.isLight ? "rgba(194,65,12,0.10)" : "rgba(255,159,64,0.14)"; }
           if (dimPill) { dimPill.style.borderColor = th.border; dimPill.style.color = th.muted; }
           if (code1) { code1.style.color = th.text; }
           if (code2) { code2.style.color = th.muted; }

@@ -1,5 +1,219 @@
 # Changelog
 
+## v0.76.2 — 2026-12-21
+
+### Fixed
+
+- **Windows WeType (微信输入法) Multi-Character Chinese Drop & Directory-Click Freeze (`unterm-app/src/win_chrome.rs`, `links.rs`, `window.rs`, `ime.rs`, `crash_report.rs`).**
+  - Recovers orphan `WM_IME_COMPOSITION (GCS_RESULTSTR)` and `WM_IME_CHAR` surrogate pairs in `win_chrome.rs` plus multi-character `Unidentified` key bursts in `window.rs` so long Chinese sentences committed by third-party IMEs like WeType (微信输入法) past 20+ characters are never silently dropped by `winit-0.30`.
+  - Decouples Windows folder/file path `ShellExecuteW` opens onto a background worker thread with `CoInitializeEx(COINIT_APARTMENTTHREADED)` and strips Windows `file:///` leading slashes, eliminating UI-thread freezes when clicking local document or directory paths.
+- **Full-Product Security Hardening (`unterm-settings`, `unterm-mcp`, `unterm-gateway`, `unterm-services`, `unterm-profile`, `unterm-cli`, `unterm-app`).**
+  - Replaced non-cryptographic `fastrand` in `remote.rs` with OS CSPRNG (`getrandom`) for Ed25519 keys, 6-digit pairing codes, and device bearer tokens; enforced `0o600` atomic file writes; removed wildcard `Access-Control-Allow-Origin: *`; restricted `/preview/<port>` to likely dev ports (excluding all live Unterm ports) and `GET`/`HEAD` for `readonly` devices.
+  - Blocked DNS rebinding on Web Settings (`server.rs` loopback `Host` header check), tightened loopback URL host validation in `connectors.rs` & `api_agent.rs`, capped preview proxy bodies at 16 MiB, restricted git checkpoints to `refs/unterm/checkpoints/*`, and fixed UTF-8 slicing panics in `harness.rs` & `installer.rs`.
+  - Upgraded `agent.trust`/`agent.untrust` to `Risk::Destructive`, added constant-time MCP token comparison + 8 MiB line cap, gated `session.create` (`command`/`argv`/`profile`), enforced fail-closed anonymous TCP handling on destructive MCP calls, added process locking around the audit hash chain, and included SQLite `-wal`/`-shm` sidecars in upgrade snapshots.
+  - Removed Windows `cmd /C start` shell-injection fallback in `links.rs`, safely shell-quoted dropped file paths in `window.rs`, redacted tokens and added `--` SSH argument separation in `remote_core.rs`, and hardened SSH config generation (`0o600` + control-char rejection).
+- **Core Engine, PTY & GUI Reliability (`pty`, `unterm-core`, `unterm-engine`, `unterm-render`, `unterm-app`).**
+  - Fixed inverted `TerminateProcess` error checks and `Future::poll` HANDLE use-after-close in `pty/src/win/mod.rs`; made Unix `close_random_fds()` zero-allocation async-signal-safe (`SYS_close_range` on Linux).
+  - Preserved `CoreClient`'s `BufReader` across `core.host` protocol upgrades to prevent first-frame drops; cleaned all auxiliary maps on `FrameCache::evict()`; bounded CSI/OSC parser buffers; fixed split UTF-8 recovery in `pty_io.rs`; moved PTY teardown off-thread to prevent blocking & zombies.
+  - Bounded `GlyphAtlas` growth (`MAX_ATLAS_DIM = 4096`) and validated `upload_image` dimensions; fixed split-pane focus desync (`split_in`), CJK preedit overlay z-order, multi-pane mouse coordinates & click-to-focus order, macOS `Cmd+<key>` literal leakage, `Live::configure` preserving Windows `Mailbox` present mode, visible parked-window redraws, Linux X11/Wayland clipboard persistence, emoji font selection by filename, and `catch_unwind` + poison-safe locks + `WM_NCDESTROY` cleanup across macOS/Windows FFI callbacks.
+
+### Improved
+
+- **~6 MB Binary Slimming & Focused CLI (`unterm-app`, `unterm-render`, `unterm-cli`).**
+  - Replaced the 140k-line static `unicode_names.rs` table with a curated developer symbol set (removing ~6 MB of binary bloat while keeping full Emoji and Nerd Font pickers) and removed 4.5k lines of unused `unterm-render/src/{backend,consumer}.rs` dead code.
+  - Decluttered `unterm-cli --help` from 47 subcommands down to 18 core daily/agent commands (legacy and secondary commands remain 100% functional and listed in `unterm-cli reference`).
+- **AtomGit Auto-Update Fallback, Persistent Update Pill & Windows MSI Polish (`unterm-settings`, `unterm-services`, `unterm-app`, `packaging`, `installer`).**
+  - Added automatic AtomGit mirror fallback with `SHA256SUMS` verification in both `update_check.rs` and `updater.rs` (also supports `UNTERM_MIRROR=atomgit`).
+  - Added a persistent clickable `↑ vX.Y.Z` update pill in the status bar.
+  - Removed `auto_updates true` from the Homebrew cask so `brew upgrade --cask unterm` works without `--greedy`.
+  - Replaced hidden PowerShell actions in `installer/Unterm.wxs` with native `taskkill.exe /F /T` (zero AV/EDR heuristic trigger) and automatically added `[INSTALLFOLDER]` to the system `PATH`.
+
+## v0.76.1 — 2026-12-20
+
+### Fixed
+
+- **Windows ConPTY Freeze & Unresponsive Tab Clicking (`unterm-engine`, `unterm-app`).**
+  - Moved `ResizePseudoConsole()` (`ResizeSession`) and `ClosePseudoConsole()` (`DestroySession`, dropped off-thread on `pty-teardown`) out from under the global `NextCoreRuntime::write()` lock so a blocked `conhost.exe` pipe on one pane can no longer deadlock the entire `unterm-core` process.
+  - Decoupled PTY terminal-query replies from `handles.screen.lock()` and the PTY output reader thread via a bounded non-blocking channel (`sync_channel(64)` → `next-core-pty-reply`), eliminating ConPTY reader/writer pipe deadlocks.
+  - Moved Core-mode `focus_session`, `resize_session`, terminal colors, and cell pixel-size RPCs onto a dedicated coalescing `unterm-control-rpc` worker with its own Core connection, making tab clicks instant and non-blocking on the GUI thread.
+  - Cleared any stuck `occluded` state upon direct mouse clicks or keyboard input so Windows restore/lock transitions can never silently suppress tab-switch redraws.
+- **IME Candidate Selection Failure After >2s Pause or Paging (`unterm-app/src/window.rs`).**
+  - Handled Windows `VK_PROCESSKEY` (`NamedKey::Process`) before any preedit sweep so active IME candidate selection is never torn down.
+  - Removed the unconditional 2-second preedit timeout that called `set_ime_allowed(false)` mid-selection whenever a user paused or paged through CJK candidates; on macOS, orphan preedit cleanup now runs only after an actual `ime_watch` input-source switch followed by 300ms of IME silence.
+
+## v0.76.0 — 2026-12-20
+
+### Added
+
+- **Plugins Runtime (`unterm-settings/src/plugins.rs`, `unterm-services/src/tool_risk.rs`, `unterm-core`, #77 / #87).**
+  - Run companion plugin processes alongside Core with manifest-declared control pages, i18n-aware settings & role bindings, stable port reuse on restart, and risk-annotated MCP tools automatically wired into managed agents.
+- **Connectors with Agent-Isolated Secrets (`unterm-settings/src/connectors.rs`, `unterm-cli`, #78 / #87).**
+  - Connect online services (GitHub, Linear, Stripe, Notion, Jira, and custom MCP servers) to managed agents via `unterm-cli connector-stdio`, keeping credentials in the OS credential store so secrets never enter agent prompts or environments.
+- **Built-in API Agent, Qwen Code & Kimi Code CLI Management, and Model Discovery (`unterm-settings/src/api_agent.rs`, `agent_models.rs`, `unterm-cli/src/api_agent.rs`, #79 / #87).**
+  - Added a built-in OpenAI/Anthropic-compatible API agent (including domestic coding-plan presets), managed Qwen Code & Kimi Code CLI support, and a `/api/agents/models` discovery endpoint.
+- **Event-Driven Watchers, Flexible Schedules & Long-Lived Helpers (`unterm-settings/src/console_watch.rs`, `watch_mail.rs`, `watch_calendar.rs`, `console_tasks.rs`, `helpers.rs`, #80 / #87).**
+  - Trigger tasks automatically on webpage, folder, IMAP mail, or calendar changes; added weekday, interval, and one-shot schedules; added long-lived helper delegation (`agent_session.delegate` / `agent_session.handover`) and per-agent scoped tool filtering.
+- **Browser Consequence Reviewer & Learned Notification Rules (`unterm-services/src/consequence.rs`, `reviewer.rs`, `unterm-settings/src/tell_rules.rs`, #81 / #87).**
+  - Intercepts high-consequence browser actions (sending, publishing, paying, deleting) for reviewer authorization with single-use submission approval, and learns user notification preferences from replies.
+- **Mobile Remote Cockpit over LAN / Tailscale (`unterm-settings/src/mobile_one.rs`, `assets/mobile/product.html`, #82 / #87).**
+  - View live conversations, approve actions, take over handovers, and launch tasks directly from a phone over LAN or Tailscale without cloud relays.
+
+### Performance & Polish
+
+- **Stable Scrollback During Claude Code / Ink Repaints & 38% Faster Full Repaints (`unterm-engine/src/next_core/history.rs`, `next_core.rs`, #86).**
+  - Application-initiated `CSI 3 J` now preserves a scrolled-back reader's viewport via `clear_keeping_viewport()` and holds replaced lines (`HistoryBuffer::held`) across chunked ConPTY repaint frames so scrolling back never jumps or snaps to the tail.
+  - Recycles cleared scrollback row buffers (up to 4,096 rows) during repaints, cutting 3,000-line repaint p50 from 7.8 ms to 4.8 ms (~38% faster).
+- **Liquid Obsidian Chrome Polish & Ghost Completion De-ghosting (`unterm-app/src/chrome.rs`, `ghost.rs`, `window.rs`, #86).**
+  - Refined dark smoked-glass shell surface, neutral row hover/selection stops, top-bar indicator dot (amber only when attention is needed), and agent icon accenting.
+  - Ghost predictions now yield when the shell already renders its own prediction (PSReadLine / fish / zsh-autosuggestions) and wait for keystroke echo before drawing, eliminating double-text and ghost-letter artifacts.
+
+### Fixed
+
+- **Windows Antivirus False-Positive Elimination (`unterm-mcp/src/win_capture.rs`, `unterm-services/src/i18n/detect.rs`, `unterm-cli/src/i18n/mod.rs`, `unterm-protocol`, #74 / #83).**
+  - Replaced hidden `-EncodedCommand` PowerShell screenshots with direct Win32 GDI capture (`BitBlt` / `PrintWindow`), replaced hidden `reg.exe` locale probes with direct Win32 registry APIs, and disabled background self-updates when embedded inside another product.
+- **Clean Launch Environment for New Terminals (`unterm-services/src/process_env.rs`, #76 / #84).**
+  - Core now strips launcher-inherited session markers (`NO_COLOR`, `CLAUDECODE`, `CLAUDE_CODE_*`) before spawning panes so colors work and nested `claude` sessions are no longer rejected.
+- **Windows Benchmarks, UTF-8 Slicing & CRLF Branding (`unterm-engine/bench-next-core.ps1`, `unterm-settings/src/assets.rs`, `unterm-settings/src/tell_rules.rs`).**
+  - Forced UTF-8 decoding in `bench-next-core.ps1` for CJK Windows locales, fixed multi-byte UTF-8 boundary slicing on Chinese replies, and made settings page palette replacement tolerate Windows CRLF checkouts.
+
+## v0.75.6 — 2026-12-17
+
+### Fixed
+
+- **Periodic Stutter & Typing Lag Under Multi-Session / Heavy Output (`unterm-engine`, `unterm-core`, `unterm-app`, `unterm-services`).**
+  - Replaced hot-path full session snapshots and styled-screen cloning with lightweight `SessionWatchSnapshot` watch probes, phased cursor/scrollback/title/cwd resolution, shared `Arc` styled-screen reads (`read_styled_screen_if_changed`), direct `pane_pulse` reads, compact style serde, and throttled (`200ms`) child-liveness probing.
+  - Coalesced Core `FrameCache` updates and events, with shorter background batching (`96ms`) and throttled hidden-pane refresh (`800ms`) driven by GUI visibility hints; Core's event watcher now tracks only lightweight revision/dead transitions.
+  - Moved GUI housekeeping off the UI thread with coalescing workers: color/cell-size reporting, last-session saves, agent publishing, server-info reads, and throttled (`1500ms`) cockpit peer-status scanning; the cockpit feed no longer issues duplicate pulse/title RPCs per frame.
+- **Release Update-Check Crash on Transient Network Failures (`unterm-settings`).**
+  - Replaced `http_req 0.11` — whose spawned reader thread panics on `recv()` network failure, aborting the whole release GUI under `panic = "abort"` — with the workspace `reqwest` blocking client in both the GitHub update check and Unzoo Browser calls, and removed the unused `http_req` dependency.
+  - Added bounded connect/total timeouts (`5s`/`15s` for the GitHub update check, `2s`/`12s` for Unzoo Browser requests) and HTTP error-status checks.
+
+## v0.75.5 — 2026-12-13
+
+### Fixed
+
+- **Windows PID-Reuse Resilience for Single-Process Multi-Window Forwarding (`unterm-services/src/server_info.rs`, `unterm-app/src/forward.rs`).**
+  - Verified `127.0.0.1:<mcp_port>` reachability in `claim_compat_files_if_needed()` so a stale `active.json` whose PID was recycled by Windows for an unrelated process is reclaimed instead of blocking new instances forever.
+  - Updated `ForwardClient::connect_registered()` to fall through across `list_live_instances()` when `active.json` points to an unreachable recycled-PID port.
+- **Windows MSI `OpenConsole.exe` Cleanup Escaping (`installer/Unterm.wxs`).**
+  - Replaced `[System.StringComparison]` / `{ try { ... } }` in `WixQuietExec` PowerShell command lines with brace-free `Where-Object Path -like ($dir + '*')` so Windows Installer's `Formatted` string parser no longer strips the filter block.
+
+## v0.75.4 — 2026-12-13
+
+### Fixed
+
+- **Single-Process Multi-Window Forwarding for "Open in Unterm" (`unterm-app/src/forward.rs`, `unterm-app/src/lib.rs`, `unterm-app/src/window.rs`).**
+  - Forwarded non-`--tab` launches (such as Windows Explorer's "Open in Unterm" / "Open Unterm here" or re-launching `unterm.exe`) to the running GUI instance via `instance.new_window` (carrying `cwd` and `command`) and brought the newly opened window to the foreground.
+  - Eliminated duplicate GUI processes attaching to the same `unterm-core`, which previously caused both windows to adopt identical copies of every tab, fight over PTY resizes, lag, and disrupt input in the original window when the second window closed.
+- **CI Gate Sync (`ci/next-core-gui-pane.ps1`).**
+  - Updated `sidebar::tests::` gate count to 38 and registered the new `fit_subtitle` and `custom_title` tests as required checks.
+
+## v0.75.3 — 2026-12-08
+
+### Fixed & Polished
+
+- **Folder-First Sidebar Tabs & Subtitle Layout (`unterm-app/src/sidebar.rs`, `unterm-app/src/window.rs`).**
+  - Made lone-project sidebar tabs lead with their folder name on line one (putting agent/task + branch on line two) so multiple projects running the same AI agent no longer collapse into identical rows, while preserving user-renamed tab titles (`custom_title`) with highest priority.
+  - Rewrote `fit_subtitle` to preserve the `·` separator when truncating long left segments and budget branch width dynamically, eliminating `…⎇` collisions and wasted right-side space.
+  - Reserved a consistent `agent_icon_gutter` when agent rows are present so plain shell tabs align vertically with agent tabs.
+- **Windows MSI Upgrade `OpenConsole.exe` Cleanup (`installer/Unterm.wxs`).**
+  - Added path-scoped `WixQuietExec` custom actions before `InstallValidate` and `InstallFiles` to stop Unterm processes and only Unterm's bundled `[INSTALLFOLDER]OpenConsole.exe` (never touching Windows Terminal's `OpenConsole.exe`), preventing Restart Manager "unable to close OpenConsole" upgrade prompts.
+- **Website Release-Window Download Links (`web/functions/api/download.ts`, `web/src/lib/release.ts`).**
+  - Pinned GitHub download URLs to `/releases/download/${tag}` instead of `/releases/latest/download` so site builds during a release window never 404.
+
+## v0.75.2 — 2026-12-05
+
+### Fixed
+
+- **AI Agent Auto-Registration in Core Mode & Path Sync (`unterm-mcp`, `unterm-cli`).**
+  - Completed `setup-ai` automatic registration when running in standalone/Core mode, synced `unterm-cli` path changes across installations by canonicalizing executables and stripping Windows `\\?\` verbatim prefixes, and switched non-`--install` `setup-ai` runs to offline manifest detection to eliminate multi-second network waits.
+  - Updated Cockpit hooks and stamp comparison so moving or reinstalling `Unterm.app` automatically re-wires agent MCP configs.
+- **Windows Console `Ctrl+C` Protection Order (`unterm-services/src/interrupt.rs`).**
+  - Re-registered the `SetConsoleCtrlHandler` swallow handler after `AttachConsole` so `FreeConsole` + `AttachConsole` cannot reset handler protection before `GenerateConsoleCtrlEvent`.
+- **CI & macOS Build Hygiene (`unterm-app`, `.github/workflows/ci.yml`, `ci/`).**
+  - Switched retired `macos-14` runner to `macos-latest`, synchronized next-core gate test counts, and removed macOS `objc_class` deprecation warnings.
+
+## v0.75.1 — 2026-12-01
+
+### Fixed
+
+- **Unclickable Window After Minimize/Restore (`unterm-app/src/window.rs`).**
+  - Subclassed macOS `NSVisualEffectView` (`UntermBackdropView`) with a `hitTest:` override returning `nil` so AppKit subview reordering on minimize/deminiaturize or Space switches can never intercept mouse clicks.
+  - Reset stale pointer drags, held mouse buttons, quick menus, and modifier keys on `WindowEvent::Focused(false)`, and cleared `occluded` + synced swapchain size to `inner_size()` on `WindowEvent::Focused(true)`.
+  - Accepted valid `>= 200×80` `WindowEvent::Resized` restore events on Windows even if `is_minimized()` lags by a frame.
+- **Comfortable Default & Minimum Window Size (`unterm-app/src/window.rs`).**
+  - Raised default initial window floor to `1120 × 700` logical pixels, added `with_min_inner_size(560 × 360)`, and ignored corrupted `< 560 × 360` saved restore geometries.
+
+## v0.75.0 — 2026-11-30
+
+### Added & Redesigned
+
+- **Liquid Obsidian × SoloMD Warm Ember Orange Design System (`DESIGN.md`, `unterm-app`, `unterm-settings`, `web`).**
+  - **Real macOS Behind-Window Smoked-Glass Vibrancy (`unterm-app/src/window.rs`):** enabled native `NSVisualEffectView` (`NSVisualEffectMaterialHUDWindow` + `BehindWindow` + Metal `PostMultiplied` alpha) across the top bar, left sidebar, right Git dock, file tree, and 7pt inset margin, framing an independent rounded `#0E0E0C` floating obsidian terminal canvas with a 1px specular glass rim and SoloMD warm ember orange (`#FF9F40`) cursor.
+  - **High-Contrast Twin Glass Panes Brand Logo (`assets/icon/`, `unterm-app/src/brand.rs`, `unterm-settings`, `web`):** shipped the new warm-orange back pane + porcelain-white `>_` front pane icon across macOS `.icns`, Windows `.ico`, Linux `hicolor`, macOS menu bar tray template, Web Settings, and official website.
+  - **Refined Top Bar & Minimalist Sidebar (`unterm-app/src/window.rs`, `topbar.rs`, `ui_tokens.rs`):** added pixel-centered obsidian Dynamic Island title pill with glowing orange halo, removed boxy toolbar containers, moved `+` New Session cleanly into the `[Logo] UNTERM  +` sidebar header (right-click for Shell Selector), removed footer clutter and boxy `>_` icons on plain shell rows, and fixed Windows top-bar Dynamic Island overlap & split-pane inset edge clipping.
+  - **Unified Secondary Surfaces (`unterm-app/src/window.rs`, `unterm-settings`, `web`):** upgraded Shell Selector, Command Palette, Search Bar (`Cmd+F`), Mobile QR Modal, Web Settings (5-group nav + mini terminal theme preview cards), Mobile Pocket Cockpit, and the official `unterm.app` website to the Liquid Obsidian × SoloMD Warm Ember Orange aesthetic.
+
+## v0.74.1 — 2026-11-29
+
+### Fixed
+
+- **Windows Web Settings Launch Parity (`unterm-app/src/links.rs`, `window.rs`, `unterm-settings/src/server.rs`, `lib.rs`).**
+  - Replaced `cmd /C start` browser launch on Windows with native Win32 `ShellExecuteW(..., "open", uri, ..., SW_SHOWNORMAL)` (keeping `cmd /C start` only as fallback), eliminating `cmd.exe` quoting quirks and console flashes so clicking Settings opens the browser Web Settings reliably just like macOS.
+  - Exported in-process `unterm_settings::served_port()` for `resolve_settings_http_port()`, and added lazy on-demand startup of the local Web Settings HTTP server in `open_settings()` when a non-admin window has not recorded an HTTP port yet.
+- **Mobile Pocket Cockpit Terminal Screen Sync (`unterm-settings/src/remote.rs`, `assets/mobile/index.html`).**
+  - Fixed terminal screen synchronization returning empty output on mobile: `screen.text` returns a `lines` array rather than a `text` field; added `extract_screen_text` in both Rust backend and mobile frontend (trimming trailing empty viewport rows) and fixed `fetch_pane_scrollback_for_handoff` to pass `tail_lines`.
+  - Fixed `pane_id === 0` being overwritten by `!state.watchedPane`, and switched periodic WebSocket snapshots on the Terminal tab to update `#termScreenPre` in place so typing in `#cmdInput` is never interrupted.
+
+## v0.74.0 — 2026-11-28
+
+### Added
+
+- **IDE-Grade Input Line Editing (`unterm-app/src/select.rs`, `window.rs`).**
+  - **Retained active selection after mouse release:** dragging to select text keeps the highlight visible after releasing the mouse button so pressing `Backspace`, `Delete`, or `Cmd+X` / `Ctrl+Shift+X` immediately edits the selection cleanly.
+  - **Click-to-move cursor inside active input lines:** clicking any character on the active shell or AI Coding CLI input line (Claude Code, Codex, Agy) moves the cursor directly to that column (handling CJK wide characters and soft-wrapped multi-line inputs while ignoring links, historical scrollback, and alternate-screen apps).
+  - **Type-to-replace & paste-to-replace selection:** typing printable characters or pasting (`Cmd+V` / `Ctrl+Shift+V`) while an input-line selection is active automatically deletes the selected span and inserts the new text.
+- **Daily Cost Budget Alerts in Telemetry HUD (`unterm-app/src/telemetry.rs`, `window.rs`).**
+  - Wired `UNTERM_DAILY_BUDGET_USD` and `DailyTelemetrySummary::budget_alert()` directly into the Cross-Session Daily Telemetry Summary palette, surfacing live normal (`✓`), 80% warning (`⚠`), and 100% exceeded (`⛔`) budget status rows.
+- **AI Prompt Template Library (`unterm-app/src/prompts.rs`, `palette.rs`, `window.rs`).**
+  - Added Command Palette `✨ AI Prompt Templates` with 6 built-in bilingual developer templates (Git Diff Code Review, Regression Tests, Root-Cause Debug, Performance Audit, Security Audit, PR Summary) plus custom user templates loaded from `~/.unterm/prompts.json`.
+
+## v0.73.1 — 2026-11-27
+
+### Added
+
+- **Direct Selection Delete & Cut Inside Active Input Lines (`unterm-app/src/select.rs`, `window.rs`).**
+  - Drag-selecting text inside the active shell or AI Coding CLI input line (Claude Code, Codex, Agy) and pressing `Backspace` or `Delete` now deletes only the selected span directly (computing exact cursor moves and backspaces, handling CJK wide-character cells and soft-wrapped multi-line inputs cleanly).
+  - Added `Cmd+X` (macOS) / `Ctrl+Shift+X` (Windows & Linux) to cut the selected input span to the clipboard and delete it in one step.
+  - Automatically ignores selections in historical scrollback output or alternate-screen apps (`vim`, `less`, `htop`, `tmux`) so prompts are never accidentally edited.
+
+## v0.73.0 — 2026-11-27
+
+### Added
+
+- **Global 16-Language Support Across Desktop, CLI, Web Settings & Website (`unterm-services`, `unterm-cli`, `web`).**
+  - Expanded desktop UI, CLI, Web Settings, OS locale auto-detection, and website from 9 to **16 global languages**: English (`en-US`), 简体中文 (`zh-CN`), 繁體中文 (`zh-TW`), 日本語 (`ja-JP`), 한국어 (`ko-KR`), Español (`es-ES`), Português (Brasil) (`pt-BR`), Deutsch (`de-DE`), Français (`fr-FR`), Italiano (`it-IT`), Русский (`ru-RU`), العربية (`ar-SA`, with RTL layout on web), हिन्दी (`hi-IN`), Tiếng Việt (`vi-VN`), Bahasa Indonesia (`id-ID`), and Türkçe (`tr-TR`).
+  - All 7 newly added desktop locale dictionaries (`es.json`, `pt-BR.json`, `ru.json`, `ar.json`, `vi.json`, `id.json`, `tr.json`) maintain 100% key and placeholder parity (683 keys) with `en.json`.
+- **Daily Cost Budget Alerts (`unterm-app/src/telemetry.rs`).**
+  - Added configurable daily USD spend budget evaluation (`UNTERM_DAILY_BUDGET_USD`, `DailyTelemetrySummary::budget_alert`, `BudgetLevel::Warning` at 80%, `BudgetLevel::Exceeded` at 100%) with concise HUD badges (`⚠ $8.50 / $10.00 (85%)`, `⛔ $10.50 / $10.00 (105%)`).
+- **Website Positioning, Agent Landing Pages & SEO/GEO Upgrade (`web`, `README.md`).**
+  - Repositioned Unterm around **Claude Code · Codex · Agy CLI** with an 8-item Native Terminal Pain Points section translated across all 16 languages.
+  - Added dedicated landing pages (`/for/claude-code`, `/for/codex`, `/for/agy`) and `/compare/windows-terminal` across all 16 languages, dynamic build-time `sitemap.xml` (262 URLs with `hreflang`), and refreshed `llms.txt` / `llms-full.txt`.
+
+## v0.72.1 — 2026-11-26
+
+### Fixed
+
+- **Eliminated Windows typing latency & UI-thread stalls (`unterm-app`, `unterm-core`).**
+  - Enabled 1ms OS timer resolution on Windows (`winmm::timeBeginPeriod(1)` with RAII `timeEndPeriod(1)` on exit) in both `unterm-app` and `unterm-core`, removing Windows' default 15.6ms timer quantization across `EventHub`, input echo wakeups, and `winit::ControlFlow::WaitUntil`.
+  - Moved `AppEngine::Core` `write_input` / `paste_input` onto a dedicated non-blocking coalescing worker thread (`unterm-input-tx`), preventing Win32 keyboard input from blocking on TCP round-trips or ConPTY stalls and coalescing rapid consecutive keystrokes into a single IPC write.
+  - Lowered DX12 swapchain `desired_maximum_frame_latency` from `2` to `1`, preferred tear-free `PresentMode::Mailbox` on Windows when supported, and dropped active-typing `frame_due` throttling from `8ms` to `1ms`.
+- **Eliminated Windows console black-box flashes (`unterm-cli`, `unterm-services`, `unterm-core`).**
+  - Added `CREATE_NO_WINDOW` (`0x0800_0000`) to `unterm-cli`'s Windows `reg query` locale detection (`i18n/mod.rs`), `mcp-trim`, `remote-core`, and `update` version probes so launching `agy` / MCP hosts never flashes a `cmd.exe` / `reg.exe` window.
+  - Cherry-picked hidden-console `Ctrl+C` helper fix (`#73` `6163702`, `interrupt.rs`, `unterm-core`, `unterm-cli`) so `unterm-core` no longer drops its hidden console on `Ctrl+C` (which previously caused subsequent `OpenConsole.exe` launches to flash black windows or crash the background Core).
+- **Hardened `process_e2e` parallel isolation (`unterm-core/tests/process_e2e.rs`).**
+  - Added a `Mutex` guard to `StateDirEnv` so `a_killed_core_is_replaced_without_restarting_the_client` no longer races with sibling tests under parallel `cargo test`.
+
 ## v0.72.0 — 2026-11-24
 
 ### Added

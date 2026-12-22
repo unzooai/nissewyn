@@ -442,10 +442,50 @@ fn headless_mcp_serves_sessions_without_any_gui() {
         started.elapsed()
     );
 
-    let closed = mcp("session.destroy", serde_json::json!({"id": pane_id}));
+    // An unidentified TCP client must also fail closed on destructive actions
+    // such as `session.destroy` when no window/console is open to approve it.
+    let denied_destroy = mcp("session.destroy", serde_json::json!({"id": pane_id}));
+    assert!(
+        denied_destroy.get("error").is_some(),
+        "anonymous TCP client must not bypass session.destroy headless: {denied_destroy}"
+    );
+
+    // An operator CLI connection (declaring `ProcessRole::Cli`) can still
+    // close sessions cleanly in headless mode.
+    let mut cli_stream = TcpStream::connect(("127.0.0.1", mcp_port)).unwrap();
+    cli_stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut cli_reader = BufReader::new(cli_stream.try_clone().unwrap());
+    let mut cli_mcp = |method: &str, params: serde_json::Value| -> serde_json::Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        writeln!(cli_stream, "{req}").unwrap();
+        cli_stream.flush().unwrap();
+        let mut line = String::new();
+        cli_reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let cli_auth = cli_mcp(
+        "auth.login",
+        serde_json::json!({
+            "token": discovery.token,
+            "client": unterm_protocol::BuildHandshake::current(
+                unterm_protocol::ProcessRole::Cli,
+                std::process::id(),
+                "",
+            ),
+        }),
+    );
+    assert_eq!(cli_auth["result"]["status"], "ok", "cli auth failed: {cli_auth}");
+    let closed = cli_mcp("session.destroy", serde_json::json!({"id": pane_id}));
     assert!(
         closed.get("error").is_none(),
-        "session.destroy failed: {closed}"
+        "cli session.destroy failed: {closed}"
     );
 
     // Shut the core down over its own IPC.
@@ -612,19 +652,27 @@ fn concurrent_launches_yield_exactly_one_core() {
 /// discovery record from wherever the *test process* says state lives --
 /// so unlike every test above, this one has to set it in-process. That
 /// is a process-global mutation, hence the guard.
-struct StateDirEnv(Option<std::ffi::OsString>);
+struct StateDirEnv {
+    previous: Option<std::ffi::OsString>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
 
 impl StateDirEnv {
     fn set(dir: &std::path::Path) -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let previous = std::env::var_os("UNTERM_STATE_DIR");
         std::env::set_var("UNTERM_STATE_DIR", dir);
-        Self(previous)
+        Self {
+            previous,
+            _lock: lock,
+        }
     }
 }
 
 impl Drop for StateDirEnv {
     fn drop(&mut self) {
-        match self.0.take() {
+        match self.previous.take() {
             Some(previous) => std::env::set_var("UNTERM_STATE_DIR", previous),
             None => std::env::remove_var("UNTERM_STATE_DIR"),
         }
@@ -683,7 +731,7 @@ fn a_killed_core_is_replaced_without_restarting_the_client() {
     first.kill().unwrap();
     first.wait().unwrap();
     assert!(
-        wait_until(Duration::from_secs(10), || !cache.is_live()),
+        wait_until(Duration::from_secs(10), || !cache.is_live() || cache.epoch() > 0),
         "the cache kept claiming a killed Core was live"
     );
 

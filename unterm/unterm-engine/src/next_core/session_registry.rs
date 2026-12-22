@@ -30,6 +30,10 @@ impl SessionRegistry {
         self.sessions.len()
     }
 
+    fn iter(&self) -> impl Iterator<Item = &NextCoreSession> {
+        self.sessions.iter()
+    }
+
     fn iter_mut(&mut self) -> impl Iterator<Item = &mut NextCoreSession> {
         self.sessions.iter_mut()
     }
@@ -125,6 +129,15 @@ pub(super) fn for_each_session_mut(
     }
 }
 
+pub(super) fn for_each_session(
+    state: &NextCoreRuntime,
+    mut visit: impl FnMut(&NextCoreSession),
+) {
+    for session in state.registry.iter() {
+        visit(session);
+    }
+}
+
 pub(super) fn set_active(state: &mut NextCoreRuntime, pane_id: usize) {
     for session in state.registry.iter_mut() {
         session.snapshot.is_active = session.snapshot.id == pane_id;
@@ -175,7 +188,10 @@ pub(super) fn insert_created(state: &mut NextCoreRuntime, session: NextCoreSessi
     state.registry.push(session);
 }
 
-pub(super) fn destroy(state: &mut NextCoreRuntime, pane_id: usize) -> Result<()> {
+/// Remove a session from the registry under the runtime write lock and return it
+/// so child termination and `ClosePseudoConsole` (MasterPty drop) happen outside
+/// the global runtime lock.
+pub(super) fn destroy(state: &mut NextCoreRuntime, pane_id: usize) -> Result<NextCoreSession> {
     let Some(mut session) = state.registry.remove(pane_id) else {
         bail!("next-core session {pane_id} not found");
     };
@@ -195,7 +211,7 @@ pub(super) fn destroy(state: &mut NextCoreRuntime, pane_id: usize) -> Result<()>
         }
     }
 
-    Ok(())
+    Ok(session)
 }
 
 pub(super) fn record_dead_reason(state: &mut NextCoreRuntime, reason: String) {

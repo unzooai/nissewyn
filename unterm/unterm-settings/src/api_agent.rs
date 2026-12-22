@@ -83,10 +83,21 @@ pub fn load_api_key() -> Option<String> {
 }
 
 /// Local providers like Ollama do not require an API key.
+fn is_local_http_url(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 fn key_optional(cfg: &ApiAgentConfig) -> bool {
-    cfg.preset == "ollama"
-        || cfg.base_url.starts_with("http://127.0.0.1")
-        || cfg.base_url.starts_with("http://localhost")
+    cfg.preset == "ollama" || is_local_http_url(&cfg.base_url)
 }
 
 pub fn is_configured() -> bool {
@@ -220,10 +231,6 @@ pub(crate) fn api_test(body: &[u8]) -> Response {
 }
 
 fn probe_endpoint(cfg: &ApiAgentConfig, api_key: Option<&str>) -> Result<String, String> {
-    use http_req::request::{Method, Request};
-    use http_req::uri::Uri;
-    use std::convert::TryFrom;
-
     let base = cfg.base_url.trim_end_matches('/');
     let (url, payload) = if cfg.protocol == "anthropic" {
         let u = if base.ends_with("/messages") {
@@ -253,29 +260,28 @@ fn probe_endpoint(cfg: &ApiAgentConfig, api_key: Option<&str>) -> Result<String,
         (u, body)
     };
 
-    let uri = Uri::try_from(url.as_str()).map_err(|e| format!("invalid URL {url}: {e}"))?;
-    let bytes = payload.to_string().into_bytes();
-    let mut out = Vec::new();
-    let mut req = Request::new(&uri);
-    req.method(Method::POST)
-        .header("Content-Type", "application/json")
-        .header("Content-Length", &bytes.len())
-        .connect_timeout(Some(Duration::from_secs(10)))
-        .read_timeout(Some(Duration::from_secs(20)))
+    // reqwest, as everywhere in the workspace since `http_req` was dropped.
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
-        .body(&bytes);
+        .build()
+        .map_err(|e| format!("request failed: {e}"))?;
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(payload.to_string());
     if cfg.protocol == "anthropic" {
-        req.header("anthropic-version", "2023-06-01");
+        req = req.header("anthropic-version", "2023-06-01");
         if let Some(k) = api_key {
-            req.header("x-api-key", k);
+            req = req.header("x-api-key", k);
         }
     } else if let Some(k) = api_key {
-        let auth = format!("Bearer {k}");
-        req.header("Authorization", &auth);
+        req = req.header("Authorization", format!("Bearer {k}"));
     }
 
-    let resp = req.send(&mut out).map_err(|e| format!("request failed: {e}"))?;
-    let status = u16::from(resp.status_code());
+    let resp = req.send().map_err(|e| format!("request failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let out = resp.bytes().map_err(|e| format!("request failed: {e}"))?;
     let text = String::from_utf8_lossy(&out).to_string();
     if status >= 400 {
         let snippet: String = text.chars().take(240).collect();

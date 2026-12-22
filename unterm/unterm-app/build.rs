@@ -3,6 +3,7 @@ include!("../build_support/winres.rs");
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../build_support/winres.rs");
+    println!("cargo:rerun-if-changed=../assets/windows/terminal.ico");
 
     // The icon the window and the tray draw at run time: a product's own
     // (UNTERM_BRAND_ICON_PNG, 256 px) or Unterm's.

@@ -1,6 +1,6 @@
 [package]
 name = "unterm-settings"
-version = "0.72.0"
+version = "0.76.2"
 edition = "2021"
 publish = false
 
@@ -17,10 +17,10 @@ dirs-next.workspace = true
 encoding_rs.workspace = true
 ed25519-dalek.workspace = true
 fastrand.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
 hostname.workspace = true
-http_req.workspace = true
 log.workspace = true
 native-tls = "0.2"
 parking_lot.workspace = true
