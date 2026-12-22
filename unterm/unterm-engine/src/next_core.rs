@@ -111,8 +111,8 @@ pub struct NextCoreEngine;
 struct NextCoreSession {
     snapshot: SessionSnapshot,
     root_pid: Option<u32>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     output: Arc<Mutex<pty_io::OutputLog>>,
     screen: Arc<Mutex<NextCoreScreen>>,
@@ -124,7 +124,12 @@ struct NextCoreSession {
 
 impl Drop for NextCoreSession {
     fn drop(&mut self) {
-        self.child.lock().kill().ok();
+        if let Some(mut child) = self.child.try_lock() {
+            if matches!(child.try_wait(), Ok(None)) {
+                child.kill().ok();
+                let _ = child.try_wait();
+            }
+        }
     }
 }
 
@@ -563,7 +568,7 @@ impl NextCoreScreen {
     /// lines fill it; positive when scrollback shows above them (a pane that
     /// grew) or the user scrolled back.
     fn live_viewport_offset(&self) -> isize {
-        self.history.scrollback_rows() as isize - self.viewport_start() as isize
+        self.history.live_start() as isize - self.viewport_start() as isize
     }
 
     fn mark_dirty_row(&mut self, row: usize) {
@@ -1878,7 +1883,7 @@ impl NextCoreScreen {
                 // The live rows' absolute numbers drop by what was cleared,
                 // so the marks anchored to them move with them.
                 let removed = self.history.scrollback_rows();
-                self.history.clear();
+                self.history.clear_keeping_viewport();
                 self.trim_prompt_rows(removed);
                 while self.lines.len() > self.cursor_y + 1
                     && self.lines.last().is_some_and(Vec::is_empty)
@@ -3040,6 +3045,12 @@ impl NextCoreEngine {
     pub fn screen_revision(&self, pane_id: usize) -> Result<u64> {
         runtime::screen_revision(pane_id)
     }
+
+    /// Cheap per-pane state for the Core event watcher: revision and death
+    /// without building snapshots or going through the command queue.
+    pub fn watch_snapshot(&self) -> Vec<crate::SessionWatchSnapshot> {
+        session_snapshots::watch_snapshot()
+    }
 }
 
 impl SessionEngine for NextCoreEngine {
@@ -3123,6 +3134,29 @@ impl ScreenEngine for NextCoreEngine {
 
     fn read_styled_screen(&self, pane_id: usize) -> Result<StyledScreenSnapshot> {
         runtime::read_styled_screen(pane_id)
+    }
+
+    fn read_styled_screen_if_changed(
+        &self,
+        pane_id: usize,
+        since_revision: Option<u64>,
+    ) -> Result<Option<StyledScreenSnapshot>> {
+        if let Some(since) = since_revision {
+            let screen = session_handles::screen_current(pane_id)?;
+            if screen.lock().revision() == since {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self::read_styled_screen(self, pane_id)?))
+    }
+
+    fn read_pane_pulse(
+        &self,
+        pane_id: usize,
+        since_revision: Option<u64>,
+        tail_rows: usize,
+    ) -> Result<crate::PanePulse> {
+        screen_dispatch::read_pane_pulse(pane_id, since_revision, tail_rows)
     }
 
     fn read_render_frame(
@@ -3277,7 +3311,12 @@ mod tests {
         writer: &Arc<Mutex<Box<dyn Write + Send>>>,
         pending: &mut String,
     ) {
-        terminal_queries::answer_with_pending(chunk, screen, writer, pending);
+        let response = terminal_queries::collect_with_pending(chunk, screen, pending);
+        if !response.is_empty() {
+            let mut w = writer.lock();
+            w.write_all(&response).ok();
+            w.flush().ok();
+        }
     }
 
     fn test_guard() -> MutexGuard<'static, ()> {
@@ -8938,6 +8977,163 @@ mod tests {
             vec!["four".to_string(), "five".to_string(), "six".to_string()]
         );
 
+        Ok(())
+    }
+
+    /// Claude Code repaints by clearing the screen *and* the scrollback and
+    /// printing everything again. Someone reading back up the history must
+    /// not be thrown to the bottom by each repaint.
+    #[test]
+    fn an_application_scrollback_clear_keeps_a_scrolled_back_reader_in_place() -> Result<()> {
+        let _guard = test_guard();
+        let _runtime_guard = reset_state_for_test();
+        let mut screen = NextCoreScreen::new(80, 3);
+        let transcript = "l0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7";
+
+        screen.feed(transcript);
+        screen.scroll_viewport_by(-3);
+        assert!(screen.history.viewport_is_pinned());
+        let before = screen.snapshot_viewport_lines();
+        assert_eq!(before, vec!["l2".to_string(), "l3".to_string(), "l4".to_string()]);
+
+        // The repaint: clear everything, home, print the same transcript.
+        screen.feed("\x1b[2J\x1b[3J\x1b[H");
+        screen.feed(transcript);
+
+        assert!(screen.history.viewport_is_pinned());
+        assert_eq!(screen.snapshot_viewport_lines(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repaint_arriving_in_pieces_does_not_move_a_scrolled_back_reader() -> Result<()> {
+        let _guard = test_guard();
+        let _runtime_guard = reset_state_for_test();
+        let mut screen = NextCoreScreen::new(80, 3);
+        let transcript: String = (0..20).map(|i| format!("l{i}\r\n")).collect();
+        let transcript = transcript.trim_end_matches("\r\n").to_string();
+        screen.feed(&transcript);
+        screen.scroll_viewport_by(-10);
+        let before = screen.snapshot_viewport_lines();
+        assert_eq!(before, vec!["l7".to_string(), "l8".to_string(), "l9".to_string()]);
+
+        // Cleared, and only the first few lines of the reprint in so far.
+        screen.feed("\x1b[2J\x1b[3J\x1b[H");
+        assert_eq!(screen.snapshot_viewport_lines(), before, "right after the clear");
+        let (head, tail) = transcript.split_at(transcript.find("l6").unwrap());
+        screen.feed(head);
+        assert_eq!(screen.snapshot_viewport_lines(), before, "partway through");
+
+        // A wheel notch now moves from where the reader is, not from the
+        // bottom of the half-written history.
+        screen.scroll_viewport_by(-1);
+        assert_eq!(screen.snapshot_viewport_lines()[0], "l6");
+        screen.scroll_viewport_by(1);
+
+        screen.feed(tail);
+        assert_eq!(screen.snapshot_viewport_lines(), before, "repaint done");
+        assert!(!screen.history.holding(), "nothing left to hold");
+
+        // Another repaint, cut short by a third: still in place.
+        screen.feed("\x1b[2J\x1b[3J\x1b[H");
+        screen.feed(head);
+        screen.feed("\x1b[2J\x1b[3J\x1b[H");
+        screen.feed("l0\r\nl1");
+        assert_eq!(screen.snapshot_viewport_lines(), before, "two repaints deep");
+        screen.feed(&transcript[transcript.find("\r\nl2").unwrap()..]);
+        assert_eq!(screen.snapshot_viewport_lines(), before);
+
+        // The cursor sits with the live lines, below what the reader sees.
+        assert!(screen.cursor_snapshot().y >= 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reader_who_returns_to_the_bottom_mid_repaint_sees_the_live_screen() -> Result<()> {
+        let _guard = test_guard();
+        let _runtime_guard = reset_state_for_test();
+        let mut screen = NextCoreScreen::new(80, 3);
+        let transcript: String = (0..20).map(|i| format!("l{i}\r\n")).collect();
+        screen.feed(&transcript);
+        screen.scroll_viewport_by(-10);
+        screen.feed("\x1b[2J\x1b[3J\x1b[Hl0\r\nl1\r\nl2\r\nl3\r\nl4");
+        screen.scroll_viewport_by(100);
+        assert!(!screen.history.viewport_is_pinned());
+        assert!(!screen.history.holding());
+        assert_eq!(
+            screen.snapshot_viewport_lines(),
+            vec!["l2".to_string(), "l3".to_string(), "l4".to_string()]
+        );
+        Ok(())
+    }
+
+    /// What a long Claude Code session costs the screen: the whole transcript
+    /// cleared (screen and scrollback) and printed again, over and over, while
+    /// someone reads back up the history. Run with
+    /// `cargo test -p unterm-engine --release --lib claude_repaint -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_claude_repaint_of_a_long_transcript() -> Result<()> {
+        let _guard = test_guard();
+        let _runtime_guard = reset_state_for_test();
+        let mut screen = NextCoreScreen::new(120, 40);
+        let transcript: String = (0..3000)
+            .map(|i| format!("\x1b[38;5;{}m{i:05}\x1b[0m  - 种植时间和天数 lorem ipsum dolor sit amet {i}\r\n", i % 200))
+            .collect();
+        screen.feed(&transcript);
+        screen.scroll_viewport_by(-1500);
+        let before = screen.snapshot_viewport_lines();
+
+        let rounds = 50;
+        let mut samples = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let start = std::time::Instant::now();
+            screen.feed("\x1b[2J\x1b[3J\x1b[H");
+            screen.feed(&transcript);
+            samples.push(start.elapsed().as_micros() as u64);
+        }
+        samples.sort_unstable();
+        let p50 = samples[rounds / 2];
+        let p95 = samples[rounds * 95 / 100];
+        println!(
+            "bench_claude_repaint lines=3000 rounds={rounds} p50_us={p50} p95_us={p95} max_us={}",
+            samples[rounds - 1]
+        );
+        assert_eq!(screen.snapshot_viewport_lines(), before, "the reader was moved");
+
+        // The same bytes without the clear: what parsing and printing alone
+        // cost, so the clear's share can be read off the difference.
+        let mut plain = NextCoreScreen::new(120, 40);
+        plain.feed(&transcript);
+        let mut samples = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let start = std::time::Instant::now();
+            plain.feed(&transcript);
+            samples.push(start.elapsed().as_micros() as u64);
+        }
+        samples.sort_unstable();
+        println!(
+            "bench_append_same_bytes lines=3000 rounds={rounds} p50_us={} p95_us={}",
+            samples[rounds / 2],
+            samples[rounds * 95 / 100]
+        );
+        Ok(())
+    }
+
+    /// Following the tail is unchanged: a reader at the bottom stays there.
+    #[test]
+    fn an_application_scrollback_clear_leaves_a_following_viewport_following() -> Result<()> {
+        let _guard = test_guard();
+        let _runtime_guard = reset_state_for_test();
+        let mut screen = NextCoreScreen::new(80, 3);
+        screen.feed("l0\r\nl1\r\nl2\r\nl3\r\nl4");
+        screen.feed("\x1b[2J\x1b[3J\x1b[H");
+        screen.feed("a0\r\na1\r\na2\r\na3");
+        assert!(!screen.history.viewport_is_pinned());
+        assert_eq!(
+            screen.snapshot_viewport_lines(),
+            vec!["a1".to_string(), "a2".to_string(), "a3".to_string()]
+        );
         Ok(())
     }
 

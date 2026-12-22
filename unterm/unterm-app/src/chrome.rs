@@ -56,29 +56,33 @@ pub fn chrome(background: [f32; 4], foreground: [f32; 4]) -> Chrome {
     let is_light = is_light_surface(background);
     let is_warm = foreground[0] > foreground[2] + 0.008;
 
-    // Linear-light mixing is visually stronger than the numeric amount
-    // suggests, so dark schemes need a measured lift to separate the chrome
-    // frame from the terminal canvas without turning into a heavy slab.
-    let surface = mix(background, foreground, if is_light { 0.032 } else { 0.028 });
+    // Liquid Obsidian smoked-glass lift. Linear light amplifies small amounts
+    // near black: 0.022 lifted `#0e0e0c` all the way to `#2a2928`, a grey slab
+    // with the canvas cut out of it -- the thing DESIGN.md's shell/canvas pair
+    // (`#0F1116` around `#0B0D11`) exists to avoid. 0.008 lands on `#1b1b19`:
+    // recessed, still clearly a separate surface from the canvas.
+    let surface = mix(background, foreground, if is_light { 0.036 } else { 0.008 });
+    // Hover and selection step up from that shell in small, even stops
+    // (`#262624`, `#2e2e2c` on Liquid Obsidian). The old 0.026 / 0.052 jumped
+    // to `#3b3b39` / `#484846`, which read as raised buttons, not quiet rows.
     let hover_bg = if is_light {
-        mix(background, foreground, 0.065)
+        mix(background, foreground, 0.068)
     } else {
-        mix(surface, foreground, 0.036)
+        mix(surface, foreground, 0.010)
     };
     let selected_bg = if is_light {
         mix(background, foreground, 0.098)
     } else {
-        mix(surface, foreground, 0.075)
+        mix(surface, foreground, 0.020)
     };
 
-    // Theme-harmonized focus accent: warm themes (Agent Inbox, Notion Dark,
-    // Notion Light) use waiting amber/bronze; cool/neutral themes (Standard,
-    // Midnight, Daylight, Classic) use luminous teal / ocean teal. Both keep
-    // >= 3.5:1 contrast against `selected_bg`.
+    // Theme-harmonized focus accent: warm themes (Liquid Obsidian, Notion Dark,
+    // Notion Light) use SoloMD warm ember orange (`#ff9f40` / `#ea580c`);
+    // cool/neutral themes keep luminous teal. Both keep >= 3.5:1 contrast.
     let focus_rail = match (is_light, is_warm) {
-        (true, true) => srgb(0x8a, 0x65, 0x19),
+        (true, true) => srgb(0xc2, 0x41, 0x0c),
         (true, false) => srgb(0x0b, 0x6e, 0x63),
-        (false, true) => srgb(0xe8, 0xb3, 0x4b),
+        (false, true) => srgb(0xff, 0x9f, 0x40),
         (false, false) => srgb(0x2d, 0xd4, 0xbf),
     };
 
@@ -112,13 +116,13 @@ pub fn chrome(background: [f32; 4], foreground: [f32; 4]) -> Chrome {
         // nobody saw -- the chrome then read as one undivided grey area
         // with the terminal cut out of it. Strong enough to find, still
         // far too quiet to be a border.
-        outer_edge: with_alpha(foreground, if is_light { 0.20 } else { 0.16 }),
-        inner_highlight: with_alpha(foreground, if is_light { 0.06 } else { 0.05 }),
-        selected_outline: with_alpha(foreground, if is_light { 0.14 } else { 0.12 }),
+        outer_edge: with_alpha(foreground, if is_light { 0.20 } else { 0.14 }),
+        inner_highlight: with_alpha(foreground, if is_light { 0.08 } else { 0.085 }),
+        selected_outline: with_alpha(foreground, if is_light { 0.16 } else { 0.18 }),
         dim_text: with_alpha(foreground, if is_light { 0.72 } else { 0.74 }),
         hover_bg,
         selected_bg,
-        group_bg: mix(surface, foreground, if is_light { 0.020 } else { 0.020 }),
+        group_bg: mix(surface, foreground, if is_light { 0.020 } else { 0.005 }),
         footer_bg: surface,
         focus_rail,
         status_ok,

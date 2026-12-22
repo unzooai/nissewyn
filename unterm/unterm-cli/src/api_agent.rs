@@ -84,7 +84,7 @@ impl McpClient {
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "nissewyn-api-agent", "version": "0.1.6"}
+                "clientInfo": {"name": "unterm-api-agent", "version": unterm_protocol::PRODUCT_VERSION}
             }),
         )?;
         let _ = writeln!(client.stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
@@ -356,26 +356,22 @@ fn call_llm(
 }
 
 fn post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Value> {
-    use http_req::request::{Method, Request};
-    use http_req::uri::Uri;
-    use std::convert::TryFrom;
-
-    let uri = Uri::try_from(url).map_err(|e| anyhow!("invalid URL {url}: {e}"))?;
-    let bytes = body.to_string().into_bytes();
-    let mut out = Vec::new();
-    let mut req = Request::new(&uri);
-    req.method(Method::POST)
-        .header("Content-Type", "application/json")
-        .header("Content-Length", &bytes.len())
-        .connect_timeout(Some(Duration::from_secs(15)))
-        .read_timeout(Some(Duration::from_secs(120)))
+    // reqwest, as everywhere in the workspace since `http_req` was dropped.
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(130))
-        .body(&bytes);
+        .build()
+        .map_err(|e| anyhow!("LLM HTTP error: {e}"))?;
+    let mut req = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
     for (k, v) in headers {
-        req.header(k, v);
+        req = req.header(*k, *v);
     }
-    let resp = req.send(&mut out).map_err(|e| anyhow!("LLM HTTP error: {e}"))?;
-    let status = u16::from(resp.status_code());
+    let resp = req.send().map_err(|e| anyhow!("LLM HTTP error: {e}"))?;
+    let status = resp.status().as_u16();
+    let out = resp.bytes().map_err(|e| anyhow!("LLM HTTP error: {e}"))?;
     if status >= 400 {
         let snippet: String = String::from_utf8_lossy(&out).chars().take(400).collect();
         return Err(anyhow!("LLM API HTTP {status}: {snippet}"));

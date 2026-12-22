@@ -25,10 +25,147 @@ use unterm_engine::{
     StyledScrollbackSnapshot, ViewportScrollResult, WindowEngine, WindowFocusResult,
 };
 
+#[derive(Debug)]
+pub(crate) enum QueuedInput {
+    Write { pane_id: usize, text: String },
+    Paste { pane_id: usize, text: String },
+}
+
+fn spawn_input_worker(
+    client: std::sync::Arc<CoreEngineClient>,
+) -> std::sync::mpsc::Sender<QueuedInput> {
+    let (tx, rx) = std::sync::mpsc::channel::<QueuedInput>();
+    let _ = std::thread::Builder::new()
+        .name("unterm-input-tx".into())
+        .spawn(move || {
+            let mut pending: Option<QueuedInput> = None;
+            loop {
+                let first = match pending.take() {
+                    Some(item) => item,
+                    None => match rx.recv() {
+                        Ok(item) => item,
+                        Err(_) => break,
+                    },
+                };
+                match first {
+                    QueuedInput::Write { pane_id, mut text } => {
+                        // Coalesce consecutive keystrokes targeting the same pane
+                        // while the previous ConPTY/IPC write was in flight.
+                        while let Ok(next) = rx.try_recv() {
+                            match next {
+                                QueuedInput::Write {
+                                    pane_id: next_pane,
+                                    text: next_text,
+                                } if next_pane == pane_id && text.len() + next_text.len() <= 4096 => {
+                                    text.push_str(&next_text);
+                                }
+                                other => {
+                                    pending = Some(other);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Err(err) = client.write_input(pane_id, &text) {
+                            log::debug!("async write_input failed for pane {pane_id}: {err:#}");
+                        }
+                    }
+                    QueuedInput::Paste { pane_id, text } => {
+                        if let Err(err) = client.paste_input(pane_id, &text) {
+                            log::debug!("async paste_input failed for pane {pane_id}: {err:#}");
+                        }
+                    }
+                }
+            }
+        });
+    tx
+}
+
+pub(crate) enum ControlRpc {
+    Focus(usize),
+    Resize {
+        pane_id: usize,
+        cols: usize,
+        rows: usize,
+    },
+    Colors(unterm_engine::next_core::color::TerminalColors),
+    CellSize(u32, u32),
+}
+
+/// Persistent coalescing worker for non-blocking Core control RPCs (tab focus,
+/// layout resize, theme colors, cell pixel size). Using a dedicated TCP
+/// connection keeps clicking tabs, resizing windows, and housekeeping off the
+/// GUI thread and off `ui_client` so a slow or wedged ConPTY resize can never
+/// freeze the window.
+fn spawn_control_worker(
+    client: std::sync::Arc<CoreEngineClient>,
+) -> std::sync::mpsc::Sender<ControlRpc> {
+    let (tx, rx) = std::sync::mpsc::channel::<ControlRpc>();
+    let _ = std::thread::Builder::new()
+        .name("unterm-control-rpc".into())
+        .spawn(move || {
+            let mut focus: Option<usize> = None;
+            let mut resizes: std::collections::HashMap<usize, (usize, usize)> =
+                std::collections::HashMap::new();
+            let mut colors: Option<unterm_engine::next_core::color::TerminalColors> = None;
+            let mut cell_size: Option<(u32, u32)> = None;
+            loop {
+                let first = match rx.recv() {
+                    Ok(item) => item,
+                    Err(_) => break,
+                };
+                let mut apply = |item: ControlRpc| match item {
+                    ControlRpc::Focus(pane_id) => focus = Some(pane_id),
+                    ControlRpc::Resize {
+                        pane_id,
+                        cols,
+                        rows,
+                    } => {
+                        resizes.insert(pane_id, (cols, rows));
+                    }
+                    ControlRpc::Colors(value) => colors = Some(value),
+                    ControlRpc::CellSize(width, height) => cell_size = Some((width, height)),
+                };
+                apply(first);
+                while let Ok(next) = rx.try_recv() {
+                    apply(next);
+                }
+                if let Some(pane_id) = focus.take() {
+                    if let Err(err) = client.focus_session(pane_id) {
+                        log::debug!("async focus_session failed for pane {pane_id}: {err:#}");
+                    }
+                }
+                for (pane_id, (cols, rows)) in resizes.drain() {
+                    if let Err(err) = client.resize_session_settled(pane_id, cols, rows) {
+                        log::debug!(
+                            "async resize_session failed for pane {pane_id} ({cols}x{rows}): {err:#}"
+                        );
+                    }
+                }
+                if let Some(value) = colors.take() {
+                    if let Err(err) = client.set_terminal_colors(value) {
+                        log::debug!("could not report terminal colours: {err:#}");
+                    }
+                }
+                if let Some((width, height)) = cell_size.take() {
+                    if let Err(err) = client.set_cell_pixel_size(width, height) {
+                        log::debug!("could not report the cell size: {err:#}");
+                    }
+                }
+            }
+        });
+    tx
+}
+
 pub enum AppEngine {
     Local(NextCoreEngine),
     Core {
         client: std::sync::Arc<CoreEngineClient>,
+        /// Dedicated non-blocking input sender so interactive typing on the
+        /// GUI thread never stalls waiting for a TCP round-trip or ConPTY write.
+        input_tx: std::sync::mpsc::Sender<QueuedInput>,
+        /// Dedicated non-blocking control sender (focus, resize, colors, cell
+        /// size) with its own Core connection so tab switches never block UI.
+        control_tx: std::sync::mpsc::Sender<ControlRpc>,
         /// Serves every styled read from local memory. The benchmark
         /// that mandates this: a full styled screen over IPC costs
         /// ~5ms and this window reads 20+ per frame.
@@ -409,8 +546,24 @@ impl AppEngine {
                     )
                     .map(std::sync::Arc::new)
                     .unwrap_or_else(|_| shared.client.clone());
+                    let input_client = CoreEngineClient::connect(
+                        shared.endpoint.as_str(),
+                        shared.token.clone(),
+                    )
+                    .map(std::sync::Arc::new)
+                    .unwrap_or_else(|_| ui_client.clone());
+                    let control_client = CoreEngineClient::connect(
+                        shared.endpoint.as_str(),
+                        shared.token.clone(),
+                    )
+                    .map(std::sync::Arc::new)
+                    .unwrap_or_else(|_| ui_client.clone());
+                    let input_tx = spawn_input_worker(input_client);
+                    let control_tx = spawn_control_worker(control_client);
                     return AppEngine::Core {
                         client: ui_client,
+                        input_tx,
+                        control_tx,
                         cache,
                     };
                 }
@@ -470,7 +623,7 @@ impl AppEngine {
     pub fn pane_modes(&self, pane_id: usize) -> Result<PaneModesSnapshot> {
         match self {
             Self::Local(engine) => engine.pane_modes(pane_id),
-            Self::Core { client, cache } => {
+            Self::Core { client, cache, .. } => {
                 use std::collections::HashMap;
                 use std::sync::{Mutex, OnceLock};
                 use std::time::{Duration, Instant};
@@ -527,10 +680,54 @@ impl AppEngine {
         }
     }
 
+    pub fn set_visible_panes(&self, panes: &[usize]) {
+        if let Self::Core { cache, .. } = self {
+            cache.set_visible_panes(panes);
+        }
+    }
+
+    /// Shared styled screen for renderers. Core mode serves an `Arc` straight
+    /// from the frame cache with no grid clone; Local mode builds one snapshot
+    /// per read as before and wraps it.
+    pub fn styled_screen(&self, pane_id: usize) -> Result<std::sync::Arc<StyledScreenSnapshot>> {
+        match self {
+            Self::Local(engine) => Ok(std::sync::Arc::new(engine.read_styled_screen(pane_id)?)),
+            Self::Core { client, cache, .. } => match cache.styled_screen_arc(pane_id) {
+                Some(screen) => Ok(screen),
+                // A genuine cache miss (a pane the cache has not seen yet):
+                // fetch once. Steady-state reads never come here.
+                None => Ok(std::sync::Arc::new(client.read_styled_screen(pane_id)?)),
+            },
+        }
+    }
+
+    /// Report kernel colors without blocking the GUI thread on a Core RPC.
+    pub fn report_terminal_colors_async(
+        &self,
+        colors: unterm_engine::next_core::color::TerminalColors,
+    ) -> Result<()> {
+        match self {
+            Self::Local(engine) => engine.set_terminal_colors(colors),
+            Self::Core { control_tx, .. } => control_tx
+                .send(ControlRpc::Colors(colors))
+                .map_err(|_| anyhow::anyhow!("control worker stopped")),
+        }
+    }
+
+    /// Report the cell pixel size without blocking the GUI thread on a Core RPC.
+    pub fn report_cell_size_async(&self, width: u32, height: u32) -> Result<()> {
+        match self {
+            Self::Local(engine) => engine.set_cell_pixel_size(width, height),
+            Self::Core { control_tx, .. } => control_tx
+                .send(ControlRpc::CellSize(width, height))
+                .map_err(|_| anyhow::anyhow!("control worker stopped")),
+        }
+    }
+
     pub fn scroll_viewport_to(&self, pane_id: usize, target: isize) -> Result<()> {
         match self {
             Self::Local(engine) => engine.scroll_viewport_to(pane_id, target),
-            Self::Core { client, cache } => {
+            Self::Core { client, cache, .. } => {
                 if target == isize::MAX && cache.is_viewport_at_bottom(pane_id) == Some(true) {
                     return Ok(());
                 }
@@ -567,7 +764,7 @@ impl SessionEngine for AppEngine {
     fn create_session(&self, request: CreateSessionRequest) -> Result<SessionSnapshot> {
         match self {
             Self::Local(engine) => engine.create_session(request),
-            Self::Core { client, cache } => {
+            Self::Core { client, cache, .. } => {
                 let session = client.create_session(request)?;
                 cache.upsert_session(session.clone());
                 Ok(session)
@@ -578,7 +775,7 @@ impl SessionEngine for AppEngine {
     fn split_session(&self, request: SplitSessionRequest) -> Result<SessionSnapshot> {
         match self {
             Self::Local(engine) => engine.split_session(request),
-            Self::Core { client, cache } => {
+            Self::Core { client, cache, .. } => {
                 let session = client.split_session(request)?;
                 cache.upsert_session(session.clone());
                 Ok(session)
@@ -587,7 +784,19 @@ impl SessionEngine for AppEngine {
     }
 
     fn focus_session(&self, pane_id: usize) -> Result<()> {
-        route!(self, engine => engine.focus_session(pane_id))
+        match self {
+            Self::Local(engine) => engine.focus_session(pane_id),
+            Self::Core {
+                control_tx, cache, ..
+            } => {
+                // Prioritise this pane in the frame cache immediately and send
+                // the Core RPC off-thread so clicking tabs never blocks the GUI.
+                cache.set_primary_pane(pane_id);
+                control_tx
+                    .send(ControlRpc::Focus(pane_id))
+                    .map_err(|_| anyhow::anyhow!("control worker stopped"))
+            }
+        }
     }
 
     fn shell(&self, pane_id: usize) -> Result<ShellSnapshot> {
@@ -603,13 +812,22 @@ impl SessionEngine for AppEngine {
     /// -- a provisional window size, a backlog of events after a stall --
     /// never reaches the pane. See `NextCoreEngine::resize_session_settled`.
     fn resize_session(&self, pane_id: usize, cols: usize, rows: usize) -> Result<()> {
-        route!(self, engine => engine.resize_session_settled(pane_id, cols, rows))
+        match self {
+            Self::Local(engine) => engine.resize_session_settled(pane_id, cols, rows),
+            Self::Core { control_tx, .. } => control_tx
+                .send(ControlRpc::Resize {
+                    pane_id,
+                    cols,
+                    rows,
+                })
+                .map_err(|_| anyhow::anyhow!("control worker stopped")),
+        }
     }
 
     fn destroy_session(&self, pane_id: usize) -> Result<()> {
         match self {
             Self::Local(engine) => engine.destroy_session(pane_id),
-            Self::Core { client, cache } => {
+            Self::Core { client, cache, .. } => {
                 let res = client.destroy_session(pane_id);
                 cache.remove_session(pane_id);
                 res
@@ -661,13 +879,7 @@ impl ScreenEngine for AppEngine {
     /// the wire: cache first, one direct fetch only on a genuine miss
     /// (a pane the cache has not seen yet).
     fn read_styled_screen(&self, pane_id: usize) -> Result<StyledScreenSnapshot> {
-        match self {
-            Self::Local(engine) => engine.read_styled_screen(pane_id),
-            Self::Core { client, cache } => match cache.styled_screen(pane_id) {
-                Some(screen) => Ok(screen),
-                None => client.read_styled_screen(pane_id),
-            },
-        }
+        self.styled_screen(pane_id).map(|screen| (*screen).clone())
     }
 
     /// Build the Cockpit pulse from the local frame cache in Core mode so
@@ -682,16 +894,11 @@ impl ScreenEngine for AppEngine {
     ) -> Result<unterm_engine::PanePulse> {
         match self {
             Self::Local(engine) => engine.read_pane_pulse(pane_id, since_revision, tail_rows),
-            Self::Core { client, cache } => {
-                if let Some(screen) = cache.styled_screen(pane_id) {
-                    return Ok(unterm_engine::PanePulse::from_snapshot(
-                        &screen,
-                        since_revision,
-                        tail_rows,
-                    ));
-                }
-                client.read_pane_pulse(pane_id, since_revision, tail_rows)
-            }
+            Self::Core { cache, .. } => cache
+                .pane_pulse(pane_id, since_revision, tail_rows)
+                // A frame still in flight is a miss for this poll only. Never
+                // block the GUI thread on a synchronous pulse RPC.
+                .ok_or_else(|| anyhow::anyhow!("pane {pane_id} frame not cached yet")),
         }
     }
 
@@ -748,11 +955,45 @@ impl ScreenEngine for AppEngine {
 
 impl InputEngine for AppEngine {
     fn write_input(&self, pane_id: usize, input: &str) -> Result<()> {
-        route!(self, engine => engine.write_input(pane_id, input))
+        match self {
+            AppEngine::Local(engine) => engine.write_input(pane_id, input),
+            AppEngine::Core {
+                client, input_tx, ..
+            } => {
+                if input_tx
+                    .send(QueuedInput::Write {
+                        pane_id,
+                        text: input.to_string(),
+                    })
+                    .is_ok()
+                {
+                    Ok(())
+                } else {
+                    client.write_input(pane_id, input)
+                }
+            }
+        }
     }
 
     fn paste_input(&self, pane_id: usize, text: &str) -> Result<()> {
-        route!(self, engine => engine.paste_input(pane_id, text))
+        match self {
+            AppEngine::Local(engine) => engine.paste_input(pane_id, text),
+            AppEngine::Core {
+                client, input_tx, ..
+            } => {
+                if input_tx
+                    .send(QueuedInput::Paste {
+                        pane_id,
+                        text: text.to_string(),
+                    })
+                    .is_ok()
+                {
+                    Ok(())
+                } else {
+                    client.paste_input(pane_id, text)
+                }
+            }
+        }
     }
 }
 

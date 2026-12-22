@@ -779,7 +779,7 @@ fn view_custom(entry: &Entry, custom: &Custom) -> Value {
     })
 }
 
-pub fn api_list() -> Response {
+pub(crate) fn api_list() -> Response {
     let entries = load();
     let mut list: Vec<Value> = CATALOG.iter().map(|s| view_spec(s, entries.iter().find(|e| e.id == s.id))).collect();
     list.extend(entries.iter().filter_map(|e| e.custom.as_ref().map(|c| view_custom(e, c))));
@@ -787,9 +787,25 @@ pub fn api_list() -> Response {
 }
 
 /// Connect (or reconnect) one: test with what was given, keep it only when
+fn is_allowed_connector_url(raw: &str) -> bool {
+    if raw.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 /// the test lists tools. `{id, secret, fields}`; a custom one is
 /// `{id: "custom", name, url, secret?}`.
-pub fn api_connect(body: &Value) -> Response {
+pub(crate) fn api_connect(body: &Value) -> Response {
     let Some(id) = body_str(body, "id") else {
         return Response::err(400, "Bad Request", "id is required");
     };
@@ -799,7 +815,7 @@ pub fn api_connect(body: &Value) -> Response {
         let (Some(name), Some(url)) = (body_str(body, "name"), body_str(body, "url")) else {
             return Response::err(400, "Bad Request", "a custom connector needs a name and the address of its MCP server");
         };
-        if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
+        if !is_allowed_connector_url(&url) {
             return Response::err(400, "Bad Request", "the address must start with https:// (or be on this computer)");
         }
         let slug: String = name
@@ -851,7 +867,7 @@ pub fn api_connect(body: &Value) -> Response {
 }
 
 /// List the tools of a connected connector again.
-pub fn api_test(body: &Value) -> Response {
+pub(crate) fn api_test(body: &Value) -> Response {
     let Some(id) = body_str(body, "id") else {
         return Response::err(400, "Bad Request", "id is required");
     };
@@ -864,7 +880,7 @@ pub fn api_test(body: &Value) -> Response {
     }
 }
 
-pub fn api_enable(body: &Value) -> Response {
+pub(crate) fn api_enable(body: &Value) -> Response {
     let Some(id) = body_str(body, "id") else {
         return Response::err(400, "Bad Request", "id is required");
     };
@@ -882,7 +898,7 @@ pub fn api_enable(body: &Value) -> Response {
 
 /// Forget a connector and its key. The key itself stays valid at the
 /// service: the page says to revoke it there too.
-pub fn api_disconnect(body: &Value) -> Response {
+pub(crate) fn api_disconnect(body: &Value) -> Response {
     let Some(id) = body_str(body, "id") else {
         return Response::err(400, "Bad Request", "id is required");
     };

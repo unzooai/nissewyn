@@ -40,6 +40,7 @@ mod links;
 mod mcp_host;
 mod mouse;
 mod palette;
+mod prompts;
 mod panes;
 mod paneselect;
 mod scroll;
@@ -148,6 +149,38 @@ fn attach_parent_console() {
     }
 }
 
+#[cfg(windows)]
+struct WindowsHighResTimer(bool);
+
+#[cfg(windows)]
+impl WindowsHighResTimer {
+    fn enable() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        // SAFETY: standard WinMM timer period API; paired with timeEndPeriod(1) on Drop.
+        let ok = unsafe { timeBeginPeriod(1) == 0 };
+        Self(ok)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsHighResTimer {
+    fn drop(&mut self) {
+        if self.0 {
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeEndPeriod(uPeriod: u32) -> u32;
+            }
+            // SAFETY: matches successful timeBeginPeriod(1) above.
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 pub fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     attach_parent_console();
@@ -162,6 +195,8 @@ pub fn main() -> std::process::ExitCode {
         print!("{}", help_text());
         return std::process::ExitCode::SUCCESS;
     }
+    #[cfg(windows)]
+    let _high_res_timer = WindowsHighResTimer::enable();
     env_logger::Builder::from_env(env_logger::Env::default().filter_or("UNTERM_LOG", "info"))
         .init();
     install_panic_reporter();
@@ -224,15 +259,31 @@ fn run() -> anyhow::Result<()> {
         log::info!("administrator window: in-process sessions, no agent surface");
     }
 
-    // "Open in Unterm tab": the window the user means is the one already
-    // open. Forward the directory there and exit; only with nobody to take
-    // it does this process go on to become a window itself.
-    if args.tab && !admin {
-        if let Some(cwd) = args.cwd.as_deref() {
-            match forward::open_tab_in_live_window(cwd) {
+    // "Open in Unterm tab" (`--tab`) or "Open in Unterm" / "Open Unterm here":
+    // when a live GUI instance is already running, forward the request there
+    // and exit so all windows stay in one process (sharing the GPU adapter,
+    // `FrameCache`, and window-to-pane ownership). Spawning a second GUI
+    // process against the same `unterm-core` caused both processes to adopt
+    // every Core session into duplicate tabs and fight over PTY resizes.
+    if !admin {
+        if args.tab {
+            if let Some(cwd) = args.cwd.as_deref() {
+                match forward::open_tab_in_live_window(cwd) {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        log::info!("no live window took the tab ({err:#}); opening one");
+                    }
+                }
+            }
+        } else if args.config.is_none() && args.profile.is_none() {
+            match forward::open_window_in_live_instance(
+                args.cwd.as_deref(),
+                args.profile.as_deref(),
+                &args.command,
+            ) {
                 Ok(()) => return Ok(()),
                 Err(err) => {
-                    log::info!("no live window took the tab ({err:#}); opening one");
+                    log::info!("no live instance took the new window ({err:#}); opening one");
                 }
             }
         }

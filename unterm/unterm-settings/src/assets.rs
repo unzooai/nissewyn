@@ -19,19 +19,30 @@ pub fn index_html() -> std::borrow::Cow<'static, str> {
     if unterm_protocol::is_standalone() {
         std::borrow::Cow::Borrowed(INDEX_HTML)
     } else {
+        let html = recolour_palette(INDEX_HTML).unwrap_or_else(|| INDEX_HTML.to_string());
         std::borrow::Cow::Owned(
-            INDEX_HTML
-                .replace(UNTERM_PALETTE, PRODUCT_PALETTE)
-                .replace("</head>", PRODUCT_BACKDROP)
+            html.replace("</head>", PRODUCT_BACKDROP)
                 .replace("Unterm", &unterm_protocol::product_name()),
         )
     }
 }
 
+/// Replace `UNTERM_PALETTE` with `PRODUCT_PALETTE`, tolerating CRLF checkouts
+/// of `index.html` on Windows where `include_str!` preserves `\r\n` while Rust
+/// string literals normalize line endings to `\n`.
+fn recolour_palette(html: &str) -> Option<String> {
+    if html.contains(UNTERM_PALETTE) {
+        Some(html.replacen(UNTERM_PALETTE, PRODUCT_PALETTE, 1))
+    } else {
+        let crlf = UNTERM_PALETTE.replace('\n', "\r\n");
+        html.contains(&crlf).then(|| html.replacen(&crlf, PRODUCT_PALETTE, 1))
+    }
+}
+
 /// The page's colours, one block in its Tailwind config.
-const UNTERM_PALETTE: &str = r##"bg: "#191919", surface: "#232322", sunken: "#141413", ink: "#f2f1ee",
-        muted: "#b8b7b1", faint: "#8a8983", border: "#33322f", borderStrong: "#494841",
-        green: "#4dab9a", teal: "#6fccb8", blue: "#7bb4dd", selbg: "#2c2c2c""##;
+const UNTERM_PALETTE: &str = r##"bg: "#0e0e0c", surface: "#17181c", sunken: "#121316", ink: "#f4f1ea",
+        muted: "#a6a39c", faint: "#7a7872", border: "rgba(255,255,255,0.08)", borderStrong: "rgba(255,255,255,0.16)",
+        green: "#ea580c", teal: "#ff9f40", blue: "#fb923c", selbg: "rgba(255,159,64,0.14)""##;
 /// style.css paints the page itself (a near-black with a cyan glow); a
 /// product's page sits on its own night instead.
 const PRODUCT_BACKDROP: &str = "<style>body{background:radial-gradient(900px 500px at 75% -10%, rgba(255, 211, 107, .06), transparent 65%), radial-gradient(700px 480px at 25% 110%, rgba(122, 162, 247, .08), transparent 70%), #121a2e;}</style>
@@ -56,7 +67,16 @@ mod brand_tests {
 
     #[test]
     fn the_palette_block_is_found_so_a_product_can_recolour_the_page() {
-        assert!(INDEX_HTML.contains(UNTERM_PALETTE), "index.html's Tailwind colours moved; update UNTERM_PALETTE");
+        assert!(
+            recolour_palette(INDEX_HTML).is_some(),
+            "index.html's Tailwind colours moved; update UNTERM_PALETTE"
+        );
+        // Also verify both LF and CRLF checkouts match the same block without
+        // doubling `\r` when the checkout itself already uses CRLF on Windows.
+        let lf_html = INDEX_HTML.replace("\r\n", "\n");
+        let crlf_html = lf_html.replace('\n', "\r\n");
+        assert!(recolour_palette(&lf_html).is_some(), "LF index.html must match UNTERM_PALETTE");
+        assert!(recolour_palette(&crlf_html).is_some(), "CRLF index.html must still match UNTERM_PALETTE");
         assert_eq!(INDEX_HTML.matches("</head>").count(), 1, "the backdrop goes before the one </head>");
     }
 }

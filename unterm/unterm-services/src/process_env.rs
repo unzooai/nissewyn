@@ -210,6 +210,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_no_color_from_the_launcher_does_not_reach_the_panes() {
+        let _env = crate::test_env::lock();
         std::env::set_var("CLAUDE_CODE_UNTERM_TEST_MARKER", "1");
         drop_the_launchers_env();
         assert!(std::env::var_os("CLAUDE_CODE_UNTERM_TEST_MARKER").is_none());

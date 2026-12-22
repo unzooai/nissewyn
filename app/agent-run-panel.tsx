@@ -324,7 +324,7 @@ export function AgentRunPanel({
             <small>
               {apiCfg?.configured
                 ? t("已就绪：无需安装外部 CLI，直接通过 Nissewyn 受管终端、Unzoo 浏览器和插件工具执行任务。")
-                : t("选一个厂商预设并填入 API Key，密钥仅存在本机受保护文件中，不会发送给我们的服务器。")}
+                : t("选一个厂商预设并填入 API Key。密钥只存在这台电脑的系统凭据库里，不会发送给我们的服务器。")}
             </small>
           </div>
           <div className="agent-api-grid">

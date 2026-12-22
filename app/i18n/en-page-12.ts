@@ -51,8 +51,8 @@ export const enPage12: Record<string, string> = {
   "API 模型配置（支持国产模型与自定义接口）": "API Model Configuration (China AI & Custom Endpoints)",
   "已就绪：无需安装外部 CLI，直接通过 Nissewyn 受管终端、Unzoo 浏览器和插件工具执行任务。":
     "Ready: run tasks directly through Nissewyn's governed terminal, Unzoo Browser and plugin tools without installing an external CLI.",
-  "选一个厂商预设并填入 API Key，密钥仅存在本机受保护文件中，不会发送给我们的服务器。":
-    "Pick a provider preset and enter your API key. The key is stored locally in a protected file and never sent to our servers.",
+  "选一个厂商预设并填入 API Key。密钥只存在这台电脑的系统凭据库里，不会发送给我们的服务器。":
+    "Pick a provider preset and enter your API key. The key stays in this computer's credential store and is never sent to our servers.",
   "厂商预设": "Provider preset",
   "接口协议": "Protocol",
   "OpenAI 兼容（/chat/completions）": "OpenAI-compatible (/chat/completions)",
