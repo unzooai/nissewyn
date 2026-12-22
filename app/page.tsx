@@ -249,6 +249,7 @@ import { SkillsPanel } from "./skills-panel";
 import { ClientsPanel } from "./clients-panel";
 import { PhonePanel } from "./phone-panel";
 import { OrganizationPanel } from "./organization-panel";
+import { UpdateNotice, UpdateSetting } from "./update-notice";
 import { TerminalPanel } from "./terminal-panel";
 import { TellRulesPanel } from "./tell-rules-panel";
 import { ProxyPanel } from "./proxy-panel";
@@ -14046,6 +14047,7 @@ export default function HomePage() {
                   </button>
                 </label>
               )}
+              {desktopApp && <UpdateSetting />}
               <label className="setting-row">
                 <span>
                   <strong>{t("外部操作前必须确认")}</strong>
@@ -19021,6 +19023,8 @@ export default function HomePage() {
           </section>
         </div>
       )}
+
+      {desktopApp && <UpdateNotice />}
 
       {notice && (
         <div
