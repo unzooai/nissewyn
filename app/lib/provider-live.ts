@@ -36,7 +36,7 @@ import { parseAgentRunSettings } from "./agent-run-settings";
 import { coreConnection, coreUrl } from "./core-connection";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
-import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimePhone, RuntimeShells, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
+import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimePhone, RuntimeShells, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
 
 /** unzoo 的能力名和控制台的连接器 id 不是一套词，这里对上。 */
 const CAPABILITY_BY_CONNECTOR: Partial<Record<ConnectorId, string>> = {
@@ -680,6 +680,55 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       },
       async forgetTellRule(kind) {
         await callUnterm("/api/tell-rules/forget", { kind });
+      },
+      async connectors(): Promise<RuntimeConnector[]> {
+        type Raw = {
+          id: string;
+          name: string;
+          about?: string;
+          kind?: string;
+          custom?: boolean;
+          secret_label?: string;
+          secret_url?: string | null;
+          secret_help?: string | null;
+          needs?: string | null;
+          fields?: RuntimeConnectorField[];
+          values?: Record<string, string>;
+          connected?: boolean;
+          enabled?: boolean;
+          server?: string;
+        };
+        const data = await getUnterm<{ connectors?: Raw[] }>("/api/connectors");
+        return (data.connectors ?? []).map((raw) => ({
+          id: raw.id,
+          name: raw.name,
+          about: raw.about ?? "",
+          kind: raw.kind === "local" ? "local" : "remote",
+          custom: !!raw.custom,
+          secretLabel: raw.secret_label ?? "",
+          secretUrl: raw.secret_url ?? null,
+          secretHelp: raw.secret_help ?? null,
+          needs: raw.needs ?? null,
+          fields: raw.fields ?? [],
+          values: raw.values ?? {},
+          connected: !!raw.connected,
+          enabled: !!raw.enabled,
+          server: raw.server ?? "",
+        }));
+      },
+      async connectConnector(change) {
+        const data = await callUnterm<{ tools?: string[] }>("/api/connectors/connect", change);
+        return data.tools ?? [];
+      },
+      async testConnector(id) {
+        const data = await callUnterm<{ tools?: string[] }>("/api/connectors/test", { id });
+        return data.tools ?? [];
+      },
+      async enableConnector(id, enabled) {
+        await callUnterm("/api/connectors/enable", { id, enabled });
+      },
+      async disconnectConnector(id) {
+        await callUnterm("/api/connectors/disconnect", { id });
       },
       async proxy(): Promise<RuntimeProxy> {
         const data = await getUnterm<{

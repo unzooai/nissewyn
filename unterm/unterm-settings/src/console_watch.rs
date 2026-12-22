@@ -595,6 +595,7 @@ mod tests {
 
     #[test]
     fn a_folder_starts_a_run_for_settled_new_files_once() {
+        let _env = crate::test_env::EnvGuard::new();
         let dir = std::env::temp_dir().join(format!("console-watch-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let state = dir.join("state");

@@ -138,16 +138,43 @@ pub fn plugin_word_risk(word: &str) -> Risk {
     }
 }
 
-/// A plugin tool's risk, as its manifest declared it. Plugin servers are
-/// named `plugin_<id>`; CLIs call their tools `mcp__plugin_<id>__<tool>`
-/// (Claude Code) or `plugin_<id>_<tool>` (OpenCode). `None` when the tool is
-/// not a plugin's.
+/// Where the Core writes what each connected service's tools do (see
+/// `unterm_settings::connectors`): `{"servers": {"conn_github": {"patterns":
+/// [["get_*", "read"]], "default": "send"}}}`.
+pub const CONNECTOR_RISKS_FILE: &str = "connectors/tool-risks.json";
+
+/// Whether a tool name matches a pattern: exact, `prefix*`, `*suffix`.
+fn pattern_matches(pattern: &str, name: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        name.starts_with(prefix)
+    } else if let Some(suffix) = pattern.strip_prefix('*') {
+        name.ends_with(suffix)
+    } else {
+        pattern == name
+    }
+}
+
+/// A plugin's or a connector's tool risk, as its manifest or catalog
+/// declared it. Plugin servers are named `plugin_<id>`, connectors
+/// `conn_<id>`; CLIs call their tools `mcp__plugin_<id>__<tool>` (Claude
+/// Code), `plugin_<id>.<tool>` (Codex) or `plugin_<id>_<tool>` (OpenCode).
+/// `None` when the tool is neither's.
 pub fn plugin_risk(tool: &str) -> Option<Risk> {
     let rest = tool.strip_prefix("mcp__").unwrap_or(tool);
-    if !rest.starts_with("plugin_") {
+    let file = if rest.starts_with("plugin_") {
+        PLUGIN_RISKS_FILE
+    } else if rest.starts_with("conn_") {
+        CONNECTOR_RISKS_FILE
+    } else {
         return None;
-    }
-    let path = unterm_protocol::state_path(PLUGIN_RISKS_FILE)?;
+    };
+    // Not in the table (turned off since): `None`, a tool this does not
+    // know, which is never let through unasked.
+    table_risk(rest, file)
+}
+
+fn table_risk(rest: &str, file: &str) -> Option<Risk> {
+    let path = unterm_protocol::state_path(file)?;
     let table: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let servers = table.get("servers")?.as_object()?;
     // The longest server name that prefixes the call: plugin_x and plugin_x_y
@@ -160,10 +187,17 @@ pub fn plugin_risk(tool: &str) -> Option<Risk> {
         })
         .max_by_key(|(name, _)| name.len())?;
     let name = rest[server.len()..].trim_start_matches(['_', '.']);
+    let by_pattern = || {
+        spec.get("patterns")?.as_array()?.iter().find_map(|pair| {
+            let pattern = pair.get(0)?.as_str()?;
+            pattern_matches(pattern, name).then(|| pair.get(1)?.as_str()).flatten()
+        })
+    };
     let word = spec
         .pointer(&format!("/tools/{name}"))
-        .or_else(|| spec.get("default"))
         .and_then(Value::as_str)
+        .or_else(by_pattern)
+        .or_else(|| spec.get("default").and_then(Value::as_str))
         .unwrap_or("send");
     Some(plugin_word_risk(word))
 }
@@ -605,8 +639,7 @@ mod tests {
 
     #[test]
     fn a_plugins_tools_carry_the_risk_its_manifest_declared() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        let dir = crate::test_env::IsolatedEnv::new();
         std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
         std::fs::write(
             dir.path().join(PLUGIN_RISKS_FILE),
@@ -625,7 +658,26 @@ mod tests {
         // Not a plugin, not known: still None.
         assert_eq!(classify("mcp__plugin_gone__x", &none, None), None);
         assert_eq!(classify("mcp__other__x", &none, None), None);
-        std::env::remove_var("UNTERM_STATE_DIR");
+    }
+
+    #[test]
+    fn a_connectors_tools_are_judged_by_its_patterns() {
+        let dir = crate::test_env::IsolatedEnv::new();
+        std::fs::create_dir_all(dir.path().join("connectors")).unwrap();
+        std::fs::write(
+            dir.path().join(CONNECTOR_RISKS_FILE),
+            r#"{"servers": {"conn_github": {"patterns": [["delete_*", "delete"], ["get_*", "read"], ["*_read", "read"]], "default": "send"},
+                            "conn_stripe": {"patterns": [["list_*", "read"]], "default": "pay"}}}"#,
+        )
+        .unwrap();
+        let none = serde_json::json!({});
+        assert_eq!(classify("mcp__conn_github__get_me", &none, None), Some(Risk::Read));
+        assert_eq!(classify("conn_github.issue_read", &none, None), Some(Risk::Read));
+        assert_eq!(classify("conn_github_delete_file", &none, None), Some(Risk::Destructive));
+        assert_eq!(classify("mcp__conn_github__create_issue", &none, None), Some(Risk::ExternalSideEffect));
+        assert_eq!(classify("mcp__conn_stripe__list_customers", &none, None), Some(Risk::Read));
+        assert_eq!(classify("mcp__conn_stripe__create_refund", &none, None), Some(Risk::Financial));
+        assert_eq!(classify("mcp__conn_gone__x", &none, None), None);
     }
     use super::*;
 

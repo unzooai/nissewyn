@@ -252,6 +252,7 @@ import { OrganizationPanel } from "./organization-panel";
 import { TerminalPanel } from "./terminal-panel";
 import { TellRulesPanel } from "./tell-rules-panel";
 import { ProxyPanel } from "./proxy-panel";
+import { ConnectorsPanel } from "./connectors-panel";
 import { PluginsView } from "./plugins-view";
 import { TerminalPage } from "./terminal-page";
 import { RuntimeUsagePanel } from "./runtime-usage";
@@ -14326,6 +14327,7 @@ export default function HomePage() {
                 onOpenAgents={() => openSettingsSection("agents")}
                 onOpenTerminal={runtimeMode ? openTerminalFromPage : undefined}
               />
+              <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <TerminalPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <TellRulesPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <ClientsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
