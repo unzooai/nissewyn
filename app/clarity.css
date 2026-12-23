@@ -28536,3 +28536,89 @@ body {
     flex-wrap: wrap;
   }
 }
+
+/* 升级提示：新版本、还没换上的后台服务。叠在 toast 上方，不盖住它。 */
+.update-notices {
+  position: fixed;
+  z-index: 80;
+  right: 22px;
+  bottom: 86px;
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+}
+
+.clarity-shell:has(.task-detail-drawer) .update-notices {
+  right: 546px;
+}
+
+.update-notice {
+  padding: 13px 14px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--clarity-ink);
+  box-shadow: 0 18px 50px rgba(24, 25, 28, 0.14);
+}
+
+.update-notice strong {
+  font-size: 13px;
+}
+
+.update-notice p {
+  margin: 5px 0 0;
+  color: var(--clarity-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.update-notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.update-notice-actions button,
+.update-setting-actions > button:not(.switch-control) {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--clarity-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.update-notice-actions button.primary {
+  border-color: var(--clarity-blue);
+  background: var(--clarity-blue);
+  color: #fff;
+}
+
+.update-notice-actions button:disabled,
+.update-setting-actions > button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 设置里各项并排成窄列，这一行多一个按钮：按钮放到文字下面。 */
+.setting-row.update-setting {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 10px;
+}
+
+.update-setting-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+@media (max-width: 1240px) {
+  .clarity-shell:has(.task-detail-drawer) .update-notices {
+    right: 22px;
+  }
+}

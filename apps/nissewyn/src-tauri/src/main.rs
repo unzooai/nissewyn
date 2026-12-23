@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 mod org;
+mod release;
+mod service;
 
 #[derive(Clone, Debug, Serialize)]
 struct CoreConnection {
@@ -27,15 +29,21 @@ struct CoreConnection {
 
 /// What the Core wrote about itself.
 struct Discovery {
+    /// Its engine's address, `127.0.0.1:<port>`.
+    endpoint: String,
     token: String,
     pid: u32,
+    product_version: String,
     http_port: Option<u16>,
 }
 
 fn read_discovery() -> Option<Discovery> {
     let path = unterm_protocol::core_discovery_path()?;
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let text = |key: &str| value.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
     Some(Discovery {
+        endpoint: text("endpoint"),
+        product_version: text("product_version"),
         token: value.get("token")?.as_str()?.to_string(),
         pid: value.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         http_port: value.get("http_port").and_then(|v| v.as_u64()).and_then(|p| u16::try_from(p).ok()),
@@ -97,15 +105,26 @@ fn start_core(program: &PathBuf) -> std::io::Result<()> {
     command.spawn().map(|_| ())
 }
 
+/// One at a time: the window's start-up and the page's first request both
+/// get here, and two would each start a Core (the second then exits on the
+/// single-instance lock, but only after a confusing log line).
+static STARTING: Mutex<()> = Mutex::new(());
+
 fn ensure_core() -> Result<CoreConnection, String> {
-    // One at a time: the window's start-up and the page's first request both
-    // get here, and two would each start a Core (the second then exits on
-    // the single-instance lock, but only after a confusing log line).
-    static STARTING: Mutex<()> = Mutex::new(());
     let _one = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(found) = read_discovery() {
         if let Some(connection) = live(&found) {
-            return Ok(connection);
+            // Left running by the version before an upgrade: replaced here
+            // when it is idle. Busy, or not saying, it is kept, and the page
+            // offers it (see `service_status`).
+            if !service::outdated(&found) || !service::work(&found).is_some_and(|work| work.may_stop(false)) {
+                return Ok(connection);
+            }
+            return replace_core(&found).or_else(|error| {
+                eprintln!("nissewyn: {error}");
+                // The old one may still be answering; better than none.
+                live(&found).ok_or(error)
+            });
         }
         if found.http_port.is_none() && found.pid != 0 && pid_alive(found.pid) {
             return Err(
@@ -114,13 +133,31 @@ fn ensure_core() -> Result<CoreConnection, String> {
             );
         }
     }
-    let program = core_program().ok_or("The Nissewyn background service is missing. Please reinstall Nissewyn.")?;
+    launch_core()
+}
+
+/// Stop the service `found` and start this version's. The program is looked
+/// for first: with nothing to start, the old one stays.
+fn replace_core(found: &Discovery) -> Result<CoreConnection, String> {
+    core_program().ok_or(PROGRAM_MISSING)?;
+    service::stop(found)?;
+    launch_core()
+}
+
+const PROGRAM_MISSING: &str = "The Nissewyn background service is missing. Please reinstall Nissewyn.";
+
+/// Start the Core and wait until it answers.
+fn launch_core() -> Result<CoreConnection, String> {
+    let program = core_program().ok_or(PROGRAM_MISSING)?;
     adopt_shared_state();
     start_core(&program).map_err(|e| format!("The background service could not start: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if let Some(connection) = read_discovery().as_ref().and_then(live) {
-            return Ok(connection);
+        if let Some(found) = read_discovery() {
+            if let Some(connection) = live(&found) {
+                service::note_started(found.pid);
+                return Ok(connection);
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -456,6 +493,51 @@ async fn core_connection(state: tauri::State<'_, Connection>) -> Result<CoreConn
     Ok(found)
 }
 
+// ---- after an upgrade (see service.rs) ------------------------------------------
+
+/// Whether the service still running is an earlier version's, and what it is
+/// doing. `work` is null when it does not say.
+#[derive(Debug, Serialize)]
+struct ServiceStatus {
+    outdated: bool,
+    work: Option<service::Work>,
+}
+
+fn current_service_status() -> ServiceStatus {
+    match read_discovery().filter(|found| live(found).is_some() && service::outdated(found)) {
+        Some(found) => ServiceStatus { outdated: true, work: service::work(&found) },
+        None => ServiceStatus { outdated: false, work: None },
+    }
+}
+
+#[tauri::command]
+async fn service_status() -> Result<ServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(current_service_status).await.map_err(|e| e.to_string())
+}
+
+/// Replace an earlier version's service now. Asks it again what it is doing:
+/// a run that started since the page last looked keeps it. The status that
+/// comes back says which happened; the page reloads when it was replaced,
+/// for the new service's address and token.
+#[tauri::command]
+async fn service_replace(state: tauri::State<'_, Connection>, close_terminals: bool) -> Result<ServiceStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        let _one = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(found) = read_discovery().filter(|found| live(found).is_some() && service::outdated(found)) {
+            if service::work(&found).is_some_and(|work| work.may_stop(close_terminals)) {
+                replace_core(&found)?;
+            }
+        }
+        Ok::<_, String>(current_service_status())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !status.outdated {
+        *state.0.lock().unwrap() = None;
+    }
+    Ok(status)
+}
+
 // ---- Settings › Organization (see org.rs) ---------------------------------------
 
 /// One membership change at a time: a join, a check and a leave never
@@ -581,6 +663,11 @@ fn main() {
             pick_folder,
             autostart_get,
             autostart_set,
+            service_status,
+            service_replace,
+            release::app_version,
+            release::release_check,
+            release::release_open,
             org_status,
             org_check,
             org_join,

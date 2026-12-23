@@ -63,7 +63,6 @@ export function coreUrl(connection: CoreConnection, path: string): string {
   return `${connection.base}${path}`;
 }
 
-/** Open the terminal next to Nissewyn (desktop app only). */
 /** Whether the background service starts at sign-in (desktop app on Windows). */
 export async function autostartEnabled(): Promise<boolean> {
   const invoke = tauri()?.core?.invoke;
@@ -94,6 +93,25 @@ export async function revealPath(path: string): Promise<void> {
   if (!invoke) throw new Error(t("只有 Nissewyn 桌面版能打开本机文件夹"));
   await invoke("reveal_path", { path });
 }
+
+// ---- Upgrades (desktop app only; see src-tauri/src/service.rs and release.rs) -----
+
+/** 升级前留下的旧后台服务还在不在，它在忙什么（`work` 为 null：它没说）。 */
+export type ServiceStatus = { outdated: boolean; work: { runs: number; terminals: number } | null };
+export type ReleaseCheck = { current: string; latest: string; newer: boolean };
+
+async function desktop<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const invoke = tauri()?.core?.invoke;
+  if (!invoke) throw new Error(t("只有 Nissewyn 桌面版能检查更新"));
+  return (await invoke(command, args)) as T;
+}
+
+export const serviceStatus = () => desktop<ServiceStatus>("service_status");
+/** 换上新版的后台服务。有任务在跑时不换；返回换完（或没换）之后的状态。 */
+export const replaceService = (closeTerminals: boolean) => desktop<ServiceStatus>("service_replace", { closeTerminals });
+export const appVersion = () => desktop<string>("app_version");
+export const checkRelease = () => desktop<ReleaseCheck>("release_check");
+export const openRelease = (version: string) => desktop<void>("release_open", { version });
 
 // ---- Settings › Organization (desktop app only; see src-tauri/src/org.rs) --------
 
