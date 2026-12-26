@@ -6416,6 +6416,7 @@ dependencies = [
  "log",
  "native-tls",
  "parking_lot",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

@@ -28171,6 +28171,9 @@ body {
 .dev-item-body pre { white-space: pre-wrap; }
 .dev-diff .is-added { color: #8fd6a4; }
 .dev-diff .is-removed { color: #f2a49a; }
+.dev-points { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; line-height: 1.55; overflow-wrap: anywhere; }
+.dev-points li { display: flex; flex-direction: column; padding-left: 10px; border-left: 3px solid var(--clarity-amber); }
+.dev-points li.is-met { border-left-color: var(--clarity-blue); }
 .dev-source { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--clarity-line); color: var(--clarity-soft); }
 
 /* ---- 终端页：一整块夜色，上面是标签，下面是状态栏 ------------------------- */

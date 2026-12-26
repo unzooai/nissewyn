@@ -48,7 +48,7 @@ impl Said {
 /// One thing an answer did, or asks to do.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Did {
-    /// add | start | later | first | stop | dismiss | revise | collect
+    /// add | start | later | first | stop | dismiss | revise | collect | check
     pub what: String,
     #[serde(default)]
     pub item: String,
@@ -220,7 +220,9 @@ question that needs a look at the code is an add as well: an agent will look and
         "- first: move a queued item to the front.\n\
 - stop: stop an item that is queued or working.\n\
 - dismiss: drop an item for good.\n\
-- collect: read the GitHub issues again now.\n\n\
+- collect: read the GitHub issues again now.\n\
+- check: compare the open issues and pull requests on GitHub with the code, to find the ones already done or no \
+longer needed. What it finds is listed on the page, where the person closes them.\n\n\
 Only do what the person's new message asks for. When it only asks how things are, answer from the list and do \
 nothing. When it could mean several items, ask which. Pushing a held change, merging, releasing and changing settings \
 are done by the person on the page: say so when asked. reply: one to three plain sentences in {language}, without ids; \
@@ -320,6 +322,14 @@ fn carry_out(said: &Said, answer: Answer) -> Result<Vec<Did>> {
         if what == "collect" {
             collect_now(&said.project);
             out.push(Did { what: "collect".into(), state: "done".into(), ..Did::default() });
+            continue;
+        }
+        if what == "check" {
+            let (state, why) = match tidy_now(&said.project) {
+                Ok(_) => ("done", String::new()),
+                Err(e) => ("refused", format!("{e:#}")),
+            };
+            out.push(Did { what: "check".into(), state: state.into(), why, ..Did::default() });
             continue;
         }
         if !matches!(what, "start" | "later" | "first" | "stop" | "dismiss" | "revise") {

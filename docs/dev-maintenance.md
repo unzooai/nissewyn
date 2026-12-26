@@ -5,8 +5,8 @@ collect feedback, sort it into a list, let an agent do what the person picks,
 open a draft PR. Any number of projects can run side by side.
 
 Code: `unterm/unterm-settings/src/dev_work.rs` (state, queue, git, GitHub),
-`dev_work/talk.rs` (talking to a project),
-`app/dev-view.tsx`, `app/lib/dev-work.ts`. State: `dev_work.json` and `dev/`
+`dev_work/talk.rs` (talking to a project), `dev_work/tidy.rs` (what is already done),
+`app/dev-view.tsx`, `app/dev-findings.tsx`, `app/lib/dev-work.ts`. State: `dev_work.json` and `dev/`
 in the runtime's state folder.
 
 ## How it works
@@ -62,6 +62,31 @@ answers with actions from a fixed set.
 - Pushing a held change, merging, releasing and settings are not in the set.
 - The person's words go into the PR, as the page says.
 
+## What is already done
+
+"Check issues and PRs" compares what is open on GitHub with the newest code of
+the base branch. It can also run after every scheduled collecting (off by default).
+
+- **Issues**: an agent without tools reads the issue and says what to search for
+  and which files to open, three rounds at most. Plain code looks that up, leaving
+  out files and lines that hold keys. The agent then answers point by point, with a
+  line copied from a file. A point whose line isn't in that file doesn't count, and
+  an issue is done only when every point counts.
+- **PRs**: no agent. Listed when merging would change nothing, the issues it closes
+  are closed, it conflicts with the base, or nothing happened for 30 days.
+- **Closing**: the person sees the comment first and can change it. If something
+  changed on GitHub since the check, it has to be checked again. In the settings,
+  finished issues can be labelled `implemented`, or closed, automatically; only
+  issues the connected account wrote are closed, others get the label. PRs are never
+  closed automatically.
+- Listed items whose issues are closed on GitHub are over. An item whose issue is
+  judged done isn't started by the schedule, unless the person says to keep it.
+
+Issues being worked on here are skipped. By hand every open issue that changed, or
+that the code moved past, is judged; after a scheduled collecting at most 10. Only
+the 100 most recently updated issues and PRs are looked at. The verdict is a
+model's: a matching line shows the code exists, not that it works.
+
 ## Limits on what agents can do
 
 - Feedback is untrusted. The agent that sorts it runs with no tools, no MCP
@@ -71,7 +96,8 @@ answers with actions from a fixed set.
 - Pushing stops and waits for the person when tests fail, nothing changed, more
   files than usual changed, build/release/permission files changed, or something
   looks like a secret.
-- It never merges, releases, opens a non-draft PR or replies to users.
+- It never merges, releases or opens a non-draft PR. The only thing it writes to
+  others is the comment on closing, above.
 - Git runs without the repository's hooks. That includes Git LFS's `pre-push`:
   new LFS files are not uploaded.
 
