@@ -60,6 +60,8 @@ pub(crate) mod test_env {
         "UNTERM_CLIENTS_HOME",
         "UNTERM_PRODUCT_NAME",
         "UNTERM_BUILTIN_SKILLS",
+        "UNTERM_GITHUB_API",
+        "UNTERM_TEST_CONNECTOR_KEY",
     ];
 
     pub(crate) fn lock() -> MutexGuard<'static, ()> {

@@ -33,6 +33,33 @@ export type DevProject = {
   unread: number;
   collecting: boolean;
   folder_missing: boolean;
+  /** 到点自动开工；关着就没有。 */
+  auto: DevAuto | null;
+  /** 连接的 GitHub 账号：“你写的”指它写的。 */
+  login: string | null;
+};
+
+export type DevAuto = { schedule: RuntimeSchedule; label: string; most: number };
+
+/** 对项目说的一句话，或者它的回答。 */
+export type DevSaid = {
+  id: string;
+  project: string;
+  at: string;
+  mine: boolean;
+  text: string;
+  state: "" | "waiting" | "asked" | "failed";
+  error: DevNote | null;
+  did: DevDid[];
+};
+
+export type DevDid = {
+  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect";
+  item: string;
+  title: string;
+  /** asking：要你点头才做。 */
+  state: "done" | "asking" | "refused" | "no";
+  why: string;
 };
 
 export type DevItemStatus =
@@ -54,6 +81,10 @@ export type DevItem = {
   title: string;
   brief: string;
   urgent: boolean;
+  /** 说明是你的原话，不是整理出来的。 */
+  mine: boolean;
+  /** 到点可以自动开工。 */
+  ready: boolean;
   sources: { key: string; url: string; text: string }[];
   status: DevItemStatus;
   updated_at: string;
@@ -77,6 +108,7 @@ export type DevItem = {
 export type DevBoard = {
   projects: DevProject[];
   items: DevItem[];
+  talk: DevSaid[];
   max_running: number;
   max_per_project: number;
   github_connected: boolean;
@@ -91,6 +123,8 @@ export type DevAction =
   | "push"
   | "dismiss"
   | "restore"
+  | "ready"
+  | "first"
   /** 只在页面上的两样：看改动、看对话。 */
   | "diff"
   | "open";
@@ -100,9 +134,9 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
   const copy: DevAction[] = item.worktree ? ["diff", "check"] : [];
   switch (item.status) {
     case "listed":
-      return ["start", "save", "dismiss"];
+      return ["start", "ready", "save", "dismiss"];
     case "queued":
-      return ["save", "stop", "dismiss"];
+      return ["first", "save", "stop", "dismiss"];
     case "working":
       return ["open", "stop"];
     case "checking":
@@ -142,6 +176,34 @@ export function groupItems(items: DevItem[]) {
   };
 }
 
+/** 它替你做了什么，一行一件。 */
+export function didText(did: DevDid): string {
+  const title = did.title;
+  if (did.state === "refused") return t("没能做到（{title}）：{why}", { title, why: did.why });
+  if (did.state === "no") return t("没有动：{title}", { title });
+  const asking = did.state === "asking";
+  switch (did.what) {
+    case "add":
+      return t("新加了一项，已排队：{title}", { title });
+    case "start":
+      return asking ? t("要开始做吗：{title}", { title }) : t("已排队：{title}", { title });
+    case "later":
+      return asking ? t("要留到定时开工时做吗：{title}", { title }) : t("留到定时开工时做：{title}", { title });
+    case "first":
+      return t("排到最前面了：{title}", { title });
+    case "stop":
+      return t("停下了：{title}", { title });
+    case "dismiss":
+      return asking ? t("要去掉吗：{title}", { title }) : t("去掉了：{title}", { title });
+    case "revise":
+      return t("把你的话交给智能体了：{title}", { title });
+    case "collect":
+      return t("正在读 GitHub 上的 Issue");
+    default:
+      return title;
+  }
+}
+
 /** 没装 git：哪一步先碰到都一样说。 */
 const NO_GIT = /could not start git\b/;
 
@@ -161,6 +223,8 @@ export function devNoteText(note: DevNote): string {
       return t("没能下载：{detail}", { detail });
     case "reading":
       return t("反馈没整理成，都还留着，点「现在收集」再试：{detail}", { detail });
+    case "say":
+      return t("没能弄懂这句话：{detail}", { detail });
     case "worktree":
       return t("没能建工作副本：{detail}", { detail });
     case "start":

@@ -309,6 +309,12 @@ fn secret(id: &str) -> Option<String> {
 /// The key of a connected service that is on, for the runtime's own calls to
 /// it (`dev_work`). Never handed to an agent or a page.
 pub(crate) fn key_of(id: &str) -> Option<String> {
+    // The system's own store is shared with the person's real one: tests
+    // must not write to it.
+    #[cfg(test)]
+    if let Ok(key) = std::env::var("UNTERM_TEST_CONNECTOR_KEY") {
+        return Some(key);
+    }
     load().iter().any(|e| e.id == id && e.enabled).then(|| secret(id)).flatten()
 }
 

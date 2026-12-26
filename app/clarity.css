@@ -28134,6 +28134,20 @@ body {
 .dev-limits label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--clarity-soft); font-size: 12px; }
 .dev-notice { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 10px; background: var(--clarity-panel-soft); font-size: 13px; overflow-wrap: anywhere; }
 .dev-notice.is-bad { background: #fff0ee; color: var(--clarity-red); }
+.dev-inline { display: flex; white-space: nowrap; align-items: center; gap: 6px; font-size: 13px; }
+.dev-talk { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--clarity-line); border-radius: 12px; background: var(--clarity-panel); }
+.dev-talk > .link-button { align-self: flex-start; font-size: 12px; }
+.dev-talk .dev-row { flex-wrap: nowrap; align-items: flex-end; }
+.dev-talk textarea { flex: 1; min-width: 0; padding: 9px 11px; border: 1px solid var(--clarity-line); border-radius: 10px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 14px; }
+.dev-talk-lines { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+.dev-said { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; max-width: 88%; font-size: 13px; line-height: 1.55; }
+.dev-said.is-mine { align-self: flex-end; }
+.dev-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dev-said.is-mine > p:first-child { padding: 7px 11px; border-radius: 12px; background: var(--clarity-blue-soft); }
+.dev-did { color: var(--clarity-soft); }
+.dev-did.is-asking { color: var(--clarity-ink); }
+.dev-did.is-refused { color: var(--clarity-red); }
+.dev-did .dev-item-status { margin-left: 8px; }
 .dev-list { display: flex; flex-direction: column; gap: 18px; padding-bottom: 12px; }
 .dev-list > section { display: flex; flex-direction: column; gap: 8px; }
 .dev-list h3 { display: flex; align-items: center; justify-content: space-between; min-height: 30px; margin: 0; font-size: 14px; }
@@ -28151,6 +28165,7 @@ body {
 .dev-item-why.is-bad { color: var(--clarity-red); }
 .dev-item-body { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .dev-brief, .dev-source p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.dev-answer { max-height: 260px; overflow-y: auto; font-size: 13px; }
 .dev-item-body summary { color: var(--clarity-soft); cursor: pointer; }
 .dev-item-body pre, .dev-diff { max-height: 420px; margin: 0; overflow: auto; padding: 10px 12px; border-radius: 10px; background: #121a2e; color: #ece7dc; font-size: 12px; line-height: 1.5; }
 .dev-item-body pre { white-space: pre-wrap; }

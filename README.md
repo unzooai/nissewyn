@@ -39,6 +39,8 @@ over MCP, so Claude Desktop, Cursor and other clients can use them too.
 - **Looks after your code.** Dev maintenance collects GitHub issues and chat
   feedback you paste in, across several projects. You pick what to do; an agent
   works in a separate copy, runs the tests and opens a draft PR. You merge.
+  Or tell a project what to do in plain words, or set a time for it to start on
+  what you have approved.
 - **Phone.** On the same Wi-Fi or over Tailscale, read conversations, approve
   actions, take over and start tasks from your phone.
 - **Languages.** English first, with Chinese as well.
