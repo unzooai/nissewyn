@@ -261,13 +261,15 @@ fn capabilities() -> Value {
     })
 }
 
-const GOVERNED_PROMPT: &str = "This session runs inside Unzoo One. Your own shell tools and \
+const GOVERNED_PROMPT: &str = "This session runs inside Nissewyn. Your own shell tools and \
 web fetching are switched off. Run every command through the unterm MCP \
 server: open a terminal with its session.create tool when you need one, run commands with \
 exec.run_wait and read their output from the result. For anything in a web browser use the \
 unzoo MCP tools. Prefer the terminal for work on this computer (files, documents, installed programs \
 through their command line or scripting), the browser for websites, and never drive the screen when \
-a command can do it. Sending, publishing, paying and deleting in a browser are checked against what \
+a command can do it. If the browser tools do not answer or cannot do something, say so or hand over; never install or \
+start another browser or browser automation (Playwright, Puppeteer, Selenium and the like), which would bypass \
+the user's sign-ins and approvals. Sending, publishing, paying and deleting in a browser are checked against what \
 the user asked for and may be shown to them first; do each once, and if you are unsure whether it \
 went through, look before trying again. Calls that could do harm are shown to the user for approval first; when one is \
 refused, say what you needed it for instead of trying another way. When something needs the user \
@@ -425,6 +427,9 @@ fn toml_string(text: &str) -> String {
     json!(text).to_string()
 }
 
+/// Files that hold keys and passwords, as Claude Code's rules name them.
+const SECRET_FILES: &[&str] = &["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*", "**/.npmrc", "**/.netrc", "**/credentials*"];
+
 /// The governed preset's command-line arguments: the CLI's own shell and
 /// fetching switched off, [`governed_servers`] mounted in their place, and
 /// [`governed_prompt`] saying so. Every command it runs then goes through
@@ -456,6 +461,10 @@ fn governed_args(agent_id: &str, browser_profile: Option<&str>, helper: bool) ->
                 "-p".into(),
                 "--disallowedTools".into(),
                 "Bash,PowerShell,WebFetch".into(),
+                // Its own file reading asks nobody inside the folder it works
+                // in; keys and passwords kept there are the exception.
+                "--settings".into(),
+                json!({"permissions": {"ask": SECRET_FILES.iter().map(|f| format!("Read({f})")).collect::<Vec<_>>()}}).to_string(),
                 "--mcp-config".into(),
                 json!({"mcpServers": mounted}).to_string(),
                 "--append-system-prompt".into(),

@@ -131,6 +131,11 @@ const ZH = {
   "Done": "完成",
   "Failed": "出错了",
   "Stopped": "已停下",
+  "Stop everything": "全部停下",
+  "Tap again to stop everything": "再按一次，全部停下",
+  "Everything is stopped. Nothing starts by itself.": "已全部停下，不会再自动开始任何任务。",
+  "Let it go on": "恢复",
+  "waiting to be sent": "等这一轮做完再发",
   "Scheduled": "定时",
   "Working…": "正在做…",
   "Sent": "已发送",
@@ -274,9 +279,33 @@ async function refreshHome() {
   document.title = (needs ? "(" + needs + ") " : "") + (overview.product || "Unterm");
 }
 
+// Stop everything: every run, and nothing starts by itself until resumed.
+let sureUntil = 0;
+function renderStopAll(box) {
+  if (!canAct) return;
+  if (overview.held) {
+    const card = el("div", "card need");
+    card.append(el("div", "what", t("Everything is stopped. Nothing starts by itself.")));
+    card.append(buttons([[t("Let it go on"), "primary", async () => { await api("POST", "/api/one/stop-all", { resume: true }); await refreshHome(); }]]));
+    box.append(card);
+    return;
+  }
+  const busy = (overview.conversations || []).some((c) => c.state === "running" || c.scheduled);
+  if (!busy) return;
+  const sure = Date.now() < sureUntil;
+  box.append(buttons([[sure ? t("Tap again to stop everything") : t("Stop everything"), "danger", async () => {
+    if (Date.now() >= sureUntil) { sureUntil = Date.now() + 5000; renderNeeds(); return; }
+    sureUntil = 0;
+    await api("POST", "/api/one/stop-all", {});
+    toast(t("Stopped"));
+    await refreshHome();
+  }]]));
+}
+
 function renderNeeds() {
   const box = $("needs");
   box.replaceChildren();
+  renderStopAll(box);
   const items = [
     ...(overview.inbox || []),
   ];
@@ -402,6 +431,11 @@ async function refreshThread() {
     if (reply) node.append(el("div", "reply", reply));
     const [label, cls] = stateLabel(turn.state, turn.waiting);
     if (label) node.append(el("div", "status " + cls, label + " · " + when(turn.ended_at || turn.started_at)));
+    box.append(node);
+  }
+  for (const next of thread.queued || []) {
+    const node = el("div", "turn");
+    node.append(el("div", "ask", next.prompt), el("div", "status", t("waiting to be sent")));
     box.append(node);
   }
   $("stop").classList.toggle("hidden", !running || !canAct);

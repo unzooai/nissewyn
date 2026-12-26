@@ -36,6 +36,7 @@
  */
 
 import type { AgentRunSettings } from "./agent-run-settings";
+import type { Attached, RuntimeMore } from "./runtime-more";
 import type { DevBoard } from "./dev-work";
 import type { InboxItem } from "./conversation";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeTaskPut, RuntimeThread } from "./runtime-tasks";
@@ -611,6 +612,8 @@ export type RuntimePhone = {
 };
 
 export interface RuntimeTaskPort {
+  /** 选取网页元素、排队、记忆、工作区、上限、全部停下。 */
+  more: RuntimeMore;
   available(): Promise<boolean>;
   list(): Promise<RuntimeTask[]>;
   put(task: RuntimeTaskPut): Promise<void>;
@@ -627,6 +630,8 @@ export interface RuntimeTaskPort {
     followUp?: boolean;
     /** 让智能体把这段对话做过的事写成技能，这一轮结束后收进技能库。 */
     saveSkill?: boolean;
+    /** 跟着这句话一起交给它的：网页上选的一块、引用的一段。 */
+    attached?: Attached[];
   }): Promise<RuntimeRun>;
   /** 这个任务的整段对话：每一轮说了什么、做了什么、答了什么，旧的在前。 */
   thread(taskId: string): Promise<RuntimeThread>;

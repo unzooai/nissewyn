@@ -10,6 +10,7 @@
  */
 
 import type { ArtifactItem, ArtifactType, TaskItem, TaskRun, TaskRunStatus, TaskStatus, TaskWatch, Weekday } from "../types";
+import type { Attached, SkippedChange, WaitingMessage } from "./runtime-more";
 import { dateLocale, t } from "../i18n";
 
 export type RuntimeSchedule =
@@ -21,7 +22,7 @@ export type RuntimeSchedule =
 
 /** 运行时里的监视对象。 */
 export type RuntimeWatch =
-  | { kind: "web"; url: string; every_minutes: number }
+  | { kind: "web"; url: string; every_minutes: number; selector?: string | null; part?: string | null }
   | { kind: "folder"; path: string }
   | { kind: "mail"; address: string; host: string; port?: number; filter: string }
   | { kind: "calendar"; minutes_before: number };
@@ -111,6 +112,14 @@ export type RuntimeTurn = RuntimeRun & {
   helpers?: RuntimeHelper[] | null;
   /** 智能体请人亲自做的事（登录、验证码），和人做了没有。 */
   handovers?: RuntimeHandover[] | null;
+  /** 跟着这句话一起交给它的。 */
+  attached?: Attached[] | null;
+  /** 告诉了它哪几条记忆。 */
+  memories?: string[] | null;
+  /** 它想记住的事，等你点头。 */
+  proposed?: string[] | null;
+  /** 前一个智能体用不了，换成了这个。 */
+  taken_over?: { from: string; why: string; told_before?: boolean } | null;
 };
 
 /** 智能体请人接手的一件事。 */
@@ -167,9 +176,16 @@ export type RuntimeTask = {
   paused: boolean;
   watch?: RuntimeWatch | null;
   /** 最近一次查看监视对象的时间和出的错。 */
-  watch_status?: { checked_at?: string | null; error?: string | null; has_secret?: boolean } | null;
+  watch_status?: { checked_at?: string | null; error?: string | null; has_secret?: boolean; skipped?: SkippedChange[] } | null;
   agent?: string | null;
   keep_conversation?: boolean;
+  triage?: boolean;
+  isolate?: boolean;
+  space?: string | null;
+  /** 有自己的副本（它的分支）。 */
+  copy?: { branch: string } | null;
+  /** 等这一轮做完再说的话。 */
+  queued?: WaitingMessage[];
   /** 控制台自己的那份任务，运行时原样存、原样还。 */
   console?: unknown;
   /** 运行设置没指定目录时，这个任务自己的文件夹（第一次运行时才有）。 */
@@ -188,6 +204,9 @@ export type RuntimeTaskPut = {
   watch: RuntimeWatch | null;
   agent: string | null;
   keep_conversation: boolean;
+  triage: boolean;
+  isolate: boolean;
+  space: string;
   console: Omit<TaskItem, "runs" | "watchError" | "watchHasSecret">;
 };
 
@@ -221,8 +240,8 @@ export function scheduleOf(task: TaskItem): RuntimeSchedule | null {
  * 会把它的计划、监视和负责的智能体都抹掉。
  */
 export function planFromRuntime(
-  task: Pick<RuntimeTask, "schedule" | "watch" | "agent" | "keep_conversation">,
-): Pick<TaskItem, "schedule" | "scheduleTime" | "scheduleDay" | "scheduleEvery" | "scheduleAt" | "watch" | "helperAgent" | "keepConversation"> {
+  task: Pick<RuntimeTask, "schedule" | "watch" | "agent" | "keep_conversation" | "triage" | "isolate" | "space">,
+): Pick<TaskItem, "triage" | "isolate" | "space" | "schedule" | "scheduleTime" | "scheduleDay" | "scheduleEvery" | "scheduleAt" | "watch" | "helperAgent" | "keepConversation"> {
   const plan: ReturnType<typeof planFromRuntime> = {};
   const schedule = task.schedule;
   if (schedule?.kind === "daily") Object.assign(plan, { schedule: "每天", scheduleTime: schedule.time });
@@ -231,13 +250,19 @@ export function planFromRuntime(
     Object.assign(plan, { schedule: "每周", scheduleTime: schedule.time, scheduleDay: weekdays[schedule.weekday - 1] ?? "周一" });
   if (schedule?.kind === "every") Object.assign(plan, { schedule: "每隔", scheduleEvery: schedule.minutes });
   if (schedule?.kind === "once") Object.assign(plan, { schedule: "定时一次", scheduleAt: schedule.at });
-  if (task.watch?.kind === "web") plan.watch = { kind: "web", url: task.watch.url, everyMinutes: task.watch.every_minutes };
+  if (task.watch?.kind === "web") {
+    const { url, every_minutes: everyMinutes, selector, part } = task.watch;
+    plan.watch = { kind: "web", url, everyMinutes, ...(selector ? { selector, part: part ?? undefined } : {}) };
+  }
   if (task.watch?.kind === "folder") plan.watch = { kind: "folder", path: task.watch.path };
   if (task.watch?.kind === "mail")
     plan.watch = { kind: "mail", address: task.watch.address, host: task.watch.host ?? "", filter: task.watch.filter ?? "" };
   if (task.watch?.kind === "calendar") plan.watch = { kind: "calendar", minutesBefore: task.watch.minutes_before };
   if (task.agent) plan.helperAgent = task.agent;
   if (task.keep_conversation) plan.keepConversation = true;
+  if (task.triage) plan.triage = true;
+  if (task.isolate) plan.isolate = true;
+  if (task.space) plan.space = task.space;
   return plan;
 }
 
@@ -248,7 +273,12 @@ export function watchOf(task: Pick<TaskItem, "watch">): RuntimeWatch | null {
     const url = watch.url.trim();
     if (!/^https?:\/\//i.test(url)) return null;
     const every = Math.min(maxEveryMinutes, Math.max(minEveryMinutes, Math.round(watch.everyMinutes || 30)));
-    return { kind: "web", url, every_minutes: every };
+    return {
+      kind: "web",
+      url,
+      every_minutes: every,
+      ...(watch.selector ? { selector: watch.selector, part: watch.part || null } : {}),
+    };
   }
   if (watch.kind === "mail") {
     const address = watch.address.trim();
@@ -331,6 +361,9 @@ export function toRuntimePut(task: TaskItem): RuntimeTaskPut {
     watch: watchOf(task),
     agent: task.helperAgent?.trim() || null,
     keep_conversation: task.keepConversation === true,
+    triage: task.triage === true,
+    isolate: task.isolate === true,
+    space: task.space ?? "",
     console: rest,
   };
 }
