@@ -99,7 +99,7 @@ export type RuntimeTurn = RuntimeRun & {
   terminals: string[];
   /** 这一轮里智能体用过的 Unzoo 浏览器标签页。 */
   tabs: string[];
-  /** save_skill：这一轮是“把对话存为技能”。 */
+  /** save_skill：这一轮是“把对话存为技能”；ask_again：服务重启后把没等到回答的问题再问一遍。 */
   purpose?: string | null;
   /** 自己运行的那一轮觉得不用打扰你：quiet 没什么要说的，later 不急、留着你有空看。 */
   fold?: "quiet" | "later" | null;
@@ -374,6 +374,8 @@ export function runError(run: Pick<RuntimeRun, "error" | "error_code">): string 
       return t("智能体的会话意外中断了");
     case "service_restarted":
       return t("这次运行还没结束，后台服务就停止了");
+    case "asked_again":
+      return t("等你回答时后台服务重启了，已经重新问你");
     default:
       return raw;
   }

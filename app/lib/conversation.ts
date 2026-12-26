@@ -242,7 +242,45 @@ export function intentLine(item: RuntimeActivity): string {
 }
 
 /** 谁让它做的（或没让）。没问过人、也没被拦，就什么都不说。 */
-export function decisionLabel(item: RuntimeActivity): string | null {
+/** 运行时收件箱里的一条（contracts/v0 的 InboxItem，加上怎么答和显示什么）。 */
+export type InboxItem = {
+  inbox_item_id: string;
+  kind: "approval" | "question" | "reconcile";
+  created_at: string;
+  source: {
+    type: "agent" | "input" | "handover" | "step" | "call";
+    task_id?: string | null;
+    session_id?: string;
+    handover_id?: string;
+    run_id?: string;
+    path?: string;
+    call_id?: string;
+  };
+  view: {
+    title?: string | null;
+    what?: string | null;
+    tab_id?: string | null;
+    verb?: string | null;
+    target?: string | null;
+    commit?: RuntimeCommit | null;
+    provider?: string | null;
+    method?: string | null;
+  };
+};
+
+/** 待确认的操作另有自己的列表；其余的都是等人动手或等人核对的。 */
+export function needsOf(items: InboxItem[]): InboxItem[] {
+  return items.filter((item) => item.kind !== "approval");
+}
+
+/** 不知道成没成的那一步，说的是哪一步。 */
+export function lostStepText(view: InboxItem["view"]): string {
+  if (view.commit) return commitLine(view.commit);
+  if (view.verb) return activityLine({ tool: "", verb: view.verb, target: view.target });
+  return [view.provider, view.method].filter(Boolean).join(" · ");
+}
+
+export function decisionLabel(item: RuntimeActivity, live = true): string | null {
   // 智能体自带的“问用户”工具这里没有界面，运行时让它改成在回复里直接问。
   if (item.tool === "AskUserQuestion" && item.decided_by === "unterm") return t("改在回复里问你");
   if (item.decision === "deny") return item.decided_by === "policy" ? t("规则拒绝") : t("已拒绝");
@@ -250,7 +288,7 @@ export function decisionLabel(item: RuntimeActivity): string | null {
   if (item.decided_by === "autonomy") return t("自动");
   if (item.decided_by === "policy") return t("按规则");
   if (item.decided_by === "person") return t("你批准了");
-  if (item.request_id) return t("等你确认");
+  if (item.request_id) return live ? t("等你确认") : t("没等到回答");
   return null;
 }
 

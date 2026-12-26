@@ -257,6 +257,7 @@ import { TellRulesPanel } from "./tell-rules-panel";
 import { ProxyPanel } from "./proxy-panel";
 import { ConnectorsPanel } from "./connectors-panel";
 import { DevView } from "./dev-view";
+import { NeedsYou, useNeeds } from "./needs-you";
 import { PluginsView } from "./plugins-view";
 import { TerminalPage } from "./terminal-page";
 import { RuntimeUsagePanel } from "./runtime-usage";
@@ -1583,6 +1584,7 @@ export default function HomePage() {
       window.clearInterval(timer);
     };
   }, []);
+  const { needs, refresh: refreshNeeds } = useNeeds(workspaceProvider.runtime.inbox);
   const [approvalDeferrals, setApprovalDeferrals] =
     useState<ApprovalDeferrals>({});
   const [approvalClock, setApprovalClock] = useState(() => Date.now());
@@ -10433,8 +10435,8 @@ export default function HomePage() {
               <item.icon size={18} />
               <span>{item.label}</span>
               <small>{item.mobileLabel}</small>
-              {item.id === "approvals" && activeApprovalCount > 0 && (
-                <em>{activeApprovalCount}</em>
+              {item.id === "approvals" && activeApprovalCount + needs.length > 0 && (
+                <em>{activeApprovalCount + needs.length}</em>
               )}
             </button>
           ))}
@@ -11473,7 +11475,7 @@ export default function HomePage() {
                 <i><ShieldCheck size={14} /></i>
                 <span>
                   <small>{t("等待确认")}</small>
-                  <strong>{activeApprovalCount}</strong>
+                  <strong>{activeApprovalCount + needs.length}</strong>
                 </span>
                 <ChevronRight className="summary-open-icon" size={14} />
               </button>
@@ -12129,6 +12131,7 @@ export default function HomePage() {
 
         {activeView === "approvals" && (
           <section className="approvals-view">
+            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onDone={refreshNeeds} />
             {approvals.length ? (
               <>
                 <div className="approval-inbox-toolbar">
@@ -12628,7 +12631,7 @@ export default function HomePage() {
                   </div>
                 )}
               </>
-            ) : (
+            ) : needs.length ? null : (
               <div className="empty-view">
                 <CheckCircle2 size={34} />
                 <h2>{t("所有操作都处理完了")}</h2>

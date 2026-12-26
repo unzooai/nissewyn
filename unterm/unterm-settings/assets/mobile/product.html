@@ -118,6 +118,11 @@ const ZH = {
   "wants to": "想要",
   "asks you to do this by hand": "请你亲手做这件事",
   "on the computer": "在电脑上",
+  "cut off midway": "做到一半断了",
+  "The service stopped before this step answered. Look whether it happened.": "这一步还没回音，后台服务就停了。看一眼它做成了没有。",
+  "It happened": "做成了",
+  "It didn't": "没做成",
+  "The service restarted while it was waiting for you. It is asking again.": "等你回答时后台服务重启了，正在重新问你。",
   "Ask for something…": "说一件要做的事…",
   "Say more…": "接着说…",
   "No conversations yet.": "还没有对话。",
@@ -263,7 +268,7 @@ async function refreshHome() {
     renderNeeds();
     renderList();
   }
-  const needs = (overview.approvals || []).length + (overview.confirmations || []).length + (overview.handovers || []).length;
+  const needs = (overview.inbox || []).length;
   if (needs > lastNeeds && navigator.vibrate) navigator.vibrate([120, 60, 120]);
   lastNeeds = needs;
   document.title = (needs ? "(" + needs + ") " : "") + (overview.product || "Unterm");
@@ -273,17 +278,16 @@ function renderNeeds() {
   const box = $("needs");
   box.replaceChildren();
   const items = [
-    ...(overview.handovers || []).map((h) => ({ type: "handover", h })),
-    ...(overview.approvals || []).map((a) => ({ type: "agent", a })),
-    ...(overview.confirmations || []).map((c) => ({ type: "input", c })),
+    ...(overview.inbox || []),
   ];
   if (!items.length) return;
   box.append(el("h2", "", t("Needs you")));
   if (!canAct) box.append(el("p", "empty", t("Watch only: this phone can't answer or send.")));
   for (const item of items) {
     const card = el("div", "card need");
-    if (item.type === "handover") {
-      const h = item.h;
+    const type = item.source.type, view = item.view;
+    if (type === "handover") {
+      const h = { ...view, ...item.source };
       card.append(el("div", "who", (h.title || "") + " · " + t("asks you to do this by hand")));
       card.append(el("div", "what", h.what || ""));
       card.append(el("div", "who", t("on the computer")));
@@ -291,8 +295,18 @@ function renderNeeds() {
         [t("Done, continue"), "primary", () => answerHandover(h, true)],
         [t("Can't do it"), "", () => answerHandover(h, false)],
       ]));
-    } else if (item.type === "agent") {
-      const a = item.a;
+    } else if (item.kind === "reconcile") {
+      card.append(el("div", "who", (view.title ? view.title + " · " : "") + t("cut off midway")));
+      const commit = view.commit || {};
+      card.append(el("div", "what", commit.label ? commit.label + (commit.site ? " · " + commit.site : "") : (view.target || view.method || view.verb || "")));
+      if (commit.text) card.append(el("pre", "", commit.text));
+      card.append(el("div", "who", t("The service stopped before this step answered. Look whether it happened.")));
+      if (canAct) card.append(buttons([
+        [t("It happened"), "primary", () => settle(item.source, true)],
+        [t("It didn't"), "", () => settle(item.source, false)],
+      ]));
+    } else if (type === "agent") {
+      const a = { ...view, ...item.source };
       card.append(el("div", "who", agentName(a.agent) + (a.title ? " · " + a.title : "")));
       card.append(el("div", "what", a.description || (t("wants to") + " " + (a.tool || ""))));
       if (a.detail) card.append(el("pre", "", a.detail));
@@ -301,7 +315,7 @@ function renderNeeds() {
         [t("Refuse"), "danger", () => decide({ kind: "agent", session_id: a.session_id, request_id: a.request_id, allow: false })],
       ]));
     } else {
-      const c = item.c;
+      const c = { ...view, ...item.source };
       card.append(el("div", "who", agentName(c.agent) + (c.risk ? " · " + t("risk") + ": " + c.risk : "")));
       card.append(el("div", "what", c.method || ""));
       if (c.detail) card.append(el("pre", "", c.detail));
@@ -330,8 +344,13 @@ async function decide(answer) {
   toast(t("Answered"));
   await refreshHome();
 }
+async function settle(source, happened) {
+  await api("POST", "/api/one/settle", { source, happened });
+  toast(t("Answered"));
+  await refreshHome();
+}
 async function answerHandover(h, done) {
-  await api("POST", "/api/one/handover", { session_id: h.session_id, handover_id: h.id, done });
+  await api("POST", "/api/one/handover", { session_id: h.session_id, handover_id: h.handover_id, done });
   toast(t("Answered"));
   await refreshHome();
 }
@@ -375,7 +394,8 @@ async function refreshThread() {
   for (const turn of thread.turns || []) {
     const node = el("div", "turn");
     const ask = turn.prompt || (turn === thread.turns[0] ? thread.prompt : "");
-    if (ask) node.append(el("div", "ask", ask));
+    if (turn.purpose === "ask_again") node.append(el("div", "status", t("The service restarted while it was waiting for you. It is asking again.")));
+    else if (ask) node.append(el("div", "ask", ask));
     const isRunning = turn.state === "running" || turn.state === "pending";
     running = running || isRunning;
     const reply = turn.reply || turn.summary || turn.error || (isRunning ? t("Working…") : "");

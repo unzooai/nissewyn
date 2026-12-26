@@ -36,6 +36,7 @@ import { parseAgentRunSettings } from "./agent-run-settings";
 import { coreConnection, coreUrl } from "./core-connection";
 import type { DevBoard } from "./dev-work";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
+import type { InboxItem } from "./conversation";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
 import type { ApprovalDecision, BrainAgent, BrainSession, BrowserTestFolder, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeRecordCopy, RuntimeRecords, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
 
@@ -552,6 +553,13 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
         // An older runtime ignores `raw` and answers with lines.
         if (data.raw !== true || typeof data.start !== "number" || typeof data.end !== "number") return null;
         return { text: data.text ?? "", start: data.start, end: data.end };
+      },
+      async inbox() {
+        const data = await getUnterm<{ items?: InboxItem[] }>("/api/inbox");
+        return data.items ?? [];
+      },
+      async settleInbox(source, happened) {
+        await callUnterm("/api/inbox/settle", { source, happened });
       },
       async answerHandover(sessionId, handoverId, done, note) {
         await callUnterm("/api/console/handover", {

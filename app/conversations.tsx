@@ -953,11 +953,15 @@ function Turn({
   const delegated = turn.trigger === "delegate";
   const maintaining = turn.trigger === "dev";
   const savingSkill = turn.purpose === "save_skill";
+  const askingAgain = turn.purpose === "ask_again";
+  const askedAgain = turn.error_code === "asked_again";
   // 存为技能那一轮，交给智能体的是一大段说明；对话里只说做了什么。
   // 有变化时那一轮，交给智能体的是需求加上变了什么（写给智能体的）；对话里只显示需求。
   const prompt = savingSkill
     ? t("把这个任务存为技能")
-    : watched
+    : askingAgain
+      ? ""
+      : watched
       ? task.description || task.title
       : delegated
         ? (turn.prompt ?? "").split("\n\n").slice(1).join("\n\n") || turn.prompt || ""
@@ -973,6 +977,7 @@ function Turn({
   return (
     <div className="conversation-turn">
       {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("开发维护交来的") : undefined} />}
+      {askingAgain && <p className="conversation-quiet">{t("后台服务重启过，刚才的问题没等到你回答，它接着问。")}</p>}
       {turn.continued === false && (
         <p className="conversation-quiet">{t("上一段对话接不上了，这一句开始了新的对话。")}</p>
       )}
@@ -986,7 +991,7 @@ function Turn({
           {expanded && (
             <ol>
               {turn.activity.map((item, index) => (
-                <ActivityRow key={`${item.call_id ?? item.request_id ?? ""}-${index}`} item={item} />
+                <ActivityRow key={`${item.call_id ?? item.request_id ?? ""}-${index}`} item={item} live={live} />
               ))}
             </ol>
           )}
@@ -1065,7 +1070,7 @@ function Turn({
         </div>
       )}
 
-      {(turn.state === "failed" || turn.state === "interrupted") && (
+      {(turn.state === "failed" || turn.state === "interrupted") && !askedAgain && (
         <div className="conversation-failed" role="status">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>{turnError(turn)}</span>
@@ -1242,8 +1247,8 @@ function turnError(turn: RuntimeTurn): string {
   }
 }
 
-function ActivityRow({ item }: { item: RuntimeActivity }) {
-  const label = decisionLabel(item);
+function ActivityRow({ item, live = true }: { item: RuntimeActivity; live?: boolean }) {
+  const label = decisionLabel(item, live);
   const tone = riskTone(item.risk);
   return (
     <li className={`is-${tone}${item.decision === "deny" ? " is-denied" : ""}${item.ok === false ? " is-failed" : ""}`}>

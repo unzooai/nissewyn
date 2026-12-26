@@ -54,7 +54,7 @@ pub(crate) fn route(
 ) -> Option<Response> {
     let acts = matches!(
         path,
-        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/stop"
+        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/settle" | "/api/one/stop"
     );
     if acts && !may_act(scope) {
         return Some(read_only());
@@ -65,6 +65,7 @@ pub(crate) fn route(
         ("POST", "/api/one/send") => send(handler, &body_json(body)),
         ("POST", "/api/one/decide") => decide(handler, &body_json(body)),
         ("POST", "/api/one/handover") => crate::console_tasks::api_handover(body),
+        ("POST", "/api/one/settle") => crate::inbox::api_settle(body),
         ("POST", "/api/one/stop") => crate::console_tasks::api_stop(body),
         _ => return None,
     })
@@ -76,14 +77,6 @@ pub(crate) fn route(
 fn overview(scope: &str) -> Value {
     unterm_mcp::handler::note_console_watching();
     let tasks = crate::console_tasks::list().unwrap_or_default();
-    let title_of = |task_id: &str| -> Value {
-        let id = task_id.trim_start_matches("tsk_");
-        tasks
-            .iter()
-            .find(|t| t["id"] == id)
-            .map(|t| t["title"].clone())
-            .unwrap_or(Value::Null)
-    };
     let conversations: Vec<Value> = tasks
         .iter()
         .take(MAX_CONVERSATIONS)
@@ -105,72 +98,12 @@ fn overview(scope: &str) -> Value {
             })
         })
         .collect();
-    let approvals: Vec<Value> = unterm_services::agent_session::pending_requests()
-        .into_iter()
-        .map(|entry| {
-            let approval = &entry["approval"];
-            let task_id = entry["task_id"].as_str().unwrap_or("").to_string();
-            let task_ref = if task_id.is_empty() {
-                Value::Null
-            } else {
-                json!(task_id.trim_start_matches("tsk_"))
-            };
-            json!({
-                "kind": "agent",
-                "session_id": entry["session_id"],
-                "request_id": approval["request_id"],
-                "agent": entry["adapter"],
-                "tool": approval["tool_call"]["tool"],
-                "description": approval["description"],
-                "detail": argument_preview(&approval["tool_call"]["arguments"]),
-                "task_id": task_ref,
-                "title": title_of(&task_id),
-                "at": entry["at"],
-            })
-        })
-        .collect();
-    let confirmations: Vec<Value> = unterm_mcp::handler::pending_confirmations_list()
-        .into_iter()
-        .filter_map(|record| serde_json::to_value(record).ok())
-        .map(|record| {
-            json!({
-                "kind": "input",
-                "id": record["id"],
-                "agent": record["agent"],
-                "method": record["method"],
-                "detail": record["input_preview"],
-                "risk": record["risk"],
-                "at": record["requested_at"],
-            })
-        })
-        .collect();
-    let handovers = crate::console_tasks::waiting_handovers().unwrap_or_default();
     json!({
         "product": unterm_protocol::product_name(),
         "can_act": may_act(scope),
         "conversations": conversations,
-        "approvals": approvals,
-        "confirmations": confirmations,
-        "handovers": handovers,
+        "inbox": crate::inbox::items(),
     })
-}
-
-/// The part of a tool call a person decides on: the command, the file or the
-/// address, short enough for a phone.
-fn argument_preview(arguments: &Value) -> Value {
-    let pick = ["command", "cmd", "file_path", "path", "url", "query", "prompt", "input"]
-        .iter()
-        .find_map(|key| arguments.get(*key).and_then(Value::as_str).map(str::to_string));
-    let text = match pick {
-        Some(text) => text,
-        None if arguments.is_null() => return Value::Null,
-        None => arguments.to_string(),
-    };
-    let mut short: String = text.chars().take(400).collect();
-    if short.len() < text.len() {
-        short.push('…');
-    }
-    json!(short)
 }
 
 /// The first line of a request, short: what the console would call the
@@ -288,7 +221,7 @@ mod tests {
     #[test]
     fn a_watching_phone_changes_nothing() {
         let handler = McpHandler::new();
-        for path in ["/api/one/send", "/api/one/decide", "/api/one/handover", "/api/one/stop"] {
+        for path in ["/api/one/send", "/api/one/decide", "/api/one/handover", "/api/one/settle", "/api/one/stop"] {
             let reply = route(&handler, "readonly", "POST", path, b"{}").expect("a route");
             assert_eq!(reply.status, 403, "{path}");
         }
@@ -306,10 +239,10 @@ mod tests {
 
     #[test]
     fn a_phone_sees_what_is_being_decided() {
-        assert_eq!(argument_preview(&json!({"command": "git push"})), json!("git push"));
-        assert_eq!(argument_preview(&Value::Null), Value::Null);
+        assert_eq!(crate::inbox::argument_preview(&json!({"command": "git push"})), json!("git push"));
+        assert_eq!(crate::inbox::argument_preview(&Value::Null), Value::Null);
         let long = "x".repeat(500);
-        let short = argument_preview(&json!({"path": long}));
+        let short = crate::inbox::argument_preview(&json!({"path": long}));
         assert_eq!(short.as_str().unwrap().chars().count(), 401);
         assert_eq!(title_from("\n  fix the build\nthen test"), "fix the build");
     }

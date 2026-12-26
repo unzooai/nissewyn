@@ -223,4 +223,13 @@ export const enPage16: Record<string, string> = {
   "自动检查，做完的打上标签": "Check automatically and label finished ones",
   "自动检查，我写的直接关闭，别人写的打标签": "Check automatically; close mine, label other people's",
   "跟着自动收集或自动开工一起检查。每一点都在代码里对到了才算做完，关闭时会留言说明在哪。标签是 implemented。PR 从不自动关闭。": "Runs along with automatic collecting or automatic work. An issue counts as finished only when every point is found in the code; the closing comment says where. The label is \"implemented\". PRs are never closed automatically.",
+  "等你处理的": "Needs you",
+  "打开对话": "Open the conversation",
+  "这一步做到一半断了，做成了没有？": "This step was cut off. Did it happen?",
+  "后台服务在它回音之前停了。去看一眼结果再答；你的回答会告诉智能体，免得它重做一遍。": "The background service stopped before it answered. Check the result first; the agent is told your answer so it doesn't do it twice.",
+  "没做成": "It didn't",
+  "做成了": "It happened",
+  "没等到回答": "Not answered",
+  "等你回答时后台服务重启了，已经重新问你": "The background service restarted while this waited for you; it has asked again",
+  "后台服务重启过，刚才的问题没等到你回答，它接着问。": "The background service restarted before you answered, so it is asking again.",
 };

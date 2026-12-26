@@ -473,6 +473,12 @@ export function createMockProvider(): WorkspaceProvider {
       async terminalInput() {
         throw new Error(t("演示版没有本机运行时"));
       },
+      async inbox() {
+        return [];
+      },
+      async settleInbox() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
       async answerHandover() {
         throw new Error(t("演示版没有本机运行时"));
       },
