@@ -532,7 +532,7 @@ export function createMockProvider(): WorkspaceProvider {
         throw new Error(t("演示版没有本机运行时"));
       },
       async dev() {
-        return { projects: [], items: [], max_running: 2, max_per_project: 1, github_connected: false };
+        return { projects: [], items: [], max_running: 2, max_per_project: 1, github_connected: false, talk: [] };
       },
       async devPost(): Promise<Record<string, unknown>> {
         throw new Error(t("演示版没有本机运行时"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devErrorText, devNoteText, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
+import { devErrorText, devNoteText, didText, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -31,4 +31,11 @@ test("原因按界面语言说，不认识的原样给", () => {
   assert.match(devErrorText(new Error("could not start git: program not found")), /git-scm\.com/);
   assert.match(devNoteText({ code: "download", detail: "could not start git: program not found" }), /git-scm\.com/);
   assert.equal(devErrorText(new Error("something else")), "something else");
+});
+
+test("要你点头的，说成问句，不说成已经做了", () => {
+  const did = (what, state) => didText({ what, state, title: "T", item: "x", why: "W" });
+  for (const what of ["start", "later", "dismiss"]) assert.notEqual(did(what, "asking"), did(what, "done"), what);
+  assert.match(did("stop", "refused"), /W/);
+  assert.ok(itemActions(item("x", "queued")).includes("first") && !itemActions(item("x", "working")).includes("first"));
 });

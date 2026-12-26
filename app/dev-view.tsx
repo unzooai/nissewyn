@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Play,
   RefreshCw,
+  Send,
   Settings2,
   Trash2,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { inDesktopApp, pickFolder } from "./lib/core-connection";
 import {
   devErrorText,
   devNoteText,
+  didText,
   groupItems,
   itemActions,
   needsYou,
@@ -27,7 +29,9 @@ import {
   type DevBoard,
   type DevItem,
   type DevProject,
+  type DevSaid,
 } from "./lib/dev-work";
+import { MarkdownView } from "./markdown-view";
 import type { RuntimeTaskPort } from "./lib/provider";
 import type { RuntimeSchedule } from "./lib/runtime-tasks";
 
@@ -87,6 +91,8 @@ function when(at: string | null | undefined): string {
  *
  * 按时间表收集 GitHub 上的 Issue，加上你粘贴进来的群聊反馈，整理成清单；你勾选要做的，智能体
  * 在单独的工作副本里改，测试通过后开草稿 PR。合并永远由你来点。
+ *
+ * 也可以直接对项目说要做什么；到了设定的时间，它会自己开始做你点过头的那些。
  */
 export function DevView({
   runtime,
@@ -262,9 +268,20 @@ export function DevView({
             </header>
             <Notices project={project} connected={board.github_connected} onOpenConnectors={onOpenConnectors} onOpenTask={onOpenTask} />
             {tab === "list" ? (
-              <ItemList key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} onOpenTask={onOpenTask} />
+              <>
+                <Talk
+                  key={`talk-${project.id}`}
+                  project={project}
+                  talk={board.talk.filter((said) => said.project === project.id)}
+                  items={items}
+                  runtime={runtime}
+                  busy={busy}
+                  act={act}
+                />
+                <ItemList key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} onOpenTask={onOpenTask} />
+              </>
             ) : (
-              <ProjectSettings key={project.id} project={project} runtime={runtime} busy={busy} act={act} />
+              <ProjectSettings key={project.id} project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
             )}
           </>
         ) : null}
@@ -445,6 +462,114 @@ function Notices({
   );
 }
 
+/** 对项目直接说话：让它做事、问进度、调整先后。 */
+function Talk({
+  project,
+  talk,
+  items,
+  runtime,
+  busy,
+  act,
+}: {
+  project: DevProject;
+  talk: DevSaid[];
+  items: DevItem[];
+  runtime: Port;
+  busy: boolean;
+  act: Act;
+}) {
+  const [text, setText] = useState("");
+  const [all, setAll] = useState(false);
+  const shown = all ? talk : talk.slice(-4);
+  const decide = (id: string, yes: boolean) => void act(() => runtime.devPost("say/decide", { id, yes }));
+
+  async function send() {
+    const words = text.trim();
+    if (!words || busy) return;
+    if (await act(() => runtime.devPost("say", { project: project.id, text: words }))) setText("");
+  }
+
+  return (
+    <section className="dev-talk" aria-label={t("对项目说")}>
+      {talk.length > 4 ? (
+        <button type="button" className="link-button" onClick={() => setAll(!all)}>
+          {all ? t("只看最近的") : t("更早的 {count} 条", { count: talk.length - 4 })}
+        </button>
+      ) : null}
+      {shown.length > 0 ? (
+        <div className="dev-talk-lines" aria-live="polite">
+          {shown.map((said) => (
+            <div key={said.id} className={`dev-said${said.mine ? " is-mine" : ""}`}>
+              {said.text ? <p>{said.text}</p> : null}
+              {said.did.map((did, index) => {
+                const now = items.find((item) => item.id === did.item);
+                return (
+                  <p key={index} className={`dev-did is-${did.state}`}>
+                    {didText(did)}
+                    {did.state === "done" && now && did.what !== "dismiss" ? <span className="dev-item-status">{statusLabel(now)}</span> : null}
+                  </p>
+                );
+              })}
+              {said.did.some((did) => did.state === "asking") ? (
+                <span className="dev-row">
+                  <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => decide(said.id, true)}>
+                    {t("好")}
+                  </button>
+                  <button type="button" className="dev-button" disabled={busy} onClick={() => decide(said.id, false)}>
+                    {t("先不要")}
+                  </button>
+                </span>
+              ) : null}
+              {said.state === "waiting" || said.state === "asked" ? <span className="plugins-hint">{t("正在看…")}</span> : null}
+              {said.state === "failed" ? (
+                <>
+                  {said.error ? <p className="dev-did is-refused">{devNoteText(said.error)}</p> : null}
+                  <span className="dev-row">
+                    <button type="button" className="dev-button" disabled={busy} onClick={() => decide(said.id, true)}>
+                      {t("直接当成一项工作开始做")}
+                    </button>
+                    <button type="button" className="dev-button" disabled={busy} onClick={() => decide(said.id, false)}>
+                      {t("算了")}
+                    </button>
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <form
+        className="dev-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send();
+        }}
+      >
+        <textarea
+          rows={2}
+          value={text}
+          disabled={project.preparing}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            // 输入法选字时的回车不算。
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          placeholder={t("直接说要做什么，比如「修一下导出乱码」「现在进展怎样」「先做登录那个」")}
+          aria-label={t("对项目说")}
+        />
+        <button type="submit" className="dev-button is-primary" disabled={busy || project.preparing || !text.trim()}>
+          <Send size={13} aria-hidden="true" />
+          {t("发送")}
+        </button>
+      </form>
+      <span className="plugins-hint">{t("要做的事马上排队开始。你的原话会写进 PR，仓库公开的话谁都能看到。")}</span>
+    </section>
+  );
+}
+
 function ItemList({
   project,
   items,
@@ -472,6 +597,7 @@ function ItemList({
     <ItemCard
       key={item.id}
       item={item}
+      scheduled={project.auto !== null}
       runtime={runtime}
       busy={busy}
       act={act}
@@ -596,6 +722,7 @@ function ItemList({
 
 function ItemCard({
   item,
+  scheduled,
   runtime,
   busy,
   act,
@@ -604,6 +731,8 @@ function ItemCard({
   onPick,
 }: {
   item: DevItem;
+  /** 这个项目开了定时开工。 */
+  scheduled: boolean;
   runtime: Port;
   busy: boolean;
   act: Act;
@@ -618,6 +747,7 @@ function ItemCard({
   const [diff, setDiff] = useState<{ text: string; truncated: boolean } | null>(null);
   const actions = itemActions(item);
   const can = (action: DevAction) => actions.includes(action);
+  const answered = item.status === "held" && Boolean(item.reply) && item.holds.some((hold) => hold.code === "no_change");
   const send = (action: DevAction, more: Record<string, unknown> = {}, done?: string) =>
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
 
@@ -641,6 +771,7 @@ function ItemCard({
         <button type="button" className="dev-item-title" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className={`dev-kind is-${item.kind}`}>{kindLabel(item.kind)}</span>
           {item.urgent ? <span className="dev-kind is-urgent">{t("紧急")}</span> : null}
+          {scheduled && item.ready && item.status === "listed" ? <span className="dev-kind is-request">{t("到点开工")}</span> : null}
           <strong>{item.title}</strong>
         </button>
         <span className="dev-item-status">{statusLabel(item)}</span>
@@ -653,11 +784,14 @@ function ItemCard({
         </p>
       ))}
 
+      {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
+      {answered ? <MarkdownView className="dev-answer" text={item.reply} /> : null}
+
       {open && !editing ? (
         <div className="dev-item-body">
           <p className="dev-brief">{item.brief || t("没有说明")}</p>
           {picked !== undefined ? <p className="plugins-hint">{t("标题和说明会写进 PR，仓库公开的话谁都能看到。")}</p> : null}
-          {item.reply ? (
+          {item.reply && !answered ? (
             <details>
               <summary>{t("智能体说")}</summary>
               <p className="dev-brief">{item.reply}</p>
@@ -669,7 +803,8 @@ function ItemCard({
               <pre>{item.test_output}</pre>
             </details>
           ) : null}
-          <details>
+          {item.sources.length === 0 ? <p className="plugins-hint">{t("你直接说的")}</p> : null}
+          <details hidden={item.sources.length === 0}>
             <summary>{t("来自 {count} 条反馈", { count: item.sources.length })}</summary>
             {item.sources.map((source) => (
               <div key={source.key} className="dev-source">
@@ -763,6 +898,16 @@ function ItemCard({
               {item.status === "failed" ? t("再试一次") : t("开始做")}
             </button>
           ) : null}
+          {can("ready") && scheduled ? (
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("ready", { on: !item.ready })}>
+              {item.ready ? t("到点不做") : t("到点再做")}
+            </button>
+          ) : null}
+          {can("first") ? (
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("first", {}, t("排到最前面了"))}>
+              {t("先做这个")}
+            </button>
+          ) : null}
           {can("diff") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void toggleDiff()}>
               {diff ? t("收起改动") : t("看改动")}
@@ -829,25 +974,85 @@ function ItemCard({
   );
 }
 
-type CollectChoice = "off" | "daily" | "weekdays" | "every";
+type TimeChoice = "off" | "daily" | "weekdays" | "every";
+type TimePlan = { kind: TimeChoice; time: string; hours: number };
 
-function ProjectSettings({ project, runtime, busy, act }: { project: DevProject; runtime: Port; busy: boolean; act: Act }) {
-  const plan = project.collect;
-  const [collect, setCollect] = useState<CollectChoice>(
-    plan?.kind === "daily" || plan?.kind === "weekdays" || plan?.kind === "every" ? plan.kind : "off",
+function planOf(schedule: RuntimeSchedule | null | undefined, time: string): TimePlan {
+  return {
+    kind: schedule?.kind === "daily" || schedule?.kind === "weekdays" || schedule?.kind === "every" ? schedule.kind : "off",
+    time: schedule && "time" in schedule ? schedule.time : time,
+    hours: schedule?.kind === "every" ? Math.max(1, Math.round(schedule.minutes / 60)) : 4,
+  };
+}
+
+function scheduleOf(plan: TimePlan): RuntimeSchedule | null {
+  if (plan.kind === "off") return null;
+  return plan.kind === "every" ? { kind: "every", minutes: plan.hours * 60 } : { kind: plan.kind, time: plan.time };
+}
+
+function WhenPicker({ label, off, plan, onChange }: { label: string; off: string; plan: TimePlan; onChange: (plan: TimePlan) => void }) {
+  return (
+    <span className="dev-row">
+      <select value={plan.kind} onChange={(e) => onChange({ ...plan, kind: e.target.value as TimeChoice })} aria-label={label}>
+        <option value="off">{off}</option>
+        <option value="daily">{t("每天")}</option>
+        <option value="weekdays">{t("工作日")}</option>
+        <option value="every">{t("每隔几小时")}</option>
+      </select>
+      {plan.kind === "daily" || plan.kind === "weekdays" ? (
+        <input type="time" required value={plan.time} onChange={(e) => onChange({ ...plan, time: e.target.value })} aria-label={t("时间")} />
+      ) : null}
+      {plan.kind === "every" ? (
+        <input
+          type="number"
+          required
+          min={1}
+          max={168}
+          value={plan.hours}
+          onChange={(e) => onChange({ ...plan, hours: Number(e.target.value) })}
+          aria-label={t("几小时")}
+        />
+      ) : null}
+    </span>
   );
-  const [time, setTime] = useState(plan && "time" in plan ? plan.time : "09:00");
-  const [hours, setHours] = useState(plan?.kind === "every" ? Math.max(1, Math.round(plan.minutes / 60)) : 4);
+}
+
+function ProjectSettings({
+  project,
+  connected,
+  runtime,
+  busy,
+  act,
+}: {
+  project: DevProject;
+  connected: boolean;
+  runtime: Port;
+  busy: boolean;
+  act: Act;
+}) {
+  const [collect, setCollect] = useState(() => planOf(project.collect, "09:00"));
+  const [auto, setAuto] = useState(() => planOf(project.auto?.schedule, "22:00"));
+  const [label, setLabel] = useState(project.auto?.label ?? "agent");
+  const [most, setMost] = useState(project.auto?.most ?? 2);
   const [base, setBase] = useState(project.base);
   const [test, setTest] = useState(project.test);
   const [agent, setAgent] = useState(project.agent);
   const [reader, setReader] = useState(project.reader);
 
   function save() {
-    const schedule: RuntimeSchedule | null =
-      collect === "off" ? null : collect === "every" ? { kind: "every", minutes: hours * 60 } : { kind: collect, time };
+    const work = scheduleOf(auto);
     void act(
-      () => runtime.devPost("project/save", { id: project.id, collect: schedule, base, test, agent, reader, lang: locale() }),
+      () =>
+        runtime.devPost("project/save", {
+          id: project.id,
+          collect: scheduleOf(collect),
+          auto: work ? { schedule: work, label, most } : null,
+          base,
+          test,
+          agent,
+          reader,
+          lang: locale(),
+        }),
       t("设置已保存"),
     );
   }
@@ -863,25 +1068,52 @@ function ProjectSettings({ project, runtime, busy, act }: { project: DevProject;
       <section className="plugins-card">
         <div className="plugins-config-grid">
           {project.repo ? (
-            <label className="plugins-setting">
+            <div className="plugins-setting">
               <span className="plugins-setting-label">{t("自动收集")}</span>
-              <span className="dev-row">
-                <select value={collect} onChange={(e) => setCollect(e.target.value as CollectChoice)}>
-                  <option value="off">{t("不自动，我自己点")}</option>
-                  <option value="daily">{t("每天")}</option>
-                  <option value="weekdays">{t("工作日")}</option>
-                  <option value="every">{t("每隔几小时")}</option>
-                </select>
-                {collect === "daily" || collect === "weekdays" ? (
-                  <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} aria-label={t("时间")} />
-                ) : null}
-                {collect === "every" ? (
-                  <input type="number" required min={1} max={168} value={hours} onChange={(e) => setHours(Number(e.target.value))} aria-label={t("几小时")} />
-                ) : null}
-              </span>
+              <WhenPicker label={t("自动收集")} off={t("不自动，我自己点")} plan={collect} onChange={setCollect} />
               <span className="plugins-hint">{t("只收集和整理，不会自己开始改代码。")}</span>
-            </label>
+            </div>
           ) : null}
+          <div className="plugins-setting">
+            <span className="plugins-setting-label">{t("自动开工")}</span>
+            <WhenPicker label={t("自动开工")} off={t("不自动，我自己点")} plan={auto} onChange={setAuto} />
+            {auto.kind !== "off" ? (
+              <>
+                <span className="dev-row">
+                  <label className="dev-inline">
+                    {t("每次最多开始")}
+                    <select value={most} onChange={(e) => setMost(Number(e.target.value))}>
+                      {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>
+                          {t("{count} 项", { count: n })}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {project.repo ? (
+                    <label className="dev-inline">
+                      {t("Issue 标签")}
+                      <input value={label} maxLength={50} onChange={(e) => setLabel(e.target.value)} placeholder="agent" />
+                    </label>
+                  ) : null}
+                </span>
+                <span className="plugins-hint">
+                  {project.repo
+                    ? t("到点只做三种：开启之后你自己写的 Issue、你打上这个标签的 Issue，和你在清单里点了「到点再做」的。结果是草稿 PR，不会合并。")
+                    : t("到点只做你在清单里点了「到点再做」的。结果是一个分支，不会合并。")}
+                </span>
+                {project.repo ? (
+                  <span className="plugins-hint">
+                    {!connected
+                      ? t("还没连接 GitHub，认不出哪些 Issue 是你写的。")
+                      : project.login
+                        ? t("「你」指连接的 GitHub 账号 @{login}。别人改过内容的 Issue 不会自动开工。", { login: project.login })
+                        : t("「你」指连接的 GitHub 账号。别人改过内容的 Issue 不会自动开工。")}
+                  </span>
+                ) : null}
+              </>
+            ) : null}
+          </div>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("从哪个分支开始改")}</span>
             <input required value={base} onChange={(e) => setBase(e.target.value)} />
