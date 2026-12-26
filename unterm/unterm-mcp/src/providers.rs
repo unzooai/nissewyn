@@ -33,6 +33,8 @@ pub const METHODS: &[&str] = &[
     "provider.revoke_lease",
     "provider.settle",
     "provider.chain",
+    "provider.begin_use",
+    "provider.finish_use",
 ];
 
 pub fn handles(method: &str) -> bool {
@@ -58,6 +60,11 @@ fn capability_of(params: &Value) -> Result<Capability> {
             "{raw:?} is not a capability; expected browser, profile or computer"
         )
     })
+}
+
+fn a_hosted_session() -> Result<String> {
+    crate::handler::McpHandler::hosted_session()
+        .ok_or_else(|| anyhow!("only a session that is being run here, and has not ended, can use the browser this way"))
 }
 
 pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
@@ -261,6 +268,26 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
             let found = params.get("found").and_then(Value::as_str).unwrap_or("").trim();
             anyhow::ensure!(!found.is_empty(), "Missing 'found' — say what you saw that tells you");
             services::settle(id, happened, found)
+        }
+
+        // The bridge in front of a hosted agent's browser. Only that
+        // session's own connection can speak for it.
+        "provider.begin_use" => {
+            use unterm_services::browser_lease::{begin, Begun};
+            let session = a_hosted_session()?;
+            let tool = params.get("tool").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing 'tool'"))?;
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+            Ok(match begin(&session, tool, &arguments)? {
+                Begun::Go { lease, call } => json!({"allowed": true, "lease": lease, "call": call}),
+                Begun::Refused(why) => json!({"allowed": false, "reason": why}),
+            })
+        }
+
+        "provider.finish_use" => {
+            let session = a_hosted_session()?;
+            let call = params.get("call").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing 'call'"))?;
+            unterm_services::browser_lease::finish(&session, call, params.get("error").and_then(Value::as_str))?;
+            Ok(json!({"call": call}))
         }
 
         "provider.chain" => {

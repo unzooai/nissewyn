@@ -83,6 +83,11 @@ pub struct RunSettings {
     /// `unterm_services::tool_risk`).
     #[serde(default)]
     pub autonomy: Autonomy,
+    /// Fully automatic: never stop to wait for the person. What the level
+    /// would ask about is skipped and listed at the end, unless they asked
+    /// for exactly that (see `TaskContext::unattended`).
+    #[serde(default)]
+    pub unattended: bool,
     /// The Unzoo Browser profile the agents browse in. Empty: their own
     /// (`browser::RESERVED_PROFILE`).
     #[serde(default)]
@@ -100,6 +105,7 @@ impl Default for RunSettings {
             cwd: String::new(),
             governed: true,
             autonomy: Autonomy::default(),
+            unattended: false,
             browser_profile: String::new(),
         }
     }
@@ -1435,6 +1441,11 @@ Your question got no answer and what you asked about was not done. That is not a
 Check where things stand now, since pages and files may have changed, then carry on: \
 if the step is still needed, try it again so the person is asked again, or hand it over to them again.)";
 
+const UNATTENDED_NOTE: &str = "(Note from the app: the person chose to run this fully automatically and will not answer questions along the way. \
+Do not stop to ask or to wait for a go-ahead: make reasonable choices, prefer ones that can be undone, and finish the work. \
+A step that needs their own yes is skipped and you are told so; go on with the rest. \
+End with what was done, what you decided for them, and what was skipped and is left for them.)";
+
 fn autonomy_rank(level: Autonomy) -> u8 {
     match level {
         Autonomy::Cautious => 0,
@@ -1669,6 +1680,8 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         settings.agent = agent.to_string();
     }
     let workdir = workdir_for(&store, &task, &settings)?;
+    let agent_prompt =
+        if settings.unattended && !text_only { format!("{agent_prompt}\n\n{UNATTENDED_NOTE}") } else { agent_prompt };
     // The person answering something a task told them on its own: read the
     // answer for how they want to be told, in the background.
     if matches!(trigger, "manual" | "continue") && !request.save_skill {
@@ -1769,6 +1782,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                         },
                         // Today's level, not the one the conversation began under.
                         "autonomy": settings.autonomy.as_str(),
+                        "unattended": settings.unattended,
                         "person_words": person_words,
                         "task_id": console_task_id,
                         "run_id": console_run_id,
@@ -1802,6 +1816,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                 "hosted": true,
                 "governed": governed,
                 "autonomy": settings.autonomy.as_str(),
+                "unattended": settings.unattended,
                 "browser_profile": settings.browser_profile,
                 "person_words": person_words,
                 "task_id": console_task_id,
@@ -2070,7 +2085,8 @@ impl Turn {
             entry["decided_by"] = json!(by);
             entry["decision"] = json!(if approval["decision"] == "deny" { "deny" } else { "allow" });
             if let Some(reason) = approval.get("reason") {
-                entry["review"] = json!({"state": "allow", "reason": reason});
+                let state = if approval["decision"] == "deny" { "ask" } else { "allow" };
+                entry["review"] = json!({"state": state, "reason": reason});
             }
         }
     }
@@ -2911,6 +2927,10 @@ pub fn api_settings_set(body: &[u8]) -> Response {
     let mut merged = serde_json::to_value(run_settings()).unwrap_or_else(|_| json!({}));
     match serde_json::from_slice::<Value>(body) {
         Ok(Value::Object(given)) => {
+            // A page that only knows the levels means the level by itself.
+            if given.contains_key("autonomy") {
+                merged["unattended"] = json!(false);
+            }
             for (key, value) in given {
                 merged[key] = value;
             }
@@ -3374,6 +3394,7 @@ mod tests {
             cwd: dir.path().display().to_string(),
             governed: false,
             autonomy: Autonomy::Cautious,
+            unattended: false,
             browser_profile: String::new(),
         })
         .unwrap();
@@ -3385,6 +3406,14 @@ mod tests {
         assert_eq!(run_settings().agent, "claude-code");
         api_settings_set(br#"{"autonomy": "autonomous"}"#);
         assert_eq!(run_settings().autonomy, Autonomy::Autonomous);
+        // Fully automatic is said outright; choosing a level alone ends it.
+        assert!(!run_settings().unattended);
+        api_settings_set(br#"{"autonomy": "autonomous", "unattended": true}"#);
+        assert!(run_settings().unattended);
+        api_settings_set(br#"{"agent": "codex-cli"}"#);
+        assert!(run_settings().unattended, "saving something else keeps it");
+        api_settings_set(br#"{"autonomy": "autonomous"}"#);
+        assert!(!run_settings().unattended);
         assert_eq!(api_settings_set(br#"{"autonomy": "yolo"}"#).status, 400);
         assert_eq!(run_settings().autonomy, Autonomy::Autonomous);
     }

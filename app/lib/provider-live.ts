@@ -1013,6 +1013,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           cwd: settings.cwd,
           governed: settings.governed,
           autonomy: settings.autonomy,
+          unattended: settings.unattended,
           browser_profile: settings.browserProfile,
         });
         return parseAgentRunSettings(JSON.stringify(data.settings));

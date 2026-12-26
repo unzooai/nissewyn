@@ -7,12 +7,19 @@
 //! agents Unzoo One runs need a third of them. Unzoo's own profiles are per
 //! client and its smallest leaves out the tab tools those agents are told to
 //! use, so the list is cut here instead, without changing Unzoo or what it
-//! does with a call. Calls are not filtered: what a tool may do is still
-//! judged by the agent's approvals and by Unzoo itself.
+//! does with a call. What a tool may do is judged by the agent's approvals
+//! and by Unzoo itself.
+//!
+//! Started by a hosted session (which hands it `UNTERM_HOSTED_GRANT`), it
+//! also presents that session's browser lease before each call and says how
+//! the call went. A call the lease does not cover -- the person took the
+//! browser back, or the session is over -- is answered here and never
+//! reaches the browser. So is one the service cannot be asked about: the
+//! service is what runs the session, and without it nobody is in charge.
 
 use anyhow::{anyhow, Context, Result};
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -48,16 +55,24 @@ pub fn run(cmd: McpTrimCommand) -> Result<()> {
     let from_child = child.stdout.take().ok_or_else(|| anyhow!("no stdout for {program}"))?;
     let keep: HashSet<String> = cmd.keep.into_iter().collect();
     let asked: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let hosted = std::env::var("UNTERM_HOSTED_GRANT").is_ok_and(|grant| !grant.trim().is_empty());
+    let lease = hosted.then(|| Arc::new(Lease::new(Box::new(Service::default()))));
 
     let replies = {
         let asked = asked.clone();
+        let lease = lease.clone();
         std::thread::spawn(move || {
             let mut stdout = std::io::stdout();
             for line in BufReader::new(from_child).lines() {
                 let Ok(line) = line else { break };
-                let line = trim_reply(&line, &asked, &keep);
-                if stdout.write_all(line.as_bytes()).and_then(|_| stdout.write_all(b"\n")).and_then(|_| stdout.flush()).is_err() {
+                let kept = trim_reply(&line, &asked, &keep);
+                if write_line(&mut stdout, &kept).is_err() {
                     break;
+                }
+                // After the answer is on its way: the agent need not wait
+                // for the bookkeeping.
+                if let Some(lease) = &lease {
+                    lease.after(&line);
                 }
             }
             // The server is gone: so is this bridge, whatever the client
@@ -69,6 +84,10 @@ pub fn run(cmd: McpTrimCommand) -> Result<()> {
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         note_request(&line, &asked);
+        if let Some(refusal) = lease.as_ref().and_then(|lease| lease.before(&line)) {
+            write_line(&mut std::io::stdout(), &refusal)?;
+            continue;
+        }
         if writeln!(to_child, "{line}").and_then(|_| to_child.flush()).is_err() {
             break;
         }
@@ -77,6 +96,97 @@ pub fn run(cmd: McpTrimCommand) -> Result<()> {
     let _ = child.wait();
     let _ = replies.join();
     Ok(())
+}
+
+/// One message in one write: two threads answer the client.
+fn write_line(out: &mut std::io::Stdout, line: &str) -> std::io::Result<()> {
+    let mut out = out.lock();
+    out.write_all(format!("{line}\n").as_bytes())?;
+    out.flush()
+}
+
+/// Whoever is asked about a call; the service, outside tests.
+trait Asks: Send {
+    fn ask(&mut self, method: &str, params: Value) -> Result<Value>;
+}
+
+/// One connection, made again when it breaks (the service restarted).
+#[derive(Default)]
+struct Service(Option<crate::client::McpClient>);
+
+impl Asks for Service {
+    fn ask(&mut self, method: &str, params: Value) -> Result<Value> {
+        if let Some(client) = self.0.as_mut() {
+            if let Ok(answer) = client.call(method, params.clone()) {
+                return Ok(answer);
+            }
+        }
+        self.0 = None;
+        let mut client = crate::client::McpClient::connect_as(unterm_protocol::ProcessRole::McpBridge)?;
+        let answer = client.call(method, params)?;
+        self.0 = Some(client);
+        Ok(answer)
+    }
+}
+
+/// The session's lease on the browser, presented call by call.
+struct Lease {
+    service: Mutex<Box<dyn Asks>>,
+    /// Request ids still out, with the record each one closes.
+    out: Mutex<HashMap<String, String>>,
+}
+
+impl Lease {
+    fn new(service: Box<dyn Asks>) -> Self {
+        Self { service: Mutex::new(service), out: Mutex::default() }
+    }
+
+    fn ask(&self, method: &str, params: Value) -> Result<Value> {
+        self.service.lock().unwrap_or_else(|e| e.into_inner()).ask(method, params)
+    }
+
+    /// A line for the server. The answer to give instead, when it is a call
+    /// that may not be made.
+    fn before(&self, line: &str) -> Option<String> {
+        let message = serde_json::from_str::<Value>(line.trim_start_matches('\u{feff}')).ok()?;
+        if message["method"] != "tools/call" {
+            return None;
+        }
+        let id = message.get("id")?;
+        let params = json!({"tool": message["params"]["name"], "arguments": message["params"]["arguments"]});
+        let why = match self.ask("provider.begin_use", params) {
+            Ok(answer) if answer["allowed"] == true => {
+                if let Some(call) = answer["call"].as_str() {
+                    self.out.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), call.to_string());
+                }
+                return None;
+            }
+            Ok(answer) => answer["reason"].as_str().unwrap_or("The browser is not available to this session.").to_string(),
+            Err(error) => format!("The browser could not be used: the app's background service did not confirm this call ({error:#}). Nothing was done."),
+        };
+        Some(
+            json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": why}], "isError": true}})
+                .to_string(),
+        )
+    }
+
+    /// A line from the server: closes the record of the call it answers.
+    fn after(&self, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else { return };
+        if message.get("method").is_some() {
+            return;
+        }
+        let Some(id) = message.get("id") else { return };
+        let Some(call) = self.out.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string()) else { return };
+        let mut params = json!({"call": call});
+        if let Some(error) = message.pointer("/error/message").and_then(Value::as_str) {
+            params["error"] = json!(error);
+        } else if message["result"]["isError"] == true {
+            params["error"] = json!(message.pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("failed"));
+        }
+        // Not heard: the service calls it uncertain when the session ends.
+        let _ = self.ask("provider.finish_use", params);
+    }
 }
 
 /// Remember the id of a `tools/list` request, so its reply can be found.
@@ -132,6 +242,55 @@ mod tests {
         let from_server = json!({"jsonrpc": "2.0", "id": 3, "method": "elicitation/create", "params": {}}).to_string();
         assert_eq!(trim_reply(&from_server, &asked, &keep), from_server);
         assert_eq!(trim_reply("not json", &asked, &keep), "not json");
+    }
+
+    struct Fake(Vec<Result<Value>>, Arc<Mutex<Vec<(String, Value)>>>);
+    impl Asks for Fake {
+        fn ask(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.1.lock().unwrap().push((method.to_string(), params));
+            self.0.remove(0)
+        }
+    }
+
+    #[test]
+    fn a_call_goes_through_only_under_the_lease_and_its_end_is_told() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let lease = Lease::new(Box::new(Fake(
+            vec![
+                Ok(json!({"allowed": true, "call": "pcl_1"})),
+                Ok(json!({})),
+                Ok(json!({"allowed": true, "call": null})),
+                Ok(json!({"allowed": false, "reason": "taken back"})),
+                Err(anyhow!("no service")),
+            ],
+            told.clone(),
+        )));
+        let call = |id: u64, tool: &str| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": {"a": 1}}}).to_string()
+        };
+        let answer = |id: u64, error: bool| {
+            json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "x"}], "isError": error}}).to_string()
+        };
+        // Nothing but calls is asked about.
+        assert_eq!(lease.before(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string()), None);
+
+        assert_eq!(lease.before(&call(2, "browser_click")), None);
+        lease.after(&answer(2, true));
+        // A look has no record to close.
+        assert_eq!(lease.before(&call(3, "tab_list")), None);
+        lease.after(&answer(3, false));
+
+        let refused: Value = serde_json::from_str(&lease.before(&call(4, "browser_click")).unwrap()).unwrap();
+        assert_eq!((refused["id"].as_u64(), refused["result"]["isError"].as_bool()), (Some(4), Some(true)));
+        assert_eq!(refused["result"]["content"][0]["text"], "taken back");
+        // Without the service nobody can say yes.
+        assert!(lease.before(&call(5, "browser_click")).unwrap().contains("Nothing was done"));
+
+        let told = told.lock().unwrap();
+        let methods: Vec<&str> = told.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["provider.begin_use", "provider.finish_use", "provider.begin_use", "provider.begin_use", "provider.begin_use"]);
+        assert_eq!(told[0].1, json!({"tool": "browser_click", "arguments": {"a": 1}}));
+        assert_eq!(told[1].1, json!({"call": "pcl_1", "error": "x"}));
     }
 
     #[test]

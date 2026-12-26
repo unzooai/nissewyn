@@ -273,6 +273,7 @@ fn start(handler: &McpHandler, hub: &str, agent: &str, prompt: &str) -> Result<S
     // Never wider than the hub: an agent that runs nothing unasked cannot
     // get round that by asking a helper.
     body["autonomy"] = json!(standing.autonomy.unwrap_or_default().as_str());
+    body["unattended"] = json!(standing.context.unattended);
     if let Some(cwd) = &standing.cwd {
         body["cwd"] = json!(cwd);
     }

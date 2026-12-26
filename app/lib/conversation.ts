@@ -283,6 +283,7 @@ export function lostStepText(view: InboxItem["view"]): string {
 export function decisionLabel(item: RuntimeActivity, live = true): string | null {
   // 智能体自带的“问用户”工具这里没有界面，运行时让它改成在回复里直接问。
   if (item.tool === "AskUserQuestion" && item.decided_by === "unterm") return t("改在回复里问你");
+  if (item.decision === "deny" && item.decided_by === "unattended") return t("全自动，跳过了");
   if (item.decision === "deny") return item.decided_by === "policy" ? t("规则拒绝") : t("已拒绝");
   if (item.decided_by === "reviewer") return t("审核后放行");
   if (item.decided_by === "autonomy") return t("自动");

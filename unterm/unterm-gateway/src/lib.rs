@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 mod command;
-pub use command::command_risk;
+pub use command::{command_risk, names_a_secret};
 
 /// How much damage an action can do if it turns out to be a mistake.
 ///
@@ -501,6 +501,10 @@ pub fn risk_of(method: &str) -> Option<Risk> {
         "provider.call",
         // Writes down what somebody found; does nothing to the provider.
         "provider.settle",
+        // Presents a lease for a call the session's approvals already
+        // judged, and records how it went. Reaches nothing itself.
+        "provider.begin_use",
+        "provider.finish_use",
         // Diagnosis binds, leases and makes one harmless read — but it does
         // all three, so it is not a read.
         "provider.diagnose",

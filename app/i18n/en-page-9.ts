@@ -12,8 +12,8 @@ export const enPage9: Record<string, string> = {
   "花钱": "spend money",
   "想用本地模型：在 OpenCode 自己的配置里加上 Ollama 等提供方即可。智能体每一步都要读约 1.6 万 token 的工具说明，需要上下文至少 32k 的模型和较强的显卡；普通电脑上会很慢，或者放不下。":
     "To use a local model, add a provider such as Ollama in OpenCode's own config. Every step the agent reads about 16,000 tokens of tool descriptions, so it needs a model with at least 32k context and a strong graphics card; on an ordinary computer it is very slow or does not fit.",
-  "智能体不问你就能做多少，也包括你在 Claude Code、Cursor 等客户端里接入的终端。删除、读取账号或密钥、花钱，任何一档都会先问你；下面的常设规则优先。":
-    "How much agents may do without asking, including in the terminal you connect to Claude Code, Cursor and other clients. Deleting, reading accounts or secrets, and spending money are always asked about, at every level; standing rules below take precedence.",
+  "智能体不问你就能做多少，也包括你在 Claude Code、Cursor 等客户端里接入的终端。删除、读取账号或密钥、花钱，前三档都会先问你；下面的常设规则优先。":
+    "How much agents may do without asking, including in the terminal you connect to Claude Code, Cursor and other clients. Deleting, reading accounts or secrets, and spending money are always asked about at the first three levels; standing rules below take precedence.",
   "自主程度已改为“{level}”": "Autonomy set to “{level}”",
   "还没有规则。": "No rules yet.",
   "谨慎": "Cautious",

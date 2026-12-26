@@ -19,7 +19,7 @@ import {
   sortConversations,
   trimScreen,
 } from "../.test-build/conversation.mjs";
-import { parseAgentRunSettings } from "../.test-build/agent-run-settings.mjs";
+import { agentModeOf, parseAgentRunSettings, withAgentMode } from "../.test-build/agent-run-settings.mjs";
 
 const base = { title: "x", description: "x", target: "", progress: 0, updated: "" };
 
@@ -104,6 +104,18 @@ test("autonomy defaults to balanced and refuses unknown levels", () => {
   assert.equal(parseAgentRunSettings(null).autonomy, "balanced");
   assert.equal(parseAgentRunSettings(JSON.stringify({ agent: "claude-code", autonomy: "autonomous" })).autonomy, "autonomous");
   assert.equal(parseAgentRunSettings(JSON.stringify({ agent: "claude-code", autonomy: "yolo" })).autonomy, "balanced");
+});
+
+test("fully automatic is a mode of its own, and choosing a level ends it", () => {
+  const start = parseAgentRunSettings(null);
+  assert.equal(agentModeOf(start), "balanced");
+  const auto = withAgentMode(start, "unattended");
+  assert.deepEqual([auto.autonomy, auto.unattended, agentModeOf(auto)], ["autonomous", true, "unattended"]);
+  assert.equal(agentModeOf(parseAgentRunSettings(JSON.stringify(auto))), "unattended");
+  assert.equal(withAgentMode(auto, "autonomous").unattended, false);
+  // Never on at a lower level, whatever was written down.
+  assert.equal(agentModeOf(parseAgentRunSettings(JSON.stringify({ autonomy: "balanced", unattended: true }))), "balanced");
+  assert.equal(decisionLabel({ decided_by: "unattended", decision: "deny" }), "Fully automatic: skipped");
   assert.equal(parseAgentRunSettings(JSON.stringify({ agent: "agy" })).agent, "agy");
   // The runtime says browser_profile; the console keeps browserProfile.
   assert.equal(parseAgentRunSettings(JSON.stringify({ agent: "claude-code", browser_profile: " default " })).browserProfile, "default");

@@ -232,4 +232,7 @@ export const enPage16: Record<string, string> = {
   "没等到回答": "Not answered",
   "等你回答时后台服务重启了，已经重新问你": "The background service restarted while this waited for you; it has asked again",
   "后台服务重启过，刚才的问题没等到你回答，它接着问。": "The background service restarted before you answered, so it is asking again.",
+  "全自动": "Fully automatic",
+  "全自动，跳过了": "Fully automatic: skipped",
+  "和“放手”一样，而且从不停下来等你。账号密钥和花钱一律跳过，删除只做你明确要求过的，跳过的写在结果里。代码项目仍不会自己往外发。": "Like Hands-off, and it never stops to wait for you. Passwords, keys and payments are always skipped; deletions happen only when you clearly asked for them. Whatever is skipped is listed in the result. Code projects still never send anything out on their own.",
 };
