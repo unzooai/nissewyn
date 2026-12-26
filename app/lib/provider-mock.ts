@@ -519,6 +519,21 @@ export function createMockProvider(): WorkspaceProvider {
       async testConnector() {
         throw new Error(t("演示版没有本机运行时"));
       },
+      async signInConnector() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async signInStatus() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async cancelSignIn() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async githubCli() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async installGithubCli() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
       async enableConnector() {
         throw new Error(t("演示版没有本机运行时"));
       },

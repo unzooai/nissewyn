@@ -3,6 +3,7 @@
 import { Check, ExternalLink, KeyRound, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { locale, t } from "./i18n";
+import { BrowserSignIn, GithubSignIn, type SignInPort } from "./connector-sign-in";
 import type { RuntimeConnector, RuntimeTaskPort } from "./lib/provider";
 
 /** The catalog's own text is English; the Chinese for it lives here. */
@@ -59,12 +60,11 @@ function message(failure: unknown): string {
 export function ConnectorsPanel({
   runtime,
   notify,
+  onOpenTerminal,
 }: {
-  runtime: Pick<
-    RuntimeTaskPort,
-    "connectors" | "connectConnector" | "testConnector" | "enableConnector" | "disconnectConnector"
-  >;
+  runtime: Pick<RuntimeTaskPort, "connectors" | "testConnector" | "enableConnector" | "disconnectConnector"> & SignInPort;
   notify: (message: string) => void;
+  onOpenTerminal?: (sessionId: string) => void;
 }) {
   const [list, setList] = useState<RuntimeConnector[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +76,8 @@ export function ConnectorsPanel({
   const [customName, setCustomName] = useState("");
   const [customUrl, setCustomUrl] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  /** 用密钥，而不是登录。 */
+  const [withKey, setWithKey] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -110,6 +112,15 @@ export function ConnectorsPanel({
     setCustomName("");
     setCustomUrl("");
     setProblem(null);
+    // Stripe 动的是钱：受限密钥能只给要用的权限，先给这个。
+    setWithKey(!connector || connector.signIn === null || connector.id === "stripe");
+  }
+
+  /** 登录成了：运行时已经测试过、存好了。 */
+  async function signedIn(name: string, tools: string[]) {
+    notify(t("已连接 {name}，智能体可以用它的 {count} 个工具", { name, count: tools.length }));
+    setOpen(null);
+    await load();
   }
 
   async function connect(connector: RuntimeConnector | null) {
@@ -140,7 +151,13 @@ export function ConnectorsPanel({
         notify(t("{name} 连接正常，有 {count} 个工具", { name: connector.name, count: tools.length }));
       } else if (what === "disconnect") {
         await runtime.disconnectConnector(connector.id);
-        notify(t("已断开 {name} 并删除这台电脑上的密钥。密钥在 {name} 那边仍然有效，不用了就去那里撤销。", { name: connector.name }));
+        notify(
+          connector.via === "gh"
+            ? t("已断开 {name}。gh 里的登录还在，要退出就运行 gh auth logout。", { name: connector.name })
+            : connector.via === "browser"
+              ? t("已断开 {name}，这台电脑上的登录已删除，也通知了 {name} 作废它。", { name: connector.name })
+              : t("已断开 {name} 并删除这台电脑上的密钥。密钥在 {name} 那边仍然有效，不用了就去那里撤销。", { name: connector.name }),
+        );
       } else {
         await runtime.enableConnector(connector.id, what === "on");
         notify(what === "on" ? t("{name} 已打开", { name: connector.name }) : t("{name} 已关闭，智能体暂时用不到它", { name: connector.name }));
@@ -155,6 +172,45 @@ export function ConnectorsPanel({
 
   function form(connector: RuntimeConnector | null) {
     const words = connector ? text(connector) : null;
+    if (connector && !withKey) {
+      return (
+        <li className="connector-form" key={`form-${connector.id}`}>
+          {connector.signIn === "gh" ? (
+            <GithubSignIn
+              runtime={runtime}
+              current={connector.via === "gh" ? connector.account : null}
+              onDone={(tools) => void signedIn(connector.name, tools)}
+              onOpenTerminal={onOpenTerminal}
+            />
+          ) : (
+            <>
+              <BrowserSignIn
+                runtime={runtime}
+                name={connector.name}
+                change={{ id: connector.id }}
+                onDone={(tools) => void signedIn(connector.name, tools)}
+              />
+              <p className="proxy-hint">{t("登录只存在这台电脑的凭据库里，不经过我们的服务器，也不给智能体。")}</p>
+            </>
+          )}
+          <div className="proxy-footer">
+            {connector.custom ? (
+              <span />
+            ) : (
+              <button type="button" className="link-button" onClick={() => setWithKey(true)}>
+                {t("改用密钥")}
+              </button>
+            )}
+            <span className="connector-actions">
+              <button type="button" onClick={() => setOpen(null)}>
+                {t("关闭")}
+              </button>
+            </span>
+          </div>
+        </li>
+      );
+    }
+    const signIn = connector ? connector.signIn : "browser";
     const ready = connector
       ? (secret.trim() !== "" || connector.connected) && connector.fields.every((f) => (fields[f.key] ?? "").trim() !== "")
       : customName.trim() !== "" && customUrl.trim() !== "";
@@ -217,6 +273,25 @@ export function ConnectorsPanel({
           <p className="proxy-note">{t("自定义服务的每个工具都会先问你，你可以在批准时选“以后都允许”。")}</p>
         )}
         {problem && <p className="proxy-problem">{problem}</p>}
+        {connector ? (
+          signIn && (
+            <button type="button" className="link-button" disabled={busy !== null} onClick={() => setWithKey(false)}>
+              {signIn === "gh" ? t("改用 GitHub 账号登录") : t("改为在浏览器里登录")}
+            </button>
+          )
+        ) : (
+          <>
+            <p className="proxy-note">{t("服务要登录的话，填好名称和地址，在浏览器里登录就行，不用密钥。")}</p>
+            <BrowserSignIn
+              runtime={runtime}
+              name={customName.trim()}
+              change={{ id: "custom", name: customName.trim(), url: customUrl.trim() }}
+              disabled={busy !== null || !ready}
+              primary={false}
+              onDone={(tools) => void signedIn(customName.trim(), tools)}
+            />
+          </>
+        )}
         <div className="proxy-footer">
           <span className="proxy-hint">{t("先测试连接，能列出工具才会保存。密钥存在系统凭据库，不给智能体。")}</span>
           <span className="connector-actions">
@@ -242,7 +317,7 @@ export function ConnectorsPanel({
         </button>
       </div>
       <p className="skills-intro">
-        {t("连上以后，智能体用这些服务的接口做事，不用去网页上点。密钥只存在这台电脑的凭据库里，智能体拿不到。读取直接做；改动服务的操作按“自主程度”等你批准；付款和删除每次都问。")}
+        {t("连上以后，智能体用这些服务的接口做事，不用去网页上点。登录和密钥只存在这台电脑上，智能体拿不到。读取直接做；改动服务的操作按“自主程度”等你批准；付款和删除每次都问。")}
       </p>
       {error ? (
         <p className="skills-empty">{t("读不到连接器：{error}", { error })}</p>
@@ -261,6 +336,7 @@ export function ConnectorsPanel({
                     <em className={connector.connected && connector.enabled ? "is-on" : ""}>
                       {!connector.connected ? t("未连接") : connector.enabled ? t("已连接") : t("已关闭")}
                     </em>
+                    {connector.connected && connector.account && <span>@{connector.account}</span>}
                     <span className="connector-about">{words.about}</span>
                   </small>
                 </span>
@@ -272,9 +348,9 @@ export function ConnectorsPanel({
                     <button type="button" disabled={busy !== null} onClick={() => void act(connector, connector.enabled ? "off" : "on")}>
                       {connector.enabled ? t("停用") : t("启用")}
                     </button>
-                    {!connector.custom && (
+                    {(!connector.custom || connector.via === "browser") && (
                       <button type="button" disabled={busy !== null} onClick={() => openForm(connector)}>
-                        {t("换密钥")}
+                        {connector.via === "key" ? t("换密钥") : connector.via === "gh" ? t("换账号") : t("重新登录")}
                       </button>
                     )}
                     <button

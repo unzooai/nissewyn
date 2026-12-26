@@ -14349,7 +14349,7 @@ export default function HomePage() {
                 onOpenAgents={() => openSettingsSection("agents")}
                 onOpenTerminal={runtimeMode ? openTerminalFromPage : undefined}
               />
-              <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+              <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} onOpenTerminal={(id) => void openAgentTerminal(id)} />
               <TerminalPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <TellRulesPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <ClientsPanel runtime={workspaceProvider.runtime} notify={setNotice} />

@@ -28593,6 +28593,11 @@ body {
   gap: 6px;
 }
 
+.clients-list li > .connector-actions {
+  display: inline-flex;
+  flex: none;
+}
+
 .connector-about {
   color: var(--clarity-soft);
   font-size: 12px;
@@ -28603,6 +28608,32 @@ body {
   align-items: center;
   gap: 3px;
   color: var(--clarity-blue);
+}
+
+.connector-sign-in {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.connector-sign-in p {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.connector-sign-in .connector-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.connector-code {
+  padding: 8px 14px;
+  border: 1px solid #ded9ce;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  user-select: all;
 }
 
 .clients-list li.connector-add > svg {

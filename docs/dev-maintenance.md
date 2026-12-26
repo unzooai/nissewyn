@@ -25,6 +25,15 @@ in the runtime's state folder.
 6. **Check**: the project's test command runs, the change is committed and
    pushed, and a draft PR is opened. After review the person merges it on GitHub.
 
+## Which GitHub account
+
+Reading issues, fetching, pushing and opening the PR all use one account: the one
+the GitHub connector is signed in as, or another of the GitHub CLI's accounts
+chosen in the project's settings. It needs write access to the repository. Git
+gets the key through its environment for that one command; this computer's own git
+credentials are used only when GitHub isn't connected, or when a pasted key was
+refused.
+
 ## Starting by itself
 
 Off by default, set per project: a time, and how many items at most each time.

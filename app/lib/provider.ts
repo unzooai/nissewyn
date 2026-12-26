@@ -485,8 +485,33 @@ export type RuntimeConnector = {
   connected: boolean;
   enabled: boolean;
   server: string;
+  /** 不粘贴密钥怎么登录：browser 在浏览器里；gh 用 GitHub 命令行工具的账号；null 只能用密钥。 */
+  signIn: "browser" | "gh" | null;
+  /** 现在是怎么连上的。 */
+  via: "key" | "browser" | "gh";
+  /** gh 的哪个账号。 */
+  account: string | null;
+};
+/** 正在进行的一次登录。 */
+export type RuntimeSignIn = {
+  id: string;
+  state: "waiting" | "checking" | "done" | "failed" | "none";
+  /** 要打开的页面。 */
+  url: string;
+  /** GitHub 页面上要输入的一次性验证码。 */
+  code: string;
+  problem: string;
+  tools: string[];
+};
+export type RuntimeGithubCli = {
+  installed: boolean;
+  canInstall: boolean;
+  installUrl: string;
+  accounts: { login: string; active: boolean; works: boolean }[];
+  problem: string | null;
 };
 export type RuntimeConnectorConnect =
+  | { id: "github"; account: string }
   | { id: string; secret: string; fields: Record<string, string> }
   | { id: "custom"; name: string; url: string; secret: string };
 
@@ -652,6 +677,13 @@ export interface RuntimeTaskPort {
   /** 先测试，能列出工具才保存；返回工具名。 */
   connectConnector(change: RuntimeConnectorConnect): Promise<string[]>;
   testConnector(id: string): Promise<string[]>;
+  /** 开始登录；自定义的带名称和地址。done、failed 是浏览器最后那页上的话。 */
+  signInConnector(change: { id: string; name?: string; url?: string; done?: string; failed?: string }): Promise<RuntimeSignIn>;
+  signInStatus(id: string): Promise<RuntimeSignIn>;
+  cancelSignIn(id: string): Promise<void>;
+  githubCli(): Promise<RuntimeGithubCli>;
+  /** 开一个终端，在里面装 GitHub 命令行工具；给出终端的 id。 */
+  installGithubCli(): Promise<string>;
   enableConnector(id: string, enabled: boolean): Promise<void>;
   disconnectConnector(id: string): Promise<void>;
   /** 整个应用的代理设置。 */

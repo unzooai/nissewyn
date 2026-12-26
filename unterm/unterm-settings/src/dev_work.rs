@@ -120,6 +120,10 @@ pub struct Project {
     /// Whose GitHub key this is: "written by the person" means by them.
     #[serde(default)]
     pub login: Option<String>,
+    /// Which of the GitHub CLI's accounts reads, pushes and opens pull
+    /// requests here; the connected one when none is named.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// Starting work at set times, on what the person vouched for.
@@ -453,7 +457,7 @@ fn exec(mut command: Command, limit: Duration) -> Result<Ran> {
     }
 }
 
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -491,6 +495,34 @@ fn without_credentials(text: &str) -> String {
 /// repository's hooks: those would run here, outside what the agent was
 /// allowed.
 fn git_limited(dir: Option<&Path>, args: &[&str], limit: Duration) -> Result<String> {
+    git_as(dir, args, limit, None)
+}
+
+/// What git asks for the name and password of github.com, with `key` in the
+/// environment: command lines can be read by other programs.
+const GIT_KEY: &str = "UNTERM_GIT_KEY";
+const GIT_ASKS: &str = "credential.https://github.com.helper=!f() { if test \"$1\" = get; then echo username=x-access-token; echo \"password=$UNTERM_GIT_KEY\"; fi; }; f";
+
+/// Git over the network for a project: on GitHub as the account that reads
+/// its issues and opens its pull requests, not as whoever this computer's git
+/// happens to be. `origin` in `args` is the repository.
+fn git_remote(dir: Option<&Path>, repo: Option<&str>, account: Option<&str>, args: &[&str], limit: Duration) -> Result<String> {
+    let (Some(repo), Some(key)) = (repo, super::connectors::key_of("github", account)) else {
+        if account.is_some() {
+            bail!("the GitHub account {} is not signed in on this computer", account.unwrap_or(""));
+        }
+        return git_limited(dir, args, limit);
+    };
+    let address = format!("https://github.com/{repo}.git");
+    let at_github: Vec<&str> = args.iter().map(|a| if *a == "origin" { address.as_str() } else { *a }).collect();
+    match git_as(dir, &at_github, limit, Some(&key.key)) {
+        // A pasted key may be for reading only, with git set up on its own.
+        Err(why) if !key.chosen => git_limited(dir, args, limit).map_err(|_| why),
+        done => done,
+    }
+}
+
+fn git_as(dir: Option<&Path>, args: &[&str], limit: Duration, key: Option<&str>) -> Result<String> {
     let hooks = state("dev/no-hooks")?;
     std::fs::create_dir_all(&hooks)?;
     let mut command = Command::new("git");
@@ -500,7 +532,12 @@ fn git_limited(dir: Option<&Path>, args: &[&str], limit: Duration) -> Result<Str
     command
         .arg("-c")
         .arg(format!("core.hooksPath={}", hooks.display()))
-        .args(["-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "core.quotePath=false"])
+        .args(["-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "core.quotePath=false"]);
+    if let Some(key) = key {
+        // The empty one first: none of the helpers set up elsewhere.
+        command.args(["-c", "credential.helper=", "-c", "credential.https://github.com.helper=", "-c", GIT_ASKS]).env(GIT_KEY, key);
+    }
+    command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -654,6 +691,16 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
         }
         project.reader = reader.into();
     }
+    if let Some(account) = text("account") {
+        if !account.is_empty() && !super::connectors::is_login(account) {
+            bail!("not a GitHub account: {account}");
+        }
+        let account = Some(account.to_string()).filter(|a| !a.is_empty());
+        if account != project.account {
+            // Whose issues are "the person's" is found out again.
+            (project.account, project.login) = (account, None);
+        }
+    }
     if let Some(lang) = text("lang") {
         project.lang = if lang.starts_with("zh") { "zh".into() } else { "en".into() };
     }
@@ -732,7 +779,7 @@ fn add_project(body: &Value) -> Result<String> {
         .or_else(|| Path::new(&project.path).file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "project".into());
     apply_choices(&mut project, body)?;
-    let id = project.id.clone();
+    let (id, account) = (project.id.clone(), project.account.clone());
     change(|book| {
         if book.projects.iter().any(|p| same_folder(&p.path, &project.path)) {
             bail!("already added");
@@ -741,16 +788,17 @@ fn add_project(body: &Value) -> Result<String> {
         Ok(())
     })?;
     if let Some((repo, dir)) = clone {
-        download(id.clone(), repo, dir);
+        download(id.clone(), repo, dir, account);
     }
     Ok(id)
 }
 
-fn download(id: String, repo: String, dir: PathBuf) {
+fn download(id: String, repo: String, dir: PathBuf, account: Option<String>) {
     in_background(format!("clone:{id}"), move || {
         let address = format!("https://github.com/{repo}.git");
         let to = dir.display().to_string();
-        let got = git_limited(None, &["clone", "--", &address, &to], Duration::from_secs(60 * 60)).and_then(|_| look_at(&to));
+        let limit = Duration::from_secs(60 * 60);
+        let got = git_remote(None, Some(&repo), account.as_deref(), &["clone", "--", &address, &to], limit).and_then(|_| look_at(&to));
         let _ = change(|book| {
             let project = book.project_mut(&id)?;
             project.preparing = false;
@@ -799,7 +847,7 @@ fn github_api() -> String {
         .to_string()
 }
 
-fn github(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, Note> {
+fn github(account: Option<&str>, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, Note> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(60))
@@ -810,9 +858,9 @@ fn github(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Va
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .header("User-Agent", "unterm");
-    let key = super::connectors::key_of("github");
+    let key = super::connectors::key_of("github", account);
     if let Some(key) = &key {
-        request = request.header("Authorization", format!("Bearer {}", key.trim()));
+        request = request.header("Authorization", format!("Bearer {}", key.key));
     }
     if let Some(body) = body {
         request = request.header("Content-Type", "application/json").body(body.to_string());
@@ -847,9 +895,9 @@ fn text_of(value: &Value, key: &str) -> String {
 /// labelled it if that is what vouches for it. An issue's author can rewrite
 /// it after the label is on, and then the label says nothing about the words.
 /// Anything that cannot be told counts as no.
-fn vouched(repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<bool, Note> {
+fn vouched(account: Option<&str>, repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<bool, Note> {
     let mine = |login: Option<&str>| login.is_some_and(|l| l.eq_ignore_ascii_case(me));
-    let events = github(reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/events?per_page=100"), None)?;
+    let events = github(account, reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/events?per_page=100"), None)?;
     let Some(events) = events.as_array().filter(|e| e.len() < 100) else { return Ok(false) };
     let actor = |e: &Value| mine(e.pointer("/actor/login").and_then(Value::as_str));
     let since = match label {
@@ -876,7 +924,7 @@ fn vouched(repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<boo
         "query": "query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){lastEditedAt editor{login}}}}",
         "variables": {"o": owner, "n": name, "i": number},
     });
-    let said = github(reqwest::Method::POST, "/graphql", Some(ask))?;
+    let said = github(account, reqwest::Method::POST, "/graphql", Some(ask))?;
     let Some(issue) = said.pointer("/data/repository/issue").filter(|i| i.is_object()) else { return Ok(false) };
     Ok(match issue.get("lastEditedAt") {
         Some(Value::Null) => true,
@@ -888,8 +936,8 @@ fn vouched(repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<boo
 /// [`vouched`], where a key that may not look is a no: one issue it cannot
 /// judge must not stop the others from being read. Only being out of reach is
 /// worth trying again.
-fn is_vouched(repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<bool, Note> {
-    match vouched(repo, number, me, label) {
+fn is_vouched(account: Option<&str>, repo: &str, number: u64, me: &str, label: Option<&str>) -> Result<bool, Note> {
+    match vouched(account, repo, number, me, label) {
         Err(problem) if problem.code != "github_unreachable" => {
             log::warn!("dev work: issue {number} could not be judged: {}", problem.detail);
             Ok(false)
@@ -953,14 +1001,16 @@ fn collect(id: &str) -> Result<()> {
             Ok(())
         });
     };
+    let account = project.account.as_deref();
     let mut login = None;
     let mut trusted: Vec<(Report, bool, &'static str)> = Vec::new();
     let gathered = (|| -> Result<(Vec<Report>, Vec<Pull>, Vec<(String, bool)>), Note> {
-        if super::connectors::key_of("github").is_some() {
+        if super::connectors::is_on("github") {
             // Not every kind of key may ask; then nothing counts as theirs.
-            login = github(reqwest::Method::GET, "/user", None).ok().map(|u| text_of(&u, "login")).filter(|l| !l.is_empty());
+            login = github(account, reqwest::Method::GET, "/user", None).ok().map(|u| text_of(&u, "login")).filter(|l| !l.is_empty());
         }
         let listed = github(
+            account,
             reqwest::Method::GET,
             &format!("/repos/{repo}/issues?state=open&sort=created&direction=desc&per_page=100"),
             None,
@@ -993,12 +1043,12 @@ fn collect(id: &str) -> Result<()> {
                     book.items.iter().any(|i| i.project == id && i.sources.contains(&key) && i.settled());
                 let label = Some(auto.label.as_str());
                 if !settled
-                    && ((labelled && is_vouched(&repo, number, me, label)?) || (fresh && is_vouched(&repo, number, me, None)?))
+                    && ((labelled && is_vouched(account, &repo, number, me, label)?) || (fresh && is_vouched(account, &repo, number, me, None)?))
                 {
                     let mut text = text_of(raw, "body");
                     if raw.get("comments").and_then(Value::as_u64).unwrap_or(0) > 0 {
                         let said =
-                            github(reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/comments?per_page=100"), None)?;
+                            github(account, reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/comments?per_page=100"), None)?;
                         // Only what the person added: anyone can comment.
                         for comment in said.as_array().into_iter().flatten() {
                             if comment.pointer("/user/login").and_then(Value::as_str).is_some_and(|l| l.eq_ignore_ascii_case(me)) {
@@ -1026,7 +1076,7 @@ fn collect(id: &str) -> Result<()> {
             }
             let mut text = text_of(raw, "body");
             if raw.get("comments").and_then(Value::as_u64).unwrap_or(0) > 0 {
-                let said = github(reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/comments?per_page=20"), None)?;
+                let said = github(account, reqwest::Method::GET, &format!("/repos/{repo}/issues/{number}/comments?per_page=20"), None)?;
                 for comment in said.as_array().into_iter().flatten() {
                     text.push_str(&format!("\n\n[comment]\n{}", text_of(comment, "body")));
                 }
@@ -1047,7 +1097,7 @@ fn collect(id: &str) -> Result<()> {
             if pulls.iter().any(|p| p.number == number) {
                 continue;
             }
-            let pull = github(reqwest::Method::GET, &format!("/repos/{repo}/pulls/{number}"), None)?;
+            let pull = github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls/{number}"), None)?;
             if text_of(&pull, "state") == "closed" {
                 ended.push((item.id.clone(), pull.get("merged_at").is_some_and(|m| !m.is_null())));
             }
@@ -1375,7 +1425,8 @@ fn make_worktree(project: &Project, item: &Item) -> Result<(String, String, Stri
         bail!("the project's folder is gone: {}", project.path);
     }
     let from = if project.has_remote {
-        git_limited(Some(repo), &["fetch", "--no-tags", "origin", &format!("+refs/heads/{0}:refs/remotes/origin/{0}", project.base)], GIT_NETWORK)?;
+        let account = project.account.as_deref();
+        git_remote(Some(repo), project.repo.as_deref(), account, &["fetch", "--no-tags", "origin", &format!("+refs/heads/{0}:refs/remotes/origin/{0}", project.base)], GIT_NETWORK)?;
         format!("refs/remotes/origin/{}", project.base)
     } else {
         format!("refs/heads/{}", project.base)
@@ -1668,7 +1719,9 @@ fn check_and_push(id: &str) -> Result<(), Note> {
         })
         .map_err(failed("check"));
     }
-    git_limited(Some(&dir), &["push", "origin", &format!("{head}:refs/heads/{}", item.branch)], GIT_NETWORK).map_err(failed("push"))?;
+    let account = project.account.as_deref();
+    git_remote(Some(&dir), project.repo.as_deref(), account, &["push", "origin", &format!("{head}:refs/heads/{}", item.branch)], GIT_NETWORK)
+        .map_err(failed("push"))?;
     update_item(id, |i| i.pushed = true).map_err(failed("push"))?;
 
     let pushed = |url: String, problem: Option<Note>| {
@@ -1701,7 +1754,7 @@ fn check_and_push(id: &str) -> Result<(), Note> {
         body.push_str(&format!("\n\nTests: {}", if tested == "passed" { "passed" } else { "failed" }));
     }
     let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
-    match github(reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
+    match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
         Ok(made) => update_item(id, |i| {
             i.status = "pr".into();
             i.push_anyway = false;
@@ -2085,7 +2138,7 @@ fn view() -> Result<Value> {
         "talk": talk::view(&book),
         "max_running": book.max_running,
         "max_per_project": book.max_per_project,
-        "github_connected": super::connectors::key_of("github").is_some(),
+        "github_connected": super::connectors::is_on("github"),
     }))
 }
 
@@ -2537,6 +2590,35 @@ mod tests {
     }
 
     #[test]
+    fn git_is_told_the_key_for_github_only() {
+        let (_env, root) = isolated();
+        sh(root.path(), &["init", "-q"]);
+        // Somebody else's helper, in the repository's own settings.
+        sh(root.path(), &["config", "credential.https://github.com.helper", "!echo password=other; :"]);
+        let fill = |host: &str| {
+            let mut child = Command::new("git")
+                .arg("-C")
+                .arg(root.path())
+                .args(["-c", "credential.helper=", "-c", "credential.https://github.com.helper=", "-c", GIT_ASKS, "credential", "fill"])
+                .env(GIT_KEY, "the-key")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_ASKPASS", "")
+                .env("SSH_ASKPASS", "")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(format!("protocol=https\nhost={host}\n\n").as_bytes()).unwrap();
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+        };
+        let said = fill("github.com");
+        assert!(said.contains("username=x-access-token") && said.contains("password=the-key") && !said.contains("other"), "{said}");
+        assert!(!fill("evil.example").contains("the-key"));
+    }
+
+    #[test]
     fn a_label_vouches_only_for_words_nobody_else_changed_since() {
         let (_env, _root) = isolated();
         let put = |who: &str, at: &str| json!({"event": "labeled", "actor": {"login": who}, "label": {"name": "Agent"}, "created_at": at});
@@ -2557,10 +2639,10 @@ mod tests {
         ];
         for (name, label, events, body, want) in cases {
             let _server = github_says(vec![("/repos/a/b/issues/1/events", json!(events)), ("/graphql", body)]);
-            assert_eq!(vouched("a/b", 1, "me", label).unwrap(), want, "{name}");
+            assert_eq!(vouched(None, "a/b", 1, "me", label).unwrap(), want, "{name}");
         }
         let _server = github_says(vec![]);
-        assert!(!is_vouched("a/b", 1, "me", None).unwrap(), "refused is a no, not a failure");
+        assert!(!is_vouched(None, "a/b", 1, "me", None).unwrap(), "refused is a no, not a failure");
     }
 
     #[test]

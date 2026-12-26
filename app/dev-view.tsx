@@ -35,7 +35,7 @@ import { MarkdownView } from "./markdown-view";
 import type { RuntimeTaskPort } from "./lib/provider";
 import type { RuntimeSchedule } from "./lib/runtime-tasks";
 
-type Port = Pick<RuntimeTaskPort, "dev" | "devPost">;
+type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli">;
 type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
 /** 写代码的：自带的命令行能关掉，每一步都经过 Nissewyn 的那几个。 */
@@ -1038,6 +1038,23 @@ function ProjectSettings({
   const [test, setTest] = useState(project.test);
   const [agent, setAgent] = useState(project.agent);
   const [reader, setReader] = useState(project.reader);
+  const [account, setAccount] = useState(project.account ?? "");
+  const [accounts, setAccounts] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!project.repo || !connected) return;
+    let live = true;
+    runtime.githubCli().then(
+      (cli) => {
+        if (live) setAccounts(cli.accounts.filter((a) => a.works).map((a) => a.login));
+      },
+      // 没有 gh 的账号可选：就用连接的那个。
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [runtime, project.repo, connected]);
 
   function save() {
     const work = scheduleOf(auto);
@@ -1051,6 +1068,7 @@ function ProjectSettings({
           test,
           agent,
           reader,
+          account,
           lang: locale(),
         }),
       t("设置已保存"),
@@ -1114,6 +1132,20 @@ function ProjectSettings({
               </>
             ) : null}
           </div>
+          {project.repo && connected && (accounts.length > 1 || account) ? (
+            <label className="plugins-setting">
+              <span className="plugins-setting-label">{t("用哪个 GitHub 账号")}</span>
+              <select value={account} onChange={(e) => setAccount(e.target.value)}>
+                <option value="">{t("连接的那个")}</option>
+                {[...new Set([...accounts, account])].filter(Boolean).map((login) => (
+                  <option key={login} value={login}>
+                    @{login}
+                  </option>
+                ))}
+              </select>
+              <span className="plugins-hint">{t("读 Issue、推送代码和开草稿 PR 都用它，要有这个仓库的写权限。")}</span>
+            </label>
+          ) : null}
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("从哪个分支开始改")}</span>
             <input required value={base} onChange={(e) => setBase(e.target.value)} />
