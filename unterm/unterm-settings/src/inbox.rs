@@ -84,7 +84,7 @@ pub fn items() -> Vec<Value> {
     }
 
     let lost = unterm_services::cockpit::fleet_store::tasks().and_then(|store| store.lost_calls().ok()).unwrap_or_default();
-    for call in lost {
+    for call in lost.into_iter().filter(|call| !unterm_services::browser_lease::is_a_sessions(call)) {
         out.push(pending(
             Kind::Reconcile,
             &format!("call:{}", call.id),

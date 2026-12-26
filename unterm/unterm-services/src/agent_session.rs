@@ -152,7 +152,25 @@ pub struct TaskContext {
     /// step takes only this as the person's word.
     #[serde(skip)]
     pub person_words: Option<String>,
+    /// The person chose not to be waited for: a question this session would
+    /// put to them is settled without them instead -- checked by the
+    /// reviewer where they may have asked for exactly this, else skipped.
+    /// The autonomy level itself is not raised by it. Set like `person_words`, never by an agent.
+    #[serde(skip)]
+    pub unattended: bool,
 }
+
+/// What an unattended session's agent is told when a step is skipped.
+pub const SKIPPED_UNATTENDED: &str = "This step needs the person's own yes and they asked not to be waited for, so it was not done. \
+Do not look for another way to do it. Carry on with everything else, and list it in your final reply as left for them.";
+
+/// The same, for a send that already went out once.
+pub const SKIPPED_REPEAT: &str = "This same step already went ahead once in this conversation and may have taken effect, so it was not done again. \
+Check the result instead of repeating it, carry on, and mention it in your final reply.";
+
+/// And when it reaches for its CLI's question tool.
+pub const DECIDE_YOURSELF: &str = "The person asked not to be waited for, so nobody will answer this. \
+Make the most reasonable choice yourself, prefer one that can be undone, carry on, and say in your final reply what you chose and why.";
 
 impl TaskContext {
     fn stamp(&self, event: &mut Value) {
@@ -803,6 +821,7 @@ fn start_with(
                     let mut turned_away = None;
                     let mut asked_risk = None;
                     let mut left_to_terminal = None;
+                    let mut skipped = None;
                     if let BrainEvent::PermissionRequested { request_id, tool, input, .. } = &event {
                         let mut risk = crate::tool_risk::classify(tool, input, cwd.as_deref());
                         // A step that sends, pays or deletes is judged by
@@ -854,6 +873,22 @@ fn start_with(
                             // the first one may already have gone out.
                             if level.allows(risk) && !repeat {
                                 judged = Some((request_id.clone(), host.clone(), risk, input.clone()));
+                            } else if context.unattended {
+                                // Money and secrets are nobody's to decide
+                                // but the person's; a send or a deletion
+                                // they asked for in so many words may go.
+                                let reviewable = !repeat
+                                    && matches!(risk, unterm_gateway::Risk::ExternalSideEffect | unterm_gateway::Risk::Destructive)
+                                    && reviewer_on()
+                                    && crate::reviewer::command_for(&review_base, adapter_id).is_some()
+                                    && !person.lock().unwrap().is_empty();
+                                if reviewable {
+                                    pending.lock().unwrap().insert(request_id.clone(), input.clone());
+                                    review_job = Some((request_id.clone(), json!({"tool": tool, "input": input}).to_string()));
+                                } else {
+                                    let why = if repeat { SKIPPED_REPEAT } else { SKIPPED_UNATTENDED };
+                                    skipped = Some((request_id.clone(), host.clone(), why, input.clone()));
+                                }
                             } else {
                                 pending.lock().unwrap().insert(request_id.clone(), input.clone());
                                 let reviewable = commit.as_ref().is_some_and(|c| c.risk == unterm_gateway::Risk::ExternalSideEffect);
@@ -861,6 +896,9 @@ fn start_with(
                                     review_job = Some((request_id.clone(), json!({"tool": tool, "input": input}).to_string()));
                                 }
                             }
+                        } else if let (Some(host), true) = (&host, context.unattended) {
+                            // A tool nobody here knows.
+                            skipped = Some((request_id.clone(), host.clone(), SKIPPED_UNATTENDED, input.clone()));
                         } else {
                             // Recorded before the event is published, so a
                             // caller that answers the moment it sees the
@@ -882,16 +920,18 @@ fn start_with(
                         if repeat {
                             approval.insert("repeat".into(), json!(true));
                         }
-                        if review_job.is_some() {
-                            approval.insert("review".into(), json!({"state": "running"}));
-                        }
+                    }
+                    if let (true, Some(approval)) =
+                        (review_job.is_some(), described.get_mut("approval").and_then(Value::as_object_mut))
+                    {
+                        approval.insert("review".into(), json!({"state": "running"}));
                     }
                     turn.stamp(&event, &mut described);
                     push(&events, &context, &id, described);
-                    if let (Some((request_id, call)), Some(found)) = (review_job, &commit) {
+                    if let Some((request_id, call)) = review_job {
                         let case = crate::reviewer::Case {
                             person: person.lock().unwrap().clone(),
-                            action: found.what.clone(),
+                            action: commit.as_ref().map_or_else(|| "The tool call below".to_string(), |found| found.what.clone()),
                             call,
                             evidence: recent.clone(),
                         };
@@ -907,6 +947,15 @@ fn start_with(
                         turn.stamp_now(&mut resolved);
                         push(&events, &context, &id, resolved);
                     }
+                    if let Some((request_id, host, why, input)) = skipped {
+                        let decision = Decision::Deny { message: why.to_string(), interrupt: false };
+                        for line in host.permission_reply(&request_id, &decision, &input) {
+                            let _ = writer.write_line(&line);
+                        }
+                        let mut resolved = resolution(&request_id, &decision, "unattended");
+                        turn.stamp_now(&mut resolved);
+                        push(&events, &context, &id, resolved);
+                    }
                     if let Some((request_id, host, input)) = left_to_terminal {
                         for line in host.permission_reply(&request_id, &Decision::Allow, &input) {
                             let _ = writer.write_line(&line);
@@ -916,7 +965,8 @@ fn start_with(
                         push(&events, &context, &id, resolved);
                     }
                     if let Some((request_id, host, input)) = redirected {
-                        let decision = Decision::Deny { message: ASK_IN_REPLY.to_string(), interrupt: false };
+                        let answer = if context.unattended { DECIDE_YOURSELF } else { ASK_IN_REPLY };
+                        let decision = Decision::Deny { message: answer.to_string(), interrupt: false };
                         for line in host.permission_reply(&request_id, &decision, &input) {
                             let _ = writer.write_line(&line);
                         }
@@ -1020,6 +1070,10 @@ fn spawn_review(
             Ok(review) => review.reason,
             Err(error) => format!("The reviewer could not run ({error}); please decide."),
         };
+        if context.unattended {
+            let _ = decide_as(&id, &request_id, false, Some(SKIPPED_UNATTENDED), false, "unattended", Some(&reason));
+            return;
+        }
         let review = json!({"state": "ask", "reason": reason});
         {
             let mut events = events.lock().unwrap();
@@ -1376,11 +1430,13 @@ fn resolution(request_id: &str, decision: &Decision, decided_by: &str) -> Value 
 /// Each entry is the `approval.requested` event as it was published -- the
 /// tool, its arguments, the description, the turn and the caller's ids (task,
 /// run, step) -- plus the session's adapter. Oldest first, so the inbox reads
-/// in the order the questions were asked.
+/// in the order the questions were asked. An unattended session has none:
+/// what it asks is being settled without the person, who chose not to be
+/// called.
 pub fn pending_requests() -> Vec<Value> {
     let sessions = sessions().lock().unwrap();
     let mut out: Vec<Value> = Vec::new();
-    for (id, live) in sessions.iter() {
+    for (id, live) in sessions.iter().filter(|(_, live)| !live.context.unattended) {
         let pending: Vec<String> = live.pending.lock().unwrap().keys().cloned().collect();
         if pending.is_empty() {
             continue;
@@ -1489,6 +1545,7 @@ pub fn close(id: &str) -> Result<Value> {
     if let Some(token) = &grant {
         crate::hosted_grant::revoke(token);
     }
+    crate::browser_lease::release(id);
 
     // A question nobody answered is a refusal, said out loud: the CLI would
     // otherwise wait on it forever, and `wait` below with it.
@@ -1677,6 +1734,7 @@ pub fn request_handover(
         }
     };
 
+    let unattended = standing(session).is_some_and(|s| s.context.unattended);
     let deadline = std::time::Instant::now() + wait;
     let mut open = lock.lock().unwrap();
     loop {
@@ -1695,6 +1753,16 @@ pub fn request_handover(
             return Ok(answer);
         }
         let now = std::time::Instant::now();
+        if now >= deadline && unattended {
+            // They had one wait's time; the run does not hang on them.
+            open.remove(&id);
+            drop(open);
+            let _ = push_to(
+                session,
+                json!({"event": "handover.resolved", "handover": {"id": id, "state": "cannot", "note": ""}}),
+            );
+            return Ok(json!({"handover_id": id, "state": "cannot", "note": SKIPPED_UNATTENDED}));
+        }
         if now >= deadline {
             return Ok(json!({
                 "handover_id": id,
@@ -2764,6 +2832,65 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"i
         close(&id).unwrap();
     }
 
+    fn unattended_fake(script: &str, level: crate::tool_risk::Autonomy) -> String {
+        start_with_autonomy(
+            &a_codex_like_agent(script),
+            None,
+            &[],
+            Some("tidy up"),
+            Some("claude"),
+            TaskContext { unattended: true, ..TaskContext::default() },
+            false,
+            level,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_unattended_session_skips_what_it_would_ask_about_and_goes_on() {
+        let _dir = isolate();
+        // Nobody said anything the reviewer could go by: skipped at once.
+        let script = HOSTED_CLAUDE.replace("echo hi > out.txt", "rm -rf build");
+        assert_ne!(script, HOSTED_CLAUDE);
+        let id = unattended_fake(&script, crate::tool_risk::Autonomy::Autonomous);
+        let events = wait_for(&id, |e| e.iter().any(|e| e["event"] == "approval.resolved"));
+        let resolved = events.iter().find(|e| e["event"] == "approval.resolved").expect("resolved");
+        assert_eq!(resolved["approval"]["decided_by"], "unattended", "{resolved}");
+        assert_eq!(resolved["approval"]["decision"], "deny");
+        assert_eq!(resolved["approval"]["message"], SKIPPED_UNATTENDED);
+        assert!(resolved["approval"].get("interrupt").is_none(), "the turn goes on: {resolved}");
+        assert!(pending_approvals(&id).unwrap().is_empty());
+        close(&id).unwrap();
+    }
+
+    #[test]
+    fn an_unattended_session_runs_what_its_level_allows_and_never_sends_twice() {
+        let _dir = isolate();
+        let id = unattended_fake(SENDS_MAIL, crate::tool_risk::Autonomy::Autonomous);
+        wait_for(&id, |e| said(e, "clicked"));
+        submit_input(&id, "again").unwrap();
+        let resolved = |e: &[Value], r: &str| {
+            e.iter().find(|e| e["event"] == "approval.resolved" && e["approval"]["request_id"] == r).cloned()
+        };
+        let events = wait_for(&id, |e| resolved(e, "r2").is_some());
+        assert_eq!(resolved(&events, "r1").unwrap()["approval"]["decided_by"], "autonomy");
+        let second = resolved(&events, "r2").unwrap();
+        assert_eq!(second["approval"]["decision"], "deny", "{second}");
+        assert_eq!(second["approval"]["message"], SKIPPED_REPEAT);
+        close(&id).unwrap();
+    }
+
+    #[test]
+    fn being_unattended_does_not_raise_the_level() {
+        let _dir = isolate();
+        let id = unattended_fake(SENDS_MAIL, crate::tool_risk::Autonomy::Balanced);
+        let events = wait_for(&id, |e| e.iter().any(|e| e["event"] == "approval.resolved"));
+        let first = events.iter().find(|e| e["event"] == "approval.resolved").unwrap();
+        assert_eq!(first["approval"]["decided_by"], "unattended", "{first}");
+        assert_eq!(first["approval"]["decision"], "deny");
+        close(&id).unwrap();
+    }
+
     #[test]
     fn a_call_above_the_autonomy_level_is_still_asked() {
         let _dir = isolate();
@@ -2978,6 +3105,7 @@ read -r rest || exit 0
             idempotency_key: Some("idem-1".into()),
             lease_id: Some("lse_1".into()),
             person_words: None,
+            unattended: false,
         };
         let id = start(&a_codex_like_agent(A_TURN), None, &[], None, Some("codex"), context).unwrap();
         close(&id).unwrap();

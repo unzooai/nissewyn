@@ -26,7 +26,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use unterm_gateway::{command_risk, risk_of, Risk};
+use unterm_gateway::{command_risk, names_a_secret, risk_of, Risk};
 
 /// How much an agent may do without asking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,7 +226,10 @@ pub fn classify(tool: &str, input: &Value, cwd: Option<&str>) -> Option<Risk> {
         | "todoread" | "todo_write" | "update_plan" | "think" | "task" | "agent" | "skill" | "websearch"
         | "web_search" | "search_web" | "exitplanmode" | "bashoutput" | "view_image" | "notebookread" | "toolsearch"
         | "listmcpresourcestool" | "readmcpresourcetool" => {
-            Some(Risk::Read)
+            let mut paths = edited_paths(input);
+            paths.extend(input.get("AbsolutePath").and_then(Value::as_str).map(str::to_string));
+            // Looking is unasked at every level, but not into a file of keys.
+            Some(if paths.iter().any(|path| names_a_secret(path)) { Risk::CredentialAccess } else { Risk::Read })
         }
         // Fetching a page reads it, but the request leaves the machine with
         // whatever the URL carries: not a silent read.
@@ -636,6 +639,13 @@ fn clip(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reading_a_file_of_keys_is_not_just_reading() {
+        let read = |path: &str| classify("Read", &serde_json::json!({"file_path": path}), None);
+        assert_eq!(read("/work/.env"), Some(Risk::CredentialAccess));
+        assert_eq!(read("/work/src/main.rs"), Some(Risk::Read));
+    }
 
     #[test]
     fn a_plugins_tools_carry_the_risk_its_manifest_declared() {

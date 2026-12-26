@@ -232,6 +232,8 @@ fn method_is_mutating(method: &str) -> bool {
             | "provider.call"
             | "provider.revoke_lease"
             | "provider.settle"
+            | "provider.begin_use"
+            | "provider.finish_use"
             | "approval.decide"
             | "scope.create"
             | "scope.archive"
@@ -7512,6 +7514,7 @@ impl McpHandler {
         // command to be judged here, as it arrives -- under the session's
         // own autonomy level, and put to a person when that is not enough.
         let mut session_ceiling = None;
+        let mut unattended = false;
         if let Some(session) = Self::hosted_session() {
             // The same judgement the host makes, at the door itself: a host
             // that never saw the command cannot have made it.
@@ -7519,7 +7522,10 @@ impl McpHandler {
                 return Ok(GateOutcome::Block(why));
             }
             match unterm_services::agent_session::standing(&session).filter(|standing| standing.terminal_judges) {
-                Some(standing) => session_ceiling = Some(standing.autonomy),
+                Some(standing) => {
+                    session_ceiling = Some(standing.autonomy);
+                    unattended = standing.context.unattended;
+                }
                 None => {
                     self.audit(
                         "mcp.confirm.hosted",
@@ -7592,6 +7598,14 @@ impl McpHandler {
         };
         if !needs_banner {
             return Ok(GateOutcome::Allow);
+        }
+        if unattended {
+            self.audit(
+                "mcp.confirm.unattended",
+                Some(&pane_id.to_string()),
+                &format!("agent={agent} risk={} {preview} (skipped: the person asked not to be waited for)", risk.as_str()),
+            );
+            return Ok(GateOutcome::Block(unterm_services::agent_session::SKIPPED_UNATTENDED.to_string()));
         }
 
         // Headless: no front end will ever paint the banner, let alone

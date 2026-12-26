@@ -26385,6 +26385,11 @@ body {
   gap: 8px;
 }
 
+/* 四档，排成两行两列 */
+.agent-autonomy .agent-autonomy-options {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
 .agent-autonomy-options button {
   display: grid;
   align-content: start;

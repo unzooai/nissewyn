@@ -28,6 +28,7 @@ pub mod launch_env;
 pub mod path_scope;
 pub mod process_env;
 pub mod power;
+pub mod browser_lease;
 pub mod providers;
 pub mod workspace_scope;
 pub mod peer_mcp;

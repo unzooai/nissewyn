@@ -246,6 +246,10 @@ impl Registry {
         Ok(revoked)
     }
 
+    pub fn is_paused(&self, id: &str) -> bool {
+        self.entries.lock().unwrap().get(id).is_some_and(|entry| entry.state == State::Paused)
+    }
+
     /// Undo a pause. The provider still has to be bound again — a pause is
     /// not a promise that it is still there.
     pub fn resume(&self, id: &str) -> Result<Handshake, Failure> {

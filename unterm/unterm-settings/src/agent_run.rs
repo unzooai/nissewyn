@@ -653,6 +653,9 @@ pub(crate) fn start_session(handler: &McpHandler, body: &Value) -> Result<Value,
         }
         params.insert("autonomy".into(), json!(level));
     }
+    if hosted && body.get("unattended").and_then(Value::as_bool) == Some(true) {
+        params.insert("unattended".into(), json!(true));
+    }
     // Where the agent works: the workspace the console has open. Only an
     // existing directory -- it decides where the agent reads and writes, not
     // what runs, but a typo should fail here rather than at spawn.

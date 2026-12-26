@@ -516,6 +516,8 @@ pub const MCP_METHODS: &[McpMethod] = &[
     McpMethod { name: "provider.revoke_lease", namespace: "providers", summary: "Take one lease back.", params: &[Param { name: "lease", kind: "string", required: true, summary: "" }] },
     McpMethod { name: "provider.settle", namespace: "providers", summary: "Record what became of a call that answered `uncertain_outcome`, after looking.", params: &[Param { name: "call", kind: "string", required: true, summary: "" }, Param { name: "happened", kind: "boolean", required: true, summary: "Whether it took effect." }, Param { name: "found", kind: "string", required: true, summary: "What you saw that tells you." }] },
     McpMethod { name: "provider.chain", namespace: "providers", summary: "Everything that authorised a lease, and every call made under it.", params: &[Param { name: "lease", kind: "string", required: true, summary: "" }] },
+    McpMethod { name: "provider.begin_use", namespace: "providers", summary: "For the bridge in front of a hosted agent's browser: present the session's lease for one call.", params: &[Param { name: "tool", kind: "string", required: true, summary: "" }, Param { name: "arguments", kind: "object", required: false, summary: "" }] },
+    McpMethod { name: "provider.finish_use", namespace: "providers", summary: "For the same bridge: how a recorded call went.", params: &[Param { name: "call", kind: "string", required: true, summary: "" }, Param { name: "error", kind: "string", required: false, summary: "" }] },
     // ---- workspaces, artifacts, evidence ----
     McpMethod { name: "scope.list", namespace: "records", summary: "Workspaces: named roots that work is confined to.", params: NO_PARAMS },
     McpMethod { name: "scope.create", namespace: "records", summary: "Make a directory into a workspace. Nesting another workspace is refused.", params: &[Param { name: "name", kind: "string", required: true, summary: "" }, Param { name: "path", kind: "string", required: true, summary: "" }] },
@@ -748,7 +750,7 @@ mod tests {
         // that is the whole mechanism. A surface that grows without anyone
         // noticing is one where a method ships undocumented, unclassified and
         // untested, and the count is the only thing that makes a person look.
-        assert_eq!(MCP_METHODS.len(), 166);
+        assert_eq!(MCP_METHODS.len(), 168);
         let namespaces: std::collections::HashSet<_> = MCP_METHODS
             .iter()
             .filter_map(|method| method.name.split('.').next())

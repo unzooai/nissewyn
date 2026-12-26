@@ -26,6 +26,11 @@ export type AgentRunSettings = {
    */
   autonomy: AgentAutonomy;
   /**
+   * 全自动：在“放手”之上，从不停下来等人。本来要问的（删除、账号密钥、花钱）
+   * 跳过并在结果里列出来；你明确要求过的删除，核对后照做。
+   */
+  unattended: boolean;
+  /**
    * 智能体在 Unzoo 浏览器里用哪个身份。空串：Nissewyn 给它预留的专用身份；
    * 也可以指定一个现有身份（比如登录了你账号的那个）。
    */
@@ -36,6 +41,21 @@ export type AgentAutonomy = "cautious" | "balanced" | "autonomous";
 
 export const agentAutonomyLevels: readonly AgentAutonomy[] = ["cautious", "balanced", "autonomous"];
 
+/** 设置里能选的四档：三档自主程度，加上“全自动”。 */
+export type AgentMode = AgentAutonomy | "unattended";
+
+export const agentModes: readonly AgentMode[] = [...agentAutonomyLevels, "unattended"];
+
+export function agentModeOf(settings: Pick<AgentRunSettings, "autonomy" | "unattended">): AgentMode {
+  return settings.unattended ? "unattended" : settings.autonomy;
+}
+
+export function withAgentMode(settings: AgentRunSettings, mode: AgentMode): AgentRunSettings {
+  return mode === "unattended"
+    ? { ...settings, autonomy: "autonomous", unattended: true }
+    : { ...settings, autonomy: mode, unattended: false };
+}
+
 export const AGENT_RUN_SETTINGS_KEY = "nissewyn.agent-run";
 
 export const defaultAgentRunSettings: AgentRunSettings = {
@@ -43,6 +63,7 @@ export const defaultAgentRunSettings: AgentRunSettings = {
   cwd: "",
   governed: true,
   autonomy: "balanced",
+  unattended: false,
   browserProfile: "",
 };
 
@@ -63,6 +84,7 @@ export function parseAgentRunSettings(text: string | null): AgentRunSettings {
       autonomy: agentAutonomyLevels.includes(raw.autonomy as AgentAutonomy)
         ? (raw.autonomy as AgentAutonomy)
         : defaultAgentRunSettings.autonomy,
+      unattended: raw.unattended === true && raw.autonomy === "autonomous",
       browserProfile: typeof browserProfile === "string" ? browserProfile.trim() : "",
     };
   } catch {

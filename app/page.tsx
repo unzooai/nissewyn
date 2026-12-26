@@ -14072,6 +14072,8 @@ export default function HomePage() {
                 </label>
               )}
               {desktopApp && <UpdateSetting />}
+              {/* 装好的产品里由“自主程度”决定，这个开关只管演示数据。 */}
+              {!runtimeMode && (
               <label className="setting-row">
                 <span>
                   <strong>{t("外部操作前必须确认")}</strong>
@@ -14087,6 +14089,7 @@ export default function HomePage() {
                   <i />
                 </button>
               </label>
+              )}
               <label className="setting-row">
                 <span>
                   <strong>{t("关闭页面后保留工作区")}</strong>
@@ -14578,6 +14581,7 @@ export default function HomePage() {
 
               <div className="settings-trust-layout">
                 <div className="settings-policy-list" aria-label={t("当前执行规则")}>
+                  {!runtimeMode && (
                   <div className="settings-policy-row">
                     <span className="settings-policy-icon approval">
                       <ShieldCheck size={19} />
@@ -14606,6 +14610,7 @@ export default function HomePage() {
                       <ChevronRight size={15} />
                     </button>
                   </div>
+                  )}
 
                   <div className="settings-policy-row">
                     <span className="settings-policy-icon storage">

@@ -3,11 +3,13 @@
 import { Bot, FolderOpen, Globe2, KeyRound, Plus, RefreshCw, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
-  agentAutonomyLevels,
+  agentModeOf,
+  agentModes,
+  withAgentMode,
+  type AgentMode,
   defaultAgentRunSettings,
   readAgentRunSettings,
   writeAgentRunSettings,
-  type AgentAutonomy,
   type AgentRunSettings,
 } from "./lib/agent-run-settings";
 import type {
@@ -541,19 +543,19 @@ export function AgentRunPanel({
         <fieldset className="setting-row agent-autonomy">
           <legend>
             <strong>{t("自主程度")}</strong>
-            <small>{t("智能体不问你就能做多少，也包括你在 Claude Code、Cursor 等客户端里接入的终端。删除、读取账号或密钥、花钱，任何一档都会先问你；下面的常设规则优先。")}</small>
+            <small>{t("智能体不问你就能做多少，也包括你在 Claude Code、Cursor 等客户端里接入的终端。删除、读取账号或密钥、花钱，前三档都会先问你；下面的常设规则优先。")}</small>
           </legend>
           <div className="agent-autonomy-options" role="radiogroup" aria-label={t("自主程度")}>
-            {agentAutonomyLevels.map((level) => (
+            {agentModes.map((level) => (
               <button
                 key={level}
                 type="button"
                 role="radio"
-                aria-checked={settings.autonomy === level}
-                className={settings.autonomy === level ? "active" : ""}
+                aria-checked={agentModeOf(settings) === level}
+                className={agentModeOf(settings) === level ? "active" : ""}
                 onClick={() =>
-                  settings.autonomy !== level &&
-                  save({ ...settings, autonomy: level }, t("自主程度已改为“{level}”", { level: autonomyName(level) }))
+                  agentModeOf(settings) !== level &&
+                  save(withAgentMode(settings, level), t("自主程度已改为“{level}”", { level: autonomyName(level) }))
                 }
               >
                 <strong>{autonomyName(level)}</strong>
@@ -750,12 +752,15 @@ function browserSummary(browser: RuntimeBrowser | null, error: string | null): s
   return t("{plan}身份已用满，建不了智能体的专用身份。选一个现有身份给它用，或者升级 Unzoo。", { plan });
 }
 
-function autonomyName(level: AgentAutonomy): string {
+function autonomyName(level: AgentMode): string {
+  if (level === "unattended") return t("全自动");
   return level === "cautious" ? t("谨慎") : level === "autonomous" ? t("放手") : t("平衡");
 }
 
-function autonomyDetail(level: AgentAutonomy): string {
+function autonomyDetail(level: AgentMode): string {
   switch (level) {
+    case "unattended":
+      return t("和“放手”一样，而且从不停下来等你。账号密钥和花钱一律跳过，删除只做你明确要求过的，跳过的写在结果里。代码项目仍不会自己往外发。");
     case "cautious":
       return t("只有看文件、看网页不问；改文件、运行命令、打开网页都先问你。");
     case "autonomous":

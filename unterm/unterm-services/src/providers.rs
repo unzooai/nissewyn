@@ -91,9 +91,18 @@ pub fn pause(id: &str) -> anyhow::Result<usize> {
 
 pub fn resume(id: &str) -> anyhow::Result<Handshake> {
     let registry = registry().ok_or_else(|| anyhow::anyhow!("there is no provider registry"))?;
-    registry
-        .resume(id)
-        .map_err(|failure| anyhow::anyhow!(failure))
+    let resumed = registry.resume(id).map_err(|failure| anyhow::anyhow!(failure));
+    if !is_paused(id) {
+        crate::browser_lease::after_resume();
+    }
+    resumed
+}
+
+/// Whether the person paused a provider. Looks at what is known and starts
+/// no discovery: nothing can have been paused before it was found.
+pub fn is_paused(id: &str) -> bool {
+    let known = slot().lock().ok().and_then(|slot| slot.as_ref().map(Arc::clone));
+    known.is_some_and(|registry| registry.is_paused(id))
 }
 
 pub fn unbind(id: &str) -> anyhow::Result<usize> {
