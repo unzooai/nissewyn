@@ -37,6 +37,8 @@ export type DevProject = {
   auto: DevAuto | null;
   /** 连接的 GitHub 账号：“你写的”指它写的。 */
   login: string | null;
+  /** 用 gh 的哪个账号；没有就是连接的那个。 */
+  account: string | null;
 };
 
 export type DevAuto = { schedule: RuntimeSchedule; label: string; most: number };

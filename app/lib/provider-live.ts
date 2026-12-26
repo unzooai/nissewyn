@@ -37,7 +37,7 @@ import { coreConnection, coreUrl } from "./core-connection";
 import type { DevBoard } from "./dev-work";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
-import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimePhone, RuntimeShells, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
+import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
 
 /** unzoo 的能力名和控制台的连接器 id 不是一套词，这里对上。 */
 const CAPABILITY_BY_CONNECTOR: Partial<Record<ConnectorId, string>> = {
@@ -698,6 +698,9 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           connected?: boolean;
           enabled?: boolean;
           server?: string;
+          sign_in?: string | null;
+          via?: string;
+          account?: string | null;
         };
         const data = await getUnterm<{ connectors?: Raw[] }>("/api/connectors");
         return (data.connectors ?? []).map((raw) => ({
@@ -715,6 +718,9 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           connected: !!raw.connected,
           enabled: !!raw.enabled,
           server: raw.server ?? "",
+          signIn: raw.sign_in === "gh" || raw.sign_in === "browser" ? raw.sign_in : null,
+          via: raw.via === "gh" || raw.via === "browser" ? raw.via : "key",
+          account: raw.account ?? null,
         }));
       },
       async connectConnector(change) {
@@ -724,6 +730,35 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       async testConnector(id) {
         const data = await callUnterm<{ tools?: string[] }>("/api/connectors/test", { id });
         return data.tools ?? [];
+      },
+      async signInConnector(change) {
+        return callUnterm<RuntimeSignIn>("/api/connectors/sign-in", change);
+      },
+      async signInStatus(id) {
+        return callUnterm<RuntimeSignIn>("/api/connectors/sign-in/status", { id });
+      },
+      async cancelSignIn(id) {
+        await callUnterm("/api/connectors/sign-in/cancel", { id });
+      },
+      async githubCli(): Promise<RuntimeGithubCli> {
+        const data = await getUnterm<{
+          installed?: boolean;
+          can_install?: boolean;
+          install_url?: string;
+          accounts?: RuntimeGithubCli["accounts"];
+          problem?: string | null;
+        }>("/api/connectors/github");
+        return {
+          installed: !!data.installed,
+          canInstall: !!data.can_install,
+          installUrl: data.install_url ?? "https://cli.github.com",
+          accounts: data.accounts ?? [],
+          problem: data.problem ?? null,
+        };
+      },
+      async installGithubCli() {
+        const data = await callUnterm<{ session_id?: string }>("/api/connectors/github/install", {});
+        return data.session_id ?? "";
       },
       async enableConnector(id, enabled) {
         await callUnterm("/api/connectors/enable", { id, enabled });

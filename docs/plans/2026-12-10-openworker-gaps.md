@@ -29,7 +29,8 @@ auto-updating macOS app, user guides.
   Nothing passes through our servers. Enterprise keeps central policy,
   multi-user and SSO.
 - Connectors start with personal tokens / API keys. No OAuth relay; local
-  loopback OAuth (PKCE) later, where a provider allows it.
+  loopback OAuth (PKCE) later, where a provider allows it. *(Done 2026-12-26,
+  see `docs/connector-sign-in.md`.)*
 
 ## Phase 1 — connectors and governance (weeks 1–3)
 

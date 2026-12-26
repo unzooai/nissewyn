@@ -6427,11 +6427,13 @@ dependencies = [
  "unterm-agents",
  "unterm-brain",
  "unterm-engine",
+ "unterm-gateway",
  "unterm-mcp",
  "unterm-profile",
  "unterm-protocol",
  "unterm-services",
  "unterm-tasks",
+ "url",
  "uuid",
 ]
 
