@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { DevFindings } from "./dev-findings";
 import { locale, t } from "./i18n";
 import { inDesktopApp, pickFolder } from "./lib/core-connection";
 import {
@@ -30,6 +31,7 @@ import {
   type DevItem,
   type DevProject,
   type DevSaid,
+  type DevTidy,
 } from "./lib/dev-work";
 import { MarkdownView } from "./markdown-view";
 import type { RuntimeTaskPort } from "./lib/provider";
@@ -72,7 +74,7 @@ function statusLabel(item: DevItem): string {
     case "pr":
       return t("草稿 PR #{number}", { number: item.pr ?? "" });
     case "done":
-      return t("已合并");
+      return item.pr ? t("已合并") : t("做完了");
     case "dismissed":
       return t("不做");
     default:
@@ -274,6 +276,14 @@ export function DevView({
                   project={project}
                   talk={board.talk.filter((said) => said.project === project.id)}
                   items={items}
+                  runtime={runtime}
+                  busy={busy}
+                  act={act}
+                />
+                <DevFindings
+                  key={`findings-${project.id}`}
+                  project={project}
+                  findings={(board.findings ?? []).filter((finding) => finding.project === project.id)}
                   runtime={runtime}
                   busy={busy}
                   act={act}
@@ -1040,6 +1050,7 @@ function ProjectSettings({
   const [reader, setReader] = useState(project.reader);
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
+  const [tidy, setTidy] = useState<DevTidy>(project.tidy);
 
   useEffect(() => {
     if (!project.repo || !connected) return;
@@ -1069,6 +1080,7 @@ function ProjectSettings({
           agent,
           reader,
           account,
+          tidy,
           lang: locale(),
         }),
       t("设置已保存"),
@@ -1091,6 +1103,20 @@ function ProjectSettings({
               <WhenPicker label={t("自动收集")} off={t("不自动，我自己点")} plan={collect} onChange={setCollect} />
               <span className="plugins-hint">{t("只收集和整理，不会自己开始改代码。")}</span>
             </div>
+          ) : null}
+          {project.repo ? (
+            <label className="plugins-setting">
+              <span className="plugins-setting-label">{t("做完的 Issue")}</span>
+              <select value={tidy} onChange={(e) => setTidy(e.target.value as DevTidy)}>
+                <option value="">{t("不自动检查，我自己点")}</option>
+                <option value="tell">{t("自动检查，列出来等我定")}</option>
+                <option value="mark">{t("自动检查，做完的打上标签")}</option>
+                <option value="close">{t("自动检查，我写的直接关闭，别人写的打标签")}</option>
+              </select>
+              <span className="plugins-hint">
+                {t("跟着自动收集或自动开工一起检查。每一点都在代码里对到了才算做完，关闭时会留言说明在哪。标签是 implemented。PR 从不自动关闭。")}
+              </span>
+            </label>
           ) : null}
           <div className="plugins-setting">
             <span className="plugins-setting-label">{t("自动开工")}</span>

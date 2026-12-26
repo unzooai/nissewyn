@@ -39,6 +39,32 @@ export type DevProject = {
   login: string | null;
   /** 用 gh 的哪个账号；没有就是连接的那个。 */
   account: string | null;
+  /** 每次自动收集后，对照代码看哪些 Issue 做完了：不看、告诉我、打标签、关闭。 */
+  tidy: DevTidy;
+  tidied_at: string | null;
+  /** 正在看 GitHub 上有哪些开着。 */
+  tidying: boolean;
+};
+
+export type DevTidy = "" | "tell" | "mark" | "close";
+
+/** 一个开着的 Issue 或 PR，对照代码的结果。 */
+export type DevFinding = {
+  id: string;
+  project: string;
+  kind: "issue" | "pull";
+  number: number;
+  title: string;
+  url: string;
+  commit: string;
+  at: string;
+  /** 空的就是已经有结果。 */
+  state: "" | "waiting" | "asked";
+  verdict: "" | "done" | "partly" | "not_done" | "unsure" | "already_in" | "issues_closed" | "conflict" | "stale";
+  points: { what: string; met: boolean; file: string; line: number }[];
+  why: string;
+  comment: string;
+  decided: "" | "keep" | "marked" | "closed";
 };
 
 export type DevAuto = { schedule: RuntimeSchedule; label: string; most: number };
@@ -56,7 +82,7 @@ export type DevSaid = {
 };
 
 export type DevDid = {
-  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect";
+  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect" | "check";
   item: string;
   title: string;
   /** asking：要你点头才做。 */
@@ -111,6 +137,7 @@ export type DevBoard = {
   projects: DevProject[];
   items: DevItem[];
   talk: DevSaid[];
+  findings: DevFinding[];
   max_running: number;
   max_per_project: number;
   github_connected: boolean;
@@ -178,9 +205,47 @@ export function groupItems(items: DevItem[]) {
   };
 }
 
+/** 可以收尾的在前；其余的收着。 */
+export function groupFindings(findings: DevFinding[]) {
+  const judged = findings.filter((f) => !f.state);
+  const ready = (f: DevFinding) => !f.decided && (f.kind === "pull" || f.verdict === "done");
+  return {
+    looking: findings.filter((f) => f.state),
+    ready: judged.filter(ready).sort((a, b) => a.number - b.number),
+    rest: judged.filter((f) => !ready(f)).sort((a, b) => a.number - b.number),
+  };
+}
+
+export function findingText(finding: Pick<DevFinding, "verdict" | "decided" | "why" | "points">): string {
+  if (finding.decided === "closed") return t("已关闭");
+  if (finding.decided === "keep") return t("你说先留着");
+  if (finding.decided === "marked") return t("做完了，已打标签");
+  switch (finding.verdict) {
+    case "done":
+      return t("做完了");
+    case "partly":
+      return t("做了一部分（{met}/{all}）", { met: finding.points.filter((p) => p.met).length, all: finding.points.length });
+    case "not_done":
+      return t("还没做");
+    case "already_in":
+      return t("改动都已经在代码里了");
+    case "issues_closed":
+      return t("对应的 {issues} 已经关闭", { issues: finding.why });
+    case "conflict":
+      return t("和现在的代码冲突，合并不了");
+    case "stale":
+      return t("{days} 天没有动静", { days: finding.why });
+    default:
+      return t("说不准");
+  }
+}
+
 /** 它替你做了什么，一行一件。 */
 export function didText(did: DevDid): string {
   const title = did.title;
+  if (did.what === "check") {
+    return did.state === "refused" ? t("没能检查：{why}", { why: did.why }) : t("正在对照代码检查 Issue 和 PR，结果列在「可以收尾的」里");
+  }
   if (did.state === "refused") return t("没能做到（{title}）：{why}", { title, why: did.why });
   if (did.state === "no") return t("没有动：{title}", { title });
   const asking = did.state === "asking";
@@ -225,6 +290,14 @@ export function devNoteText(note: DevNote): string {
       return t("没能下载：{detail}", { detail });
     case "reading":
       return t("反馈没整理成，都还留着，点「现在收集」再试：{detail}", { detail });
+    case "base":
+      return t("没能取到最新代码：{detail}", { detail });
+    case "checking":
+      return t("没能检查 Issue：{detail}", { detail });
+    case "tidying":
+      return t("做完的 Issue 没能自动处理：{detail}", { detail: devErrorText(detail) });
+    case "changed_since":
+      return t("{detail} 在检查之后又有变化，再检查一次", { detail });
     case "say":
       return t("没能弄懂这句话：{detail}", { detail });
     case "worktree":
@@ -264,6 +337,9 @@ export function devNoteText(note: DevNote): string {
 export function devErrorText(failure: unknown): string {
   const raw = failure instanceof Error ? failure.message : String(failure);
   if (NO_GIT.test(raw)) return t("这台电脑上没有 git。先从 git-scm.com 安装，再试一次。");
+  const told = /note:([a-z_]+):([\s\S]*)/.exec(raw);
+  if (told) return devNoteText({ code: told[1], detail: told[2] });
+  if (/not on GitHub/.test(raw)) return t("这个项目不在 GitHub 上");
   if (/\bnot_git\b/.test(raw)) return t("这个文件夹不是 git 项目");
   if (/already added/.test(raw)) return t("这个项目已经加过了");
   const exists = /exists:([^（(]+)/.exec(raw);

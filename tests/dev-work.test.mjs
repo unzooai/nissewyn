@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devErrorText, devNoteText, didText, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
+import { devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -38,4 +38,21 @@ test("要你点头的，说成问句，不说成已经做了", () => {
   for (const what of ["start", "later", "dismiss"]) assert.notEqual(did(what, "asking"), did(what, "done"), what);
   assert.match(did("stop", "refused"), /W/);
   assert.ok(itemActions(item("x", "queued")).includes("first") && !itemActions(item("x", "working")).includes("first"));
+});
+
+test("做完的和没用的 PR 等人定，其余收着；定过的不再问", () => {
+  const f = (number, kind, verdict, more = {}) => ({ number, kind, verdict, state: "", decided: "", why: "31", points: [], ...more });
+  const groups = groupFindings([
+    f(9, "pull", "stale"),
+    f(3, "issue", "done"),
+    f(4, "issue", "partly"),
+    f(5, "issue", "done", { decided: "marked" }),
+    f(6, "pull", "conflict", { decided: "keep" }),
+    f(7, "issue", "", { state: "waiting" }),
+  ]);
+  assert.deepEqual([groups.ready, groups.rest, groups.looking].map((list) => list.map((x) => x.number)), [[3, 9], [4, 5, 6], [7]]);
+  assert.notEqual(findingText(f(1, "issue", "done")), findingText(f(1, "issue", "done", { decided: "closed" })));
+  assert.match(findingText(f(1, "issue", "partly", { points: [{ met: true }, { met: false }] })), /1\/2/);
+  assert.match(devErrorText(new Error("note:changed_since:#5")), /#5/);
+  assert.match(didText({ what: "check", state: "refused", why: "W" }), /W/);
 });
