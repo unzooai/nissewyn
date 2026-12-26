@@ -28,7 +28,7 @@
 //! A run is always hosted: every tool call the agent's CLI would ask about
 //! comes to the console's inbox, whether or not anyone is looking at a page.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,15 @@ const STEP_KIND: &str = "agent_turn";
 /// A turn that has produced nothing -- no output, no question waiting on a
 /// person -- for this long is stuck, not thinking.
 const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// A turn cut off while it waited for the person, and continued since.
+const ASKED_AGAIN: &str = "asked_again";
+/// How often, and for how long, a question that keeps being cut off by the
+/// service stopping is asked again.
+const MAX_ASKED_AGAIN: u64 = 3;
+const ASK_AGAIN_DAYS: i64 = 7;
+/// The most started in one pass of the scheduler, so a restart does not
+/// bring every waiting agent back at the same moment.
+const ASK_AGAIN_AT_ONCE: usize = 2;
 const POLL: Duration = Duration::from_millis(700);
 /// The most tool calls one turn keeps a line for.
 const MAX_ACTIVITY: usize = 300;
@@ -1055,6 +1064,7 @@ pub fn waiting_handovers() -> Result<Vec<Value>> {
             for handover in handovers.iter().filter(|h| h["state"] == "waiting") {
                 out.push(json!({
                     "task_id": console_id_of(&task),
+                    "run_id": run.id.as_str(),
                     "title": task.title,
                     "session_id": step.detail.get("session_id").cloned().unwrap_or(Value::Null),
                     "id": handover["id"],
@@ -1066,6 +1076,139 @@ pub fn waiting_handovers() -> Result<Vec<Value>> {
         }
     }
     Ok(out)
+}
+
+/// Every conversation's title, by its console id.
+pub fn titles() -> Result<HashMap<String, String>> {
+    let tasks = store()?.tasks()?;
+    Ok(tasks.into_iter().filter(|t| t.kind == KIND).map(|t| (console_id_of(&t), t.title)).collect())
+}
+
+/// How far back a step nobody heard the end of is still asked about.
+const LOST_DAYS: i64 = 14;
+const LOST_RUNS: usize = 5;
+
+/// The steps of a cut-off turn that reach outside this computer or cannot
+/// be undone, were let through, and whose end was never heard: where each is
+/// in the turn's record, and the record of it. Its helpers' steps too.
+fn lost_steps(detail: &Value) -> Vec<(String, &Value)> {
+    if !matches!(detail["error_code"].as_str(), Some("service_restarted" | "session_lost" | ASKED_AGAIN)) {
+        return Vec::new();
+    }
+    let mut lists = vec![("/activity".to_string(), &detail["activity"])];
+    for (n, helper) in detail["helpers"].as_array().into_iter().flatten().enumerate() {
+        lists.push((format!("/helpers/{n}/activity"), &helper["activity"]));
+    }
+    let mut lost = Vec::new();
+    for (path, list) in lists {
+        for (n, step) in list.as_array().into_iter().flatten().enumerate() {
+            let matters = !step["commit"].is_null()
+                || matches!(step["risk"].as_str(), Some("external_side_effect" | "financial" | "destructive"));
+            // A question nobody answered was never let through.
+            let let_through = match step["request_id"].is_null() {
+                true => step["decision"] != "deny",
+                false => step["decision"] == "allow",
+            };
+            if matters && let_through && step["ok"].is_null() && step["settled"].is_null() {
+                lost.push((format!("{path}/{n}"), step));
+            }
+        }
+    }
+    lost
+}
+
+/// Every such step across the conversations, for the person to look at.
+pub fn lost_work() -> Result<Vec<Value>> {
+    let store = store()?;
+    let since = chrono::Utc::now() - chrono::Duration::days(LOST_DAYS);
+    let mut out = Vec::new();
+    for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        for run in store.runs(&task.id)?.iter().rev().take(LOST_RUNS) {
+            let ended = matches!(run.state, State::Interrupted | State::Failed);
+            if !ended || !DateTime::parse_from_rfc3339(&run.started_at).is_ok_and(|at| at > since) {
+                continue;
+            }
+            let Some(step) = store.steps(&run.id)?.into_iter().find(|s| s.kind == STEP_KIND) else { continue };
+            for (path, lost) in lost_steps(&step.detail) {
+                out.push(json!({
+                    "task_id": console_id_of(&task),
+                    "title": task.title,
+                    "run_id": run.id.as_str(),
+                    "path": path,
+                    "agent": step.detail["agent"],
+                    "verb": lost["verb"],
+                    "target": lost["target"],
+                    "commit": lost["commit"],
+                    "at": lost["at"].as_str().unwrap_or(&run.started_at),
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The person looked: such a step did happen, or did not. Only one that is
+/// still in question.
+pub fn settle_step(run: &str, path: &str, happened: bool) -> Result<()> {
+    let store = store()?;
+    let step = store
+        .steps(&RunId::parse(run)?)?
+        .into_iter()
+        .find(|s| s.kind == STEP_KIND)
+        .ok_or_else(|| anyhow!("no such run: {run}"))?;
+    if !lost_steps(&step.detail).iter().any(|(known, _)| known == path) {
+        bail!("that step is not in question any more");
+    }
+    let mut detail = step.detail.clone();
+    let entry = detail.pointer_mut(path).ok_or_else(|| anyhow!("no such step"))?;
+    entry["settled"] = json!({"happened": happened, "at": chrono::Utc::now().to_rfc3339()});
+    let (verb, target) = (entry["verb"].clone(), entry["target"].clone());
+    store.set_step_detail(&step.id, detail, step.state)?;
+    unterm_services::audit_store::append(&json!({
+        "at": chrono::Utc::now().to_rfc3339(),
+        "event": "console.step_settled",
+        "run_id": run, "step": path, "verb": verb, "target": target, "happened": happened,
+    }));
+    Ok(())
+}
+
+/// What an agent picking a cut-off conversation up again is told about the
+/// steps it never heard back from, so it does not do them twice.
+fn lost_note(detail: &Value) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut settled = detail.clone();
+    // Those the person has answered for are told too, with the answer.
+    let mut told: Vec<(String, Option<bool>)> = Vec::new();
+    let lists = std::iter::once("/activity".to_string())
+        .chain((0..detail["helpers"].as_array().map_or(0, Vec::len)).map(|n| format!("/helpers/{n}/activity")));
+    for list in lists {
+        for (n, step) in settled.pointer_mut(&list).and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
+            if let Some(answer) = step["settled"]["happened"].as_bool() {
+                told.push((format!("{list}/{n}"), Some(answer)));
+            }
+            step["settled"] = Value::Null;
+        }
+    }
+    for (path, step) in lost_steps(&settled) {
+        let what = match step["commit"]["label"].as_str() {
+            Some(label) => format!("{label} {}", step["commit"]["site"].as_str().unwrap_or_default()),
+            None => format!("{} {}", step["verb"].as_str().unwrap_or("use"), step["target"].as_str().unwrap_or_default()),
+        };
+        let what: String = what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        let answer = match told.iter().find(|(known, _)| *known == path).and_then(|(_, answer)| *answer) {
+            Some(true) => "the person looked: it did happen",
+            Some(false) => "the person looked: it did not happen",
+            None => "nobody has checked",
+        };
+        lines.push(format!("- {} {what:?}: {answer}", step["tool"].as_str().unwrap_or("tool")));
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "(Note from the app: this conversation was cut off before these steps answered, so each may or may not have happened:\n{}\n\
+Do not repeat one that happened. For one nobody has checked, find out what actually happened before doing it again.)",
+            lines.join("\n")
+        )
+    })
 }
 
 pub fn list() -> Result<Vec<Value>> {
@@ -1270,7 +1413,27 @@ pub struct RunRequest {
     /// by another agent runs under that agent's terms at most.
     #[serde(skip)]
     pub autonomy_cap: Option<Autonomy>,
+    /// This run only asks again what a stopped service cut off.
+    #[serde(skip)]
+    pub asked_again: Option<AskAgain>,
 }
+
+/// A question that was waiting when the service stopped.
+#[derive(Clone, Debug, Default)]
+pub struct AskAgain {
+    task: String,
+    session: String,
+    step: Option<Step>,
+    /// How many times it has been asked again, this one included.
+    count: u64,
+    /// The browser tabs its agent had opened: still open, for it to go on in.
+    opened_tabs: Vec<String>,
+}
+
+const ASK_AGAIN_PROMPT: &str = "(Note from the app, not from the person: the background service restarted while you were waiting for the person. \
+Your question got no answer and what you asked about was not done. That is not a yes. \
+Check where things stand now, since pages and files may have changed, then carry on: \
+if the step is still needed, try it again so the person is asked again, or hand it over to them again.)";
 
 fn autonomy_rank(level: Autonomy) -> u8 {
     match level {
@@ -1384,6 +1547,14 @@ fn latest_conversation(store: &TaskStore, task: &Task, agent: &str) -> Result<Op
     Ok(None)
 }
 
+/// The record of the turn a session ran.
+fn turn_of_session(store: &TaskStore, task: &Task, session: &str) -> Option<Value> {
+    store.runs(&task.id).ok()?.into_iter().rev().find_map(|run| {
+        let step = store.steps(&run.id).ok()?.into_iter().find(|s| s.kind == STEP_KIND)?;
+        (step.detail["session_id"] == session).then_some(step.detail)
+    })
+}
+
 /// What the task last told the person on its own, if its latest run was
 /// one that started on its own and said something.
 fn told_on_its_own(store: &TaskStore, task: &Task) -> Option<String> {
@@ -1462,7 +1633,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     // they typed, or the task they saved when it runs on its own. Work
     // another agent handed over, and the app's own instructions, are not.
     let person_words: Value = match trigger {
-        "delegate" | "dev" => Value::Null,
+        "delegate" | "dev" | "restart" => Value::Null,
         _ if request.save_skill => Value::Null,
         "schedule" | "watch" => json!(task_prompt(&task)),
         _ => json!(prompt),
@@ -1545,6 +1716,15 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     if request.save_skill {
         detail["purpose"] = json!("save_skill");
     }
+    if let Some(again) = &request.asked_again {
+        detail["purpose"] = json!("ask_again");
+        detail["asked_again"] = json!(again.count);
+        detail["opened_tabs"] = json!(again.opened_tabs);
+    }
+    let agent_prompt = match continue_from.as_deref().and_then(|s| turn_of_session(&store, &task, s)).and_then(|d| lost_note(&d)) {
+        Some(note) => format!("{agent_prompt}\n\n{note}"),
+        None => agent_prompt,
+    };
     let step = store.request_step_with_detail(&run.id, STEP_KIND, None, detail.clone())?.step().clone();
     store.set_step_detail(&step.id, detail.clone(), State::Running)?;
 
@@ -2045,7 +2225,11 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
     let started_at = std::time::SystemTime::now() - Duration::from_secs(2);
     let mut last_progress = Instant::now();
     let mut cursor = 0usize;
-    let mut turn = Turn { cwd: detail.get("cwd").and_then(Value::as_str).map(str::to_string), ..Turn::default() };
+    let mut turn = Turn {
+        cwd: detail.get("cwd").and_then(Value::as_str).map(str::to_string),
+        opened_tabs: strings(&detail, "opened_tabs"),
+        ..Turn::default()
+    };
     let mut shown_waiting = false;
     let mut shown_len = 0usize;
     let mut shown_activity = 0usize;
@@ -2238,13 +2422,45 @@ pub fn stop(console_id: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn strings(detail: &Value, key: &str) -> Vec<String> {
+    detail[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+/// The question a cut-off run was waiting on, if it should be asked again:
+/// its conversation can be continued, it is not too old, and it has not
+/// been cut off too often. Work another agent handed over has nobody left to
+/// report to, and code maintenance picks its own work up again.
+fn to_ask_again(task: &Task, run: &Run, step: &Step) -> Option<AskAgain> {
+    let detail = &step.detail;
+    let paused = task.detail.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let recent = DateTime::parse_from_rfc3339(&run.started_at)
+        .is_ok_and(|at| chrono::Utc::now().signed_duration_since(at) < chrono::Duration::days(ASK_AGAIN_DAYS));
+    if detail["waiting"] != true || detail["trigger"] == "delegate" || !recent || paused || is_dev(task) || is_text_only(task) {
+        return None;
+    }
+    let count = detail["asked_again"].as_u64().unwrap_or(0) + 1;
+    let session = detail["session_id"].as_str()?;
+    if count > MAX_ASKED_AGAIN || !matches!(agent_session::resume_record(session), Ok(Some(_))) {
+        return None;
+    }
+    Some(AskAgain {
+        task: console_id_of(task),
+        session: session.to_string(),
+        step: Some(step.clone()),
+        count,
+        opened_tabs: strings(detail, "opened_tabs"),
+    })
+}
+
 /// Close every console run the engine thinks is running that nobody here is
-/// following: its agent died with an earlier Unterm.
-pub fn sweep_orphans() -> Result<usize> {
+/// following: its agent died with an earlier Unterm. What some of them were
+/// waiting to be told is given back, to be asked again.
+fn sweep_orphans() -> Result<(usize, Vec<AskAgain>)> {
     let store = store()?;
     let followed = following().lock().unwrap().clone();
     let mut closed = 0;
     let mut left_open = Turn::default();
+    let mut again: Vec<AskAgain> = Vec::new();
     for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
         for run in store.runs(&task.id)? {
             if run.state != State::Running || followed.contains(run.id.as_str()) {
@@ -2252,17 +2468,19 @@ pub fn sweep_orphans() -> Result<usize> {
             }
             let step = store.steps(&run.id)?.into_iter().find(|s| s.kind == STEP_KIND);
             if let Some(step) = step {
-                let ids = |key: &str| -> Vec<String> {
-                    step.detail
-                        .get(key)
-                        .and_then(Value::as_array)
-                        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                        .unwrap_or_default()
-                };
+                let ask = to_ask_again(&task, &run, &step);
+                if ask.is_some() && again.len() >= ASK_AGAIN_AT_ONCE {
+                    // The next pass's.
+                    continue;
+                }
                 // Its terminals died with the Core that held them (and their
-                // ids may be some other terminal's now); its tabs did not.
-                left_open.tabs.extend(ids("tabs"));
-                left_open.opened_tabs.extend(ids("opened_tabs"));
+                // ids may be some other terminal's now); its tabs did not,
+                // and one that asks again goes on in them.
+                if ask.is_none() {
+                    left_open.tabs.extend(strings(&step.detail, "tabs"));
+                    left_open.opened_tabs.extend(strings(&step.detail, "opened_tabs"));
+                }
+                again.extend(ask);
                 let mut detail = step.detail.clone();
                 detail["waiting"] = json!(false);
                 detail["error"] = json!("the background service stopped before this run finished");
@@ -2276,7 +2494,32 @@ pub fn sweep_orphans() -> Result<usize> {
     if !left_open.tabs.is_empty() || !left_open.opened_tabs.is_empty() {
         tidy_up(&[&left_open]);
     }
-    Ok(closed)
+    Ok((closed, again))
+}
+
+/// Pick a conversation up again whose question was cut off.
+fn ask_again(handler: &McpHandler, ask: AskAgain) -> Result<()> {
+    let request = RunRequest {
+        task_id: ask.task.clone(),
+        prompt: Some(ASK_AGAIN_PROMPT.to_string()),
+        continue_from: Some(ask.session.clone()),
+        asked_again: Some(ask.clone()),
+        ..RunRequest::default()
+    };
+    let started = run(handler, request, "restart");
+    if matches!(&started, Ok(run) if run["state"] == "running") {
+        if let Some(step) = ask.step.as_ref().and_then(|s| store().ok()?.step(&s.id).ok()?) {
+            let mut detail = step.detail.clone();
+            detail["error_code"] = json!(ASKED_AGAIN);
+            store()?.set_step_detail(&step.id, detail, step.state)?;
+        }
+        return Ok(());
+    }
+    // Nobody goes on in its tabs after all.
+    let tabs = Turn { opened_tabs: ask.opened_tabs.clone(), ..Turn::default() };
+    tidy_up(&[&tabs]);
+    let run = started?;
+    bail!("{}", run["error"].as_str().unwrap_or("it did not start"))
 }
 
 /// A run in progress, or a schedule that is not paused: something that needs
@@ -2295,7 +2538,12 @@ pub fn has_work() -> Result<bool> {
 
 /// One pass of the scheduler: close orphans, then run what is due.
 pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
-    sweep_orphans()?;
+    for ask in sweep_orphans()?.1 {
+        let id = ask.task.clone();
+        if let Err(error) = ask_again(handler, ask) {
+            log::warn!("{id} could not go on with its question: {error:#}");
+        }
+    }
     let store = store()?;
     let now = chrono::Local::now();
     let profile = run_settings().browser_profile;
@@ -2318,7 +2566,8 @@ pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
             continue;
         }
         let id = console_id_of(&task);
-        let last = runs.iter().map(|r| r.started_at.as_str()).max();
+        // Asking an old question again is not this slot's run.
+        let last = runs.iter().filter(|r| !r.id.as_str().contains("run-restart-")).map(|r| r.started_at.as_str()).max();
         let (trigger, prompt) = if schedule.as_ref().is_some_and(|s| is_due(s, &now, &task.created_at, last)) {
             ("schedule", None)
         } else if let Some(watch) = &watch {
@@ -2885,6 +3134,136 @@ mod tests {
         assert!(workdir_for(&store, &task, &elsewhere).is_err(), "never somewhere else instead");
     }
 
+    /// A task with one run left running by a service that is gone.
+    fn cut_off(id: &str, detail: Value) -> (Arc<TaskStore>, Run, Step) {
+        put(Put { id: id.into(), title: id.into(), prompt: Some("send it".into()), console: json!({}), ..Put::default() }).unwrap();
+        let store = store().unwrap();
+        let task = console_task(&store, id).unwrap();
+        let run = store.start_run_as(&task.id, run_key(&format!("run-{id}")).unwrap()).unwrap();
+        let step = store.request_step_with_detail(&run.id, STEP_KIND, None, json!({})).unwrap().step().clone();
+        store.set_step_detail(&step.id, detail, State::Running).unwrap();
+        (store, run, step)
+    }
+
+    fn resumable(dir: &std::path::Path, session: &str) {
+        let folder = dir.join("agent_resume");
+        std::fs::create_dir_all(&folder).unwrap();
+        let record = agent_session::ResumeRecord {
+            session_id: session.into(),
+            adapter: "claude".into(),
+            external_id: "c1".into(),
+            command: vec!["claude".into()],
+            cwd: None,
+            governed: true,
+            autonomy: None,
+            task_id: None,
+            run_id: None,
+            step_id: None,
+            written_at: "2026-12-26T00:00:00Z".into(),
+            person: Vec::new(),
+        };
+        std::fs::write(folder.join(format!("{session}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_question_cut_off_by_a_restart_is_asked_again_but_not_for_ever() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        resumable(dir.path(), "ags_1");
+
+        let waiting = |more: Value| {
+            let mut detail = json!({"session_id": "ags_1", "waiting": true, "opened_tabs": ["7"]});
+            for (key, value) in more.as_object().unwrap() {
+                detail[key] = value.clone();
+            }
+            detail
+        };
+        // Not asked again: it was not waiting, its conversation is gone, it
+        // was another agent's errand, or it has been cut off too often.
+        for (n, more) in [
+            json!({"waiting": false}),
+            json!({"session_id": "ags_2"}),
+            json!({"trigger": "delegate"}),
+            json!({"asked_again": 3}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut detail = waiting(more);
+            detail["opened_tabs"] = json!([]);
+            cut_off(&format!("no-{n}"), detail);
+            let (closed, again) = sweep_orphans().unwrap();
+            assert_eq!((closed, again.len()), (1, 0), "case {n}");
+        }
+
+        // Asked again, two at a time; the third waits for the next pass.
+        for n in 0..3 {
+            cut_off(&format!("yes-{n}"), waiting(json!({"asked_again": n})));
+        }
+        let (closed, again) = sweep_orphans().unwrap();
+        assert_eq!((closed, again.len()), (2, 2));
+        assert_eq!(again[0].session, "ags_1");
+        assert_eq!(again[0].opened_tabs, ["7"], "its tab is left open for it");
+        let (closed, last) = sweep_orphans().unwrap();
+        assert_eq!((closed, last.len()), (1, 1));
+        let mut counts: Vec<u64> = again.iter().chain(&last).map(|a| a.count).collect();
+        counts.sort();
+        assert_eq!(counts, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_step_nobody_heard_the_end_of_is_asked_about_until_the_person_says() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        let sent = json!({"tool": "browser_click", "verb": "click", "target": "Send", "risk": "external_side_effect",
+            "commit": {"kind": "click", "label": "Send", "site": "mail.example"}, "request_id": "1", "decision": "allow"});
+        let with = |key: &str, value: Value| {
+            let mut step = sent.clone();
+            step[key] = value;
+            step
+        };
+        let (store, run, step) = cut_off(
+            "mail",
+            json!({
+                "session_id": "ags_gone",
+                "activity": [
+                    with("ok", json!(true)),
+                    sent,
+                    with("decision", json!("deny")),
+                    with("decision", Value::Null),
+                    {"tool": "Read", "verb": "read", "risk": "read"},
+                ],
+                "helpers": [{"activity": [sent]}],
+            }),
+        );
+        assert!(lost_work().unwrap().is_empty(), "it may still answer");
+        sweep_orphans().unwrap();
+        let paths: Vec<String> = lost_work().unwrap().iter().map(|s| s["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths, ["/activity/1", "/helpers/0/activity/0"]);
+        let items = crate::inbox::items();
+        assert_eq!(items.len(), 2);
+        assert_eq!((items[0]["kind"].as_str(), items[0]["view"]["title"].as_str()), (Some("reconcile"), Some("mail")));
+
+        let run = run.id.as_str();
+        assert!(settle_step(run, "/activity/0", true).is_err(), "that one was heard");
+        assert!(settle_step(run, "/session_id", true).is_err());
+        settle_step(run, "/activity/1", true).unwrap();
+        assert!(settle_step(run, "/activity/1", false).is_err(), "answered once");
+        assert_eq!(lost_work().unwrap().len(), 1);
+        assert_eq!(store.step(&step.id).unwrap().unwrap().state, State::Interrupted);
+
+        let note = lost_note(&store.step(&step.id).unwrap().unwrap().detail).unwrap();
+        assert_eq!(note.matches("Send mail.example").count(), 2);
+        assert!(note.contains("it did happen") && note.contains("nobody has checked"));
+        assert!(lost_note(&json!({"activity": []})).is_none());
+    }
+
     #[test]
     fn tasks_are_kept_and_an_orphaned_run_is_closed_as_interrupted() {
         let _env = crate::test_env::EnvGuard::new();
@@ -2921,13 +3300,13 @@ mod tests {
         let run = store.start_run_as(&task.id, run_key("run-old").unwrap()).unwrap();
         let step = store.request_step_with_detail(&run.id, STEP_KIND, None, json!({"console_run_id": "run-old"})).unwrap().step().clone();
         store.set_step_detail(&step.id, json!({"console_run_id": "run-old", "session_id": "ags_gone"}), State::Running).unwrap();
-        assert_eq!(sweep_orphans().unwrap(), 1);
+        assert_eq!(sweep_orphans().unwrap().0, 1);
         let runs = list().unwrap()[0]["runs"].clone();
         assert_eq!(runs[0]["id"], "run-old");
         assert_eq!(runs[0]["state"], "interrupted");
         assert!(runs[0]["error"].as_str().unwrap().contains("stopped"));
         assert_eq!(runs[0]["error_code"], "service_restarted");
-        assert_eq!(sweep_orphans().unwrap(), 0);
+        assert_eq!(sweep_orphans().unwrap().0, 0);
 
         // With no directory in the settings, a task works in its own folder,
         // kept across edits and renames.

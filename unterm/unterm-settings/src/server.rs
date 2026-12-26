@@ -639,6 +639,9 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
             super::agent_run::api_approvals()
         }
         ("POST", "/api/agent/decide") => super::agent_run::api_decide(handler, &req.body),
+        // Everything waiting on the person, whichever way it came.
+        ("GET", "/api/inbox") => super::inbox::api_list(),
+        ("POST", "/api/inbox/settle") => super::inbox::api_settle(&req.body),
         ("POST", "/api/agent/resume") => super::agent_run::api_resume(handler, &req.body),
         // Standing answers. Console-only: no MCP method adds a rule.
         ("GET", "/api/agent/policy") => super::agent_run::api_policy_list(),

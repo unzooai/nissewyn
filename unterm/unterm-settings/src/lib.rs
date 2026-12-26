@@ -19,6 +19,7 @@ mod console_watch;
 mod watch_calendar;
 mod watch_mail;
 pub mod helpers;
+pub mod inbox;
 mod local_agents;
 mod mobile_one;
 mod skills;

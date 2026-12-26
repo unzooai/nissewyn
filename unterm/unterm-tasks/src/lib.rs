@@ -1656,6 +1656,33 @@ impl TaskStore {
         })
     }
 
+    /// Calls nobody will hear the end of: already known to be uncertain, or
+    /// started by a process that is not this one and quiet for ten minutes.
+    /// The latter are marked uncertain; whoever does still run one can close
+    /// it all the same.
+    pub fn lost_calls(&self) -> Result<Vec<CallRecord>> {
+        let quiet_since = chrono::Utc::now() - chrono::Duration::minutes(10);
+        let mut lost = Vec::new();
+        for mut call in self.unsettled_calls(None)? {
+            if call.state == "pending" {
+                let old = chrono::DateTime::parse_from_rfc3339(&call.created_at).is_ok_and(|at| at < quiet_since);
+                if !old || calls_here().lock().unwrap().contains(&call.id) {
+                    continue;
+                }
+                self.with(|connection| {
+                    connection.execute(
+                        "UPDATE provider_calls SET state = 'uncertain' WHERE id = ?1 AND state = 'pending'",
+                        params![call.id],
+                    )?;
+                    Ok(())
+                })?;
+                call.state = "uncertain".to_string();
+            }
+            lost.push(call);
+        }
+        Ok(lost)
+    }
+
     /// Ask the user about one action.
     pub fn request_approval(
         &self,

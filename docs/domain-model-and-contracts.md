@@ -457,6 +457,8 @@ Provider 要求：
 - 同一 Approval 只有一个 InboxItem。
 - Transport delivery 状态单独记录。
 - Transport 不保存另一份 Resolution。
+- InboxItem 是投影：读的时候从提问、接手请求和结果不确定的步骤算出来，不另存；那边了结了，这里就不再出现。
+- 不属于任何任务的条目（外部客户端的确认），`task_id` 为 null。
 
 ## 14. Memory
 

@@ -8,6 +8,8 @@ import {
   computerOf,
   conversationStatus,
   decisionLabel,
+  lostStepText,
+  needsOf,
   helperName,
   helperQuestions,
   inlinePieces,
@@ -70,6 +72,7 @@ test("actions read as one line each, with who let them happen", () => {
   assert.equal(decisionLabel({ decided_by: "person", decision: "deny" }), "Rejected");
   assert.equal(decisionLabel({ decided_by: "policy", decision: "deny" }), "Refused by rule");
   assert.equal(decisionLabel({ request_id: "r1" }), "Waiting for you");
+  assert.equal(decisionLabel({ request_id: "r1" }, false), "Not answered");
   assert.equal(decisionLabel({}), null);
   assert.equal(riskTone("destructive"), "high");
   assert.equal(riskTone("external_side_effect"), "medium");
@@ -140,4 +143,12 @@ test("a committing step reads as what it clicks or sends, and where", () => {
   assert.equal(commitLine({ kind: "click", label: "发布", site: "xiaohongshu.com" }), "Click “发布” (xiaohongshu.com)");
   assert.equal(commitLine({ kind: "enter", label: "Message", text: "10 点可以", site: "" }), "Press Enter in “Message” to send: 10 点可以");
   assert.equal(decisionLabel({ tool: "mcp__unzoo__browser_click", verb: "click", request_id: "r1", decided_by: "reviewer", decision: "allow" }), "Allowed after review");
+});
+
+test("what else waits for the person: hand-overs and steps nobody heard the end of", () => {
+  const items = ["approval", "question", "reconcile"].map((kind) => ({ kind, source: {}, view: {} }));
+  assert.deepEqual(needsOf(items).map((item) => item.kind), ["question", "reconcile"]);
+  assert.match(lostStepText({ commit: { kind: "click", label: "Send", site: "mail.example" } }), /Send.*mail\.example/);
+  assert.match(lostStepText({ verb: "run", target: "git push" }), /git push/);
+  assert.equal(lostStepText({ provider: "unzoo", method: "tab_create" }), "unzoo · tab_create");
 });

@@ -21,7 +21,11 @@
       "$ref": "https://contracts.unzoo.ai/v0/common/primitives.schema.json#/$defs/inbox_item_id"
     },
     "task_id": {
-      "$ref": "https://contracts.unzoo.ai/v0/common/primitives.schema.json#/$defs/task_id"
+      "description": "不属于任何任务时为 null：外部客户端的确认，或没带任务的一次 Provider 调用。",
+      "oneOf": [
+        { "$ref": "https://contracts.unzoo.ai/v0/common/primitives.schema.json#/$defs/task_id" },
+        { "type": "null" }
+      ]
     },
     "run_id": {
       "oneOf": [
@@ -33,7 +37,7 @@
     "kind": { "enum": ["approval", "question", "error", "result", "reconcile"] },
 
     "source_ref": {
-      "description": "指向真正的对象。kind 为 approval 时是 approval_id。",
+      "description": "指向真正的对象。kind 为 approval 时是 approval_id。InboxItem 从这些对象投影出来，不另存一份；对象了结，它就不再出现。",
       "type": "string",
       "minLength": 1
     },

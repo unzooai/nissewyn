@@ -37,6 +37,7 @@
 
 import type { AgentRunSettings } from "./agent-run-settings";
 import type { DevBoard } from "./dev-work";
+import type { InboxItem } from "./conversation";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeTaskPut, RuntimeThread } from "./runtime-tasks";
 import type {
   ActivityItem,
@@ -654,6 +655,10 @@ export interface RuntimeTaskPort {
   terminalInput(sessionId: string, input: string): Promise<void>;
   /** 人做完了智能体请他做的事（或者做不了）。 */
   answerHandover(sessionId: string, handoverId: string, done: boolean, note?: string): Promise<void>;
+  /** 所有在等人的事，一份清单：要批准的、请人接手的、不知道做没做成的。 */
+  inbox(): Promise<InboxItem[]>;
+  /** 人看过了：那一步做成了，或者没有。 */
+  settleInbox(source: InboxItem["source"], happened: boolean): Promise<void>;
   /** 把智能体的终端切到 Nissewyn 终端窗口的前台，让人接手。 */
   /** 是否真有一扇终端窗口把它切到了前台（没开窗口时为 false）。 */
   focusTerminal(sessionId: string): Promise<boolean>;
