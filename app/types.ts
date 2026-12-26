@@ -6,6 +6,7 @@ export type ViewId =
   | "approvals"
   | "artifacts"
   | "activity"
+  | "dev"
   | "plugins"
   | "terminal"
   | "settings";

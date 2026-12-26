@@ -28095,6 +28095,69 @@ body {
   .plugins-tabs { margin-left: 0; }
 }
 
+/* ---- 开发维护 ------------------------------------------------------------- */
+.dev-view .link-button { padding: 0; border: 0; background: none; color: var(--clarity-blue); font: inherit; cursor: pointer; }
+.dev-repo { color: var(--clarity-soft); font-size: 13px; }
+.dev-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dev-row > input { flex: 1 1 220px; }
+.dev-toolbar { justify-content: space-between; }
+.dev-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 8px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.dev-button:hover:not(:disabled) { background: var(--clarity-panel-soft); }
+.dev-button.is-primary, .dev-button.is-primary:hover:not(:disabled) { background: var(--clarity-blue); border-color: var(--clarity-blue); color: #fff; }
+.dev-button:disabled { opacity: 0.55; cursor: default; }
+.dev-cancel { align-self: flex-start; }
+.dev-view .plugins-card > textarea, .dev-row > input, .dev-item-body input, .dev-item-body textarea {
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 8px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font: inherit;
+  font-size: 13px;
+  min-width: 0;
+}
+.dev-view textarea { width: 100%; resize: vertical; }
+.dev-limits { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--clarity-line); }
+.dev-limits label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--clarity-soft); font-size: 12px; }
+.dev-notice { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 10px; background: var(--clarity-panel-soft); font-size: 13px; overflow-wrap: anywhere; }
+.dev-notice.is-bad { background: #fff0ee; color: var(--clarity-red); }
+.dev-list { display: flex; flex-direction: column; gap: 18px; padding-bottom: 12px; }
+.dev-list > section { display: flex; flex-direction: column; gap: 8px; }
+.dev-list h3 { display: flex; align-items: center; justify-content: space-between; min-height: 30px; margin: 0; font-size: 14px; }
+.dev-item { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--clarity-line); border-radius: 12px; background: var(--clarity-panel); }
+.dev-item.is-held { border-color: var(--clarity-amber); }
+.dev-item.is-failed { border-color: var(--clarity-red); }
+.dev-item-head { display: flex; align-items: center; gap: 10px; }
+.dev-item-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--clarity-ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.dev-item-title strong { font-weight: 600; overflow-wrap: anywhere; }
+.dev-item-status { flex: none; color: var(--clarity-soft); font-size: 12px; }
+.dev-kind { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--clarity-panel-soft); color: var(--clarity-soft); font-size: 11px; }
+.dev-kind.is-bug, .dev-kind.is-urgent { background: #fff0ee; color: var(--clarity-red); }
+.dev-kind.is-request { background: var(--clarity-blue-soft); color: var(--clarity-blue); }
+.dev-item-why { margin: 0; color: var(--clarity-amber); font-size: 13px; overflow-wrap: anywhere; }
+.dev-item-why.is-bad { color: var(--clarity-red); }
+.dev-item-body { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.dev-brief, .dev-source p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.dev-item-body summary { color: var(--clarity-soft); cursor: pointer; }
+.dev-item-body pre, .dev-diff { max-height: 420px; margin: 0; overflow: auto; padding: 10px 12px; border-radius: 10px; background: #121a2e; color: #ece7dc; font-size: 12px; line-height: 1.5; }
+.dev-item-body pre { white-space: pre-wrap; }
+.dev-diff .is-added { color: #8fd6a4; }
+.dev-diff .is-removed { color: #f2a49a; }
+.dev-source { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--clarity-line); color: var(--clarity-soft); }
+
 /* ---- 终端页：一整块夜色，上面是标签，下面是状态栏 ------------------------- */
 .terminal-page {
   --term-bg: #121a2e;

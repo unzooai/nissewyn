@@ -391,7 +391,9 @@ export function toTaskRun(run: RuntimeRun): TaskRun {
         ? `${t("有变化时运行")} · `
         : run.trigger === "delegate"
           ? `${t("另一个智能体交来的")} · `
-          : "";
+          : run.trigger === "dev"
+            ? `${t("开发维护交来的")} · `
+            : "";
   let text: string;
   if (status === "运行中") {
     text = run.waiting ? t("等你在收件箱确认一次工具调用") : summary ? summary.slice(-120) : t("智能体正在处理");

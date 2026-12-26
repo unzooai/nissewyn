@@ -1,0 +1,211 @@
+/**
+ * 开发维护：运行时（unterm-settings 的 dev_work）给的数据，和页面要的几个判断。
+ * 全是纯函数，页面和测试共用。
+ */
+
+import { t } from "../i18n";
+import type { RuntimeSchedule } from "./runtime-tasks";
+
+/** 出了什么事：运行时给原因码和原话，这里按界面语言说出来。 */
+export type DevNote = { code: string; detail: string };
+
+export type DevProject = {
+  id: string;
+  name: string;
+  path: string;
+  /** GitHub 上的 owner/name；不在 GitHub 上的没有。 */
+  repo: string | null;
+  has_remote: boolean;
+  base: string;
+  collect: RuntimeSchedule | null;
+  test: string;
+  agent: string;
+  reader: string;
+  collected_at: string | null;
+  /** 正在下载。 */
+  preparing: boolean;
+  /** 正在整理的反馈。 */
+  reading: string[];
+  reading_task: string;
+  error: DevNote | null;
+  pulls: { number: number; title: string; url: string; draft: boolean }[];
+  /** 还没整理的反馈条数。 */
+  unread: number;
+  collecting: boolean;
+  folder_missing: boolean;
+};
+
+export type DevItemStatus =
+  | "listed"
+  | "queued"
+  | "working"
+  | "checking"
+  | "held"
+  | "branch"
+  | "pr"
+  | "failed"
+  | "dismissed"
+  | "done";
+
+export type DevItem = {
+  id: string;
+  project: string;
+  kind: "bug" | "request" | "question" | "other";
+  title: string;
+  brief: string;
+  urgent: boolean;
+  sources: { key: string; url: string; text: string }[];
+  status: DevItemStatus;
+  updated_at: string;
+  worktree: string;
+  branch: string;
+  error: DevNote | null;
+  /** 为什么停下来等人看。 */
+  holds: DevNote[];
+  test: string;
+  test_output: string;
+  reply: string;
+  pushed: boolean;
+  pr: number | null;
+  url: string;
+  /** 它在“任务”里的那段对话。 */
+  task: string;
+  /** 智能体正等人批准一步。 */
+  waiting?: boolean;
+};
+
+export type DevBoard = {
+  projects: DevProject[];
+  items: DevItem[];
+  max_running: number;
+  max_per_project: number;
+  github_connected: boolean;
+};
+
+export type DevAction =
+  | "start"
+  | "save"
+  | "stop"
+  | "revise"
+  | "check"
+  | "push"
+  | "dismiss"
+  | "restore"
+  /** 只在页面上的两样：看改动、看对话。 */
+  | "diff"
+  | "open";
+
+/** 这一项此刻能做什么。和运行时允许的一致，多给了也会被它拒绝。 */
+export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">): DevAction[] {
+  const copy: DevAction[] = item.worktree ? ["diff", "check"] : [];
+  switch (item.status) {
+    case "listed":
+      return ["start", "save", "dismiss"];
+    case "queued":
+      return ["save", "stop", "dismiss"];
+    case "working":
+      return ["open", "stop"];
+    case "checking":
+      return ["open"];
+    case "held": {
+      // 什么都没改的，没有东西可推。
+      const empty = item.holds.some((hold) => hold.code === "no_change");
+      return empty ? ["open", "revise", "dismiss"] : ["revise", "push", "open", ...copy, "dismiss"];
+    }
+    case "failed":
+      return ["start", ...(item.worktree ? (["revise"] as DevAction[]) : []), "open", ...copy, "dismiss"];
+    case "branch":
+    case "pr":
+      return ["revise", "open", ...copy, "dismiss"];
+    case "dismissed":
+      return ["restore"];
+    default:
+      return [];
+  }
+}
+
+/** 停在人这里的。 */
+export function needsYou(item: Pick<DevItem, "status" | "waiting">): boolean {
+  return item.status === "held" || item.status === "failed" || (item.status === "working" && item.waiting === true);
+}
+
+export function groupItems(items: DevItem[]) {
+  const is = (...statuses: DevItemStatus[]) => items.filter((item) => statuses.includes(item.status));
+  const newest = (a: DevItem, b: DevItem) => b.updated_at.localeCompare(a.updated_at);
+  return {
+    attention: items.filter(needsYou).sort(newest),
+    // 紧急的在前，其余按进来的顺序。
+    listed: is("listed").sort((a, b) => Number(b.urgent) - Number(a.urgent)),
+    active: is("queued", "working", "checking").filter((item) => !needsYou(item)),
+    delivered: is("branch", "pr").sort(newest),
+    ended: is("done", "dismissed").sort(newest),
+  };
+}
+
+/** 没装 git：哪一步先碰到都一样说。 */
+const NO_GIT = /could not start git\b/;
+
+export function devNoteText(note: DevNote): string {
+  const detail = note.detail;
+  if (NO_GIT.test(detail)) return t("这台电脑上没有 git。先从 git-scm.com 安装，再试一次。");
+  switch (note.code) {
+    case "github_connect":
+      return t("GitHub 不让读这个仓库。它是私有的，或者没登录的次数用完了：连接 GitHub 再试。（{detail}）", { detail });
+    case "github_refused":
+      return t("GitHub 拒绝了。检查连接的密钥有没有这个仓库的权限（Issues、Pull requests、Contents）。（{detail}）", { detail });
+    case "github_unreachable":
+      return t("连不上 GitHub：{detail}", { detail });
+    case "github_error":
+      return t("GitHub 报错：{detail}", { detail });
+    case "download":
+      return t("没能下载：{detail}", { detail });
+    case "reading":
+      return t("反馈没整理成，都还留着，点「现在收集」再试：{detail}", { detail });
+    case "worktree":
+      return t("没能建工作副本：{detail}", { detail });
+    case "start":
+      return t("智能体没能启动：{error}", { error: detail });
+    case "agent":
+      return t("智能体中途出错：{detail}", { detail });
+    case "stopped":
+      return t("你停下了它");
+    case "interrupted":
+      return t("后台服务几次中断了它");
+    case "gone":
+      return t("它的对话被删掉了");
+    case "commit":
+      return t("没能提交：{detail}", { detail });
+    case "test":
+      return detail ? t("测试没跑起来：{detail}", { detail }) : t("测试没通过");
+    case "push":
+      return t("没能推送：{detail}", { detail });
+    case "no_change":
+      return t("智能体没有改任何东西。看看它说了什么，可能是在问你。");
+    case "nothing_new":
+      return t("这次没有新的改动。看看它说了什么。");
+    case "pipeline":
+      return t("改到了构建、发布或权限相关的文件：{detail}", { detail });
+    case "secret":
+      return detail ? t("像是包含密钥的文件：{detail}", { detail }) : t("改动里有像密钥的内容");
+    case "many_files":
+      return t("一次改了 {detail} 个文件", { detail });
+    default:
+      return detail || note.code;
+  }
+}
+
+/** 运行时拒绝一个请求时说的话。 */
+export function devErrorText(failure: unknown): string {
+  const raw = failure instanceof Error ? failure.message : String(failure);
+  if (NO_GIT.test(raw)) return t("这台电脑上没有 git。先从 git-scm.com 安装，再试一次。");
+  if (/\bnot_git\b/.test(raw)) return t("这个文件夹不是 git 项目");
+  if (/already added/.test(raw)) return t("这个项目已经加过了");
+  const exists = /exists:([^（(]+)/.exec(raw);
+  if (exists) return t("那里已经有同名的文件夹：{path}", { path: exists[1].trim() });
+  if (/not a GitHub repository/.test(raw)) return t("这不是 GitHub 仓库地址");
+  if (/not a folder/.test(raw)) return t("没有这个文件夹");
+  if (/agent is working on it/.test(raw)) return t("有智能体正在做它，先停下来");
+  const long = /too_long:(\d+)/.exec(raw);
+  if (long) return t("太长了，一次最多 {max} 个字，分几次粘贴", { max: long[1] });
+  return raw;
+}
