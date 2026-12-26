@@ -54,7 +54,8 @@ export type TaskSchedule = "仅运行一次" | "每天" | "工作日" | "每周"
 
 /** 有变化就运行：一个网页（隔几分钟看一次），或一个文件夹（有新文件）。 */
 export type TaskWatch =
-  | { kind: "web"; url: string; everyMinutes: number }
+  /** selector：只看页面里选中的那一块；part 是它的名字。 */
+  | { kind: "web"; url: string; everyMinutes: number; selector?: string; part?: string }
   | { kind: "folder"; path: string }
   /** 新邮件。密码（应用专用密码/授权码）只进系统凭据库，不在这里。 */
   | { kind: "mail"; address: string; host: string; filter: string }
@@ -404,6 +405,12 @@ export type TaskItem = {
   helperAgent?: string;
   /** 定时和有变化时的运行接着上一次的对话，智能体记得做过什么。 */
   keepConversation?: boolean;
+  /** 有变化时先让小模型看一眼，明显无关的不运行。 */
+  triage?: boolean;
+  /** 工作文件夹是 git 项目时，在自己的副本里改。 */
+  isolate?: boolean;
+  /** 放在哪个工作区；空：不属于任何一个。 */
+  space?: string;
   /** 运行时最近一次查看监视对象时出的错（运行时写，不推回去）。 */
   watchError?: string;
   /** 邮件、日历的密码或地址是否已存进系统凭据库（运行时写，不推回去）。 */

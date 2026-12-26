@@ -35,6 +35,8 @@ export type AgentRunSettings = {
    * 也可以指定一个现有身份（比如登录了你账号的那个）。
    */
   browserProfile: string;
+  /** 你看过说明、同意用的自带终端的智能体。运行时才有。 */
+  acceptedAgents?: string[];
 };
 
 export type AgentAutonomy = "cautious" | "balanced" | "autonomous";
@@ -72,7 +74,8 @@ const knownAgents: readonly string[] = ["claude-code", "codex-cli", "opencode", 
 export function parseAgentRunSettings(text: string | null): AgentRunSettings {
   if (!text) return { ...defaultAgentRunSettings };
   try {
-    const raw = JSON.parse(text) as Partial<AgentRunSettings> & { browser_profile?: unknown };
+    const raw = JSON.parse(text) as Partial<AgentRunSettings> & { browser_profile?: unknown; accepted_agents?: unknown };
+    const accepted = raw.acceptedAgents ?? raw.accepted_agents;
     const browserProfile = raw.browserProfile ?? raw.browser_profile;
     return {
       agent:
@@ -86,6 +89,7 @@ export function parseAgentRunSettings(text: string | null): AgentRunSettings {
         : defaultAgentRunSettings.autonomy,
       unattended: raw.unattended === true && raw.autonomy === "autonomous",
       browserProfile: typeof browserProfile === "string" ? browserProfile.trim() : "",
+      ...(Array.isArray(accepted) ? { acceptedAgents: accepted.filter((id) => typeof id === "string") } : {}),
     };
   } catch {
     return { ...defaultAgentRunSettings };
