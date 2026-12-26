@@ -112,23 +112,35 @@ pub fn export(task_id: &str, destination: impl AsRef<Path>) -> Result<serde_json
             "name": artifact.name,
             "media_type": artifact.media_type,
             "origin": artifact.origin,
+            "state": artifact.state,
+            "claimed_sha256": artifact.claimed_sha256,
+            "step_id": artifact.step_id,
+            "call_id": artifact.call_id,
             "created_at": artifact.created_at,
             "present": present,
         }));
     }
 
+    // The console names a task one way and the store another; the trail has
+    // whichever the writer knew.
+    let named = task.detail.get("console_id").and_then(|v| v.as_str());
+    let short = task_id.trim_start_matches("tsk_");
     let audit: Vec<serde_json::Value> = crate::audit_store::recent(usize::MAX)
         .into_iter()
-        .filter(|entry| entry.get("task_id").and_then(|v| v.as_str()) == Some(task_id))
+        .filter(|entry| {
+            let of = entry.get("task_id").and_then(|v| v.as_str());
+            of.is_some() && (of == Some(task_id) || of == Some(short) || of == named)
+        })
         .collect();
 
+    // The trail is scrubbed as it is written; the rest is on its way out.
     let record = json!({
-        "task": task,
+        "task": crate::audit_store::scrub(&serde_json::to_value(&task)?),
         "runs": runs,
-        "steps": steps,
+        "steps": crate::audit_store::scrub(&serde_json::to_value(&steps)?),
         "leases": leases,
         "authorisation": chains,
-        "calls": calls,
+        "calls": crate::audit_store::scrub(&serde_json::to_value(&calls)?),
         "artifacts": artifact_entries,
         "audit": audit,
     });
@@ -211,6 +223,15 @@ pub fn verify(bundle: impl AsRef<Path>) -> Result<Verdict> {
                 verdict
                     .problems
                     .push("task.json does not match the hash in the manifest".into());
+            }
+            // Each line of the trail also carries its own hash, from when it
+            // was written: a record edited and hashed again still shows here.
+            let record: serde_json::Value = serde_json::from_slice(&record).unwrap_or_default();
+            for entry in record.get("audit").and_then(|v| v.as_array()).into_iter().flatten() {
+                if !crate::audit_store::entry_holds(entry) {
+                    let seq = entry.get("seq").and_then(|v| v.as_i64()).unwrap_or(-1);
+                    verdict.problems.push(format!("audit entry {seq} does not match its own hash"));
+                }
             }
         }
         Err(error) => verdict.problems.push(format!("task.json is unreadable: {error}")),

@@ -307,7 +307,13 @@ export interface AgentRulePort {
   list(): Promise<{ rules: AgentRule[]; store?: string }>;
   add(draft: AgentRuleDraft): Promise<AgentRule>;
   remove(id: string): Promise<void>;
+  /** 哪些文件夹里智能体可以跑项目自己的浏览器自动化。 */
+  browserTests(): Promise<BrowserTestFolder[]>;
+  allowBrowserTests(folder: string, hours: number): Promise<BrowserTestFolder[]>;
+  endBrowserTests(id: string): Promise<BrowserTestFolder[]>;
 }
+
+export type BrowserTestFolder = { id: string; folder: string; expiresAt: string };
 
 export interface TeamPort {
   list(): Promise<TeamMember[]>;
@@ -462,6 +468,18 @@ export type RuntimeShells = {
 export type RuntimeTellWish = "now" | "later" | "silent";
 export type RuntimeTellRule = { kind: string; wish: RuntimeTellWish; hours: string | null; said: string; at: string };
 export type RuntimeTellClue = RuntimeTellRule & { count: number };
+/** 运行留下的文件副本和操作记录。 */
+export type RuntimeRecords = {
+  copies: number;
+  bytes: number;
+  quotaBytes: number;
+  keepDays: number | null;
+  auditIntact: boolean;
+  auditEntries: number;
+  auditDetail: string | null;
+};
+/** 一份副本。trusted 为假：内容和交来它的一方说的对不上，或存着的已经坏了。 */
+export type RuntimeRecordCopy = { id: string; name: string; bytes: number; createdAt: string; provider: string | null; trusted: boolean };
 export type RuntimeTellRules = { rules: RuntimeTellRule[]; clues: RuntimeTellClue[] };
 
 /**
@@ -668,6 +686,15 @@ export interface RuntimeTaskPort {
   installShell(id: string): Promise<void>;
   /** 终端里的程序看到的终端名；空字符串恢复默认。 */
   setTermProgram(name: string): Promise<void>;
+  /** 副本占了多少、留多久，操作记录是否完整。 */
+  records(): Promise<RuntimeRecords>;
+  /** 换成这样的规则会删掉什么，先不删。 */
+  recordsImpact(quotaMb: number, keepDays: number | null): Promise<{ copies: number; bytes: number; tasks: number }>;
+  setRecordsPolicy(quotaMb: number, keepDays: number | null): Promise<RuntimeRecords>;
+  taskRecords(taskId: string): Promise<RuntimeRecordCopy[]>;
+  /** 在选的文件夹里新建一个，返回它的路径。 */
+  exportRecord(taskId: string, folder: string): Promise<string>;
+  verifyRecord(folder: string): Promise<{ intact: boolean; problems: string[] }>;
   /** 学到的提醒规则（只存在本机）。 */
   tellRules(): Promise<RuntimeTellRules>;
   /** 忘掉一类事的规则和线索。 */

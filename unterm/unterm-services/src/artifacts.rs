@@ -118,6 +118,87 @@ pub fn put_file(path: impl AsRef<Path>, mut spec: NewArtifact) -> Result<Artifac
     store()?.record_artifact(spec)
 }
 
+/// What a provider said it produced.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct Reference {
+    /// A path or a `file://` address on this computer.
+    #[serde(alias = "path", alias = "storage_uri")]
+    pub uri: String,
+    #[serde(default, alias = "content_hash", alias = "hash")]
+    pub sha256: Option<String>,
+    #[serde(default, alias = "bytes")]
+    pub size: Option<u64>,
+    #[serde(default, alias = "mime", alias = "media_type")]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Take in what a provider handed over, checking it against what it said.
+///
+/// A file whose hash is not the one given is stored under its real one and
+/// marked `verification_failed`: evidence that something is wrong is still
+/// evidence, and dropping it silently would hide exactly that.
+pub fn accept(reference: &Reference, mut spec: NewArtifact) -> Result<Artifact> {
+    let path = match reference.uri.strip_prefix("file://") {
+        Some(rest) if cfg!(windows) => PathBuf::from(rest.trim_start_matches('/')),
+        Some(rest) => PathBuf::from(rest),
+        None => PathBuf::from(&reference.uri),
+    };
+    let claimed = reference.sha256.as_deref().map(|hash| hash.trim().trim_start_matches("sha256:").to_lowercase());
+    spec.media_type = reference.mime_type.clone().or(spec.media_type);
+    spec.name = reference.name.clone().or(spec.name);
+    spec.claimed_sha256 = claimed.filter(|hash| !hash.is_empty());
+    let artifact = put_file(&path, spec)?;
+    if artifact.state != "stored" {
+        log::warn!("{} is not the file its provider described (artifact {})", path.display(), artifact.id);
+        crate::audit_store::append(&serde_json::json!({
+            "at": chrono::Utc::now().to_rfc3339(),
+            "event": "artifact.verification_failed",
+            "artifact_id": artifact.id,
+            "sha256": artifact.sha256,
+            "claimed_sha256": artifact.claimed_sha256,
+            "origin": artifact.origin,
+        }));
+    }
+    Ok(artifact)
+}
+
+/// Where an artifact came from, all the way to who allowed it.
+pub fn trace(id: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let store = store()?;
+    let artifact = store.artifact(id)?.ok_or_else(|| anyhow!("no such artifact: {id}"))?;
+    let step = match artifact.step_id.as_deref() {
+        Some(step) => store.step(&unterm_tasks::StepId::parse(step)?)?,
+        None => None,
+    };
+    let task = match artifact.task_id.as_deref() {
+        Some(task) => store.task(&unterm_tasks::TaskId::parse(task)?)?,
+        None => None,
+    };
+    let call = match artifact.call_id.as_deref() {
+        Some(call) => store.call_by_id(call)?,
+        None => None,
+    };
+    let chain = match call.as_ref().and_then(|call| call.lease_id.as_deref()) {
+        Some(lease) => store.authorisation_chain(lease)?,
+        None => None,
+    };
+    let intact = verify(&artifact)?;
+    Ok(json!({
+        "artifact": artifact,
+        "intact": intact,
+        "task": task.map(|t| json!({"id": t.id, "title": t.title, "state": t.state})),
+        "step": step.map(|s| json!({"id": s.id, "run_id": s.run_id, "kind": s.kind, "state": s.state})),
+        "provider": call.as_ref().map(|c| c.provider.clone()),
+        "call": call.map(|c| json!({"id": c.id, "method": c.method, "capability": c.capability, "state": c.state})),
+        "lease": chain.as_ref().map(|c| &c.lease),
+        "grant": chain.as_ref().and_then(|c| c.grant.as_ref()),
+        "approval": chain.as_ref().and_then(|c| c.approval.as_ref()),
+    }))
+}
+
 /// Read an artifact's bytes back.
 pub fn read(artifact: &Artifact) -> Result<Vec<u8>> {
     let path = blob_path(&artifact.sha256);
@@ -185,6 +266,117 @@ pub fn usage() -> Result<Usage> {
 /// applied by [`enforce_quota`], which callers run after producing something.
 pub const DEFAULT_QUOTA_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 
+/// How long copies are kept and how much room they may take. The files a task
+/// made for the person are theirs and are not touched by any of this.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Policy {
+    pub quota_bytes: i64,
+    /// Days, or as long as there is room.
+    #[serde(default)]
+    pub keep_days: Option<i64>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self { quota_bytes: DEFAULT_QUOTA_BYTES, keep_days: None }
+    }
+}
+
+const POLICY_FILE: &str = "artifact_policy.json";
+
+pub fn policy() -> Policy {
+    unterm_protocol::state_path(POLICY_FILE)
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_policy(next: Policy) -> Result<()> {
+    anyhow::ensure!(next.quota_bytes >= 50 * 1024 * 1024, "keep room for at least 50 MB");
+    anyhow::ensure!(next.keep_days.map_or(true, |days| days >= 1), "keep copies for at least a day");
+    let path = unterm_protocol::state_path(POLICY_FILE).ok_or_else(|| anyhow!("there is no state directory"))?;
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, serde_json::to_vec_pretty(&next)?)?;
+    std::fs::rename(&partial, &path)?;
+    Ok(())
+}
+
+/// What a policy would delete, before it does.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Impact {
+    pub artifacts: Vec<String>,
+    /// Bytes that come free: content another artifact still has stays.
+    pub bytes: i64,
+    pub tasks: Vec<String>,
+}
+
+/// Tasks with work going on. A task somebody can always run again never ends
+/// itself; what says it is busy is a run that has not.
+fn live_tasks(store: &unterm_tasks::TaskStore) -> Result<std::collections::BTreeSet<String>> {
+    let mut live = std::collections::BTreeSet::new();
+    for task in store.tasks()?.into_iter().filter(|task| !task.state.is_terminal()) {
+        let runs = store.runs(&task.id)?;
+        if runs.is_empty() || runs.iter().any(|run| !run.state.is_terminal()) {
+            live.insert(task.id.to_string());
+        }
+    }
+    Ok(live)
+}
+
+/// The ones a policy lets go: too old, then the oldest until the rest fits.
+/// Never a running task's.
+pub fn impact(policy: &Policy) -> Result<Impact> {
+    let store = store()?;
+    let mut all = store.artifacts()?;
+    all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    let live = live_tasks(&store)?;
+    let oldest = policy.keep_days.map(|days| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339());
+    let mut left: std::collections::BTreeMap<String, (usize, i64)> = Default::default();
+    for artifact in &all {
+        left.entry(artifact.sha256.clone()).or_insert((0, artifact.bytes)).0 += 1;
+    }
+    let mut held: i64 = left.values().map(|(_, bytes)| bytes).sum();
+    let mut found = Impact::default();
+    for artifact in &all {
+        if artifact.task_id.as_deref().is_some_and(|task| live.contains(task)) {
+            continue;
+        }
+        let too_old = oldest.as_deref().is_some_and(|oldest| artifact.created_at.as_str() < oldest);
+        if !too_old && held <= policy.quota_bytes {
+            continue;
+        }
+        found.artifacts.push(artifact.id.clone());
+        if let Some(task) = artifact.task_id.clone().filter(|task| !found.tasks.contains(task)) {
+            found.tasks.push(task);
+        }
+        if let Some((count, bytes)) = left.get_mut(&artifact.sha256) {
+            *count -= 1;
+            if *count == 0 {
+                held -= *bytes;
+                found.bytes += *bytes;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Carry the policy out.
+pub fn tidy() -> Result<Impact> {
+    let found = impact(&policy())?;
+    for id in &found.artifacts {
+        forget(id)?;
+    }
+    if !found.artifacts.is_empty() {
+        crate::audit_store::append(&serde_json::json!({
+            "at": chrono::Utc::now().to_rfc3339(),
+            "event": "artifact.tidied",
+            "artifacts": found.artifacts.len(),
+            "bytes": found.bytes,
+        }));
+    }
+    Ok(found)
+}
+
 /// What a sweep did, and whether it was enough.
 ///
 /// `still_over` exists because the answer can honestly be "no": a running
@@ -210,12 +402,7 @@ pub fn enforce_quota(limit_bytes: i64) -> Result<Sweep> {
     let mut artifacts = store.artifacts()?;
     artifacts.sort_by(|a, b| a.created_at.cmp(&b.created_at));
 
-    let live: std::collections::BTreeSet<String> = store
-        .tasks()?
-        .into_iter()
-        .filter(|task| !task.state.is_terminal())
-        .map(|task| task.id.to_string())
-        .collect();
+    let live = live_tasks(&store)?;
 
     let mut total: i64 = artifacts.iter().map(|artifact| artifact.bytes).sum();
     let mut held = 0;
@@ -266,6 +453,54 @@ mod tests {
         assert_eq!(artifact.bytes, 14);
         assert_eq!(read(&artifact).unwrap(), b"hello evidence");
         assert!(verify(&artifact).unwrap());
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_its_provider_said_is_marked() {
+        let _isolated = isolate();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"pixels").unwrap();
+        let reference = |hash: &str| Reference {
+            uri: file.display().to_string(),
+            sha256: Some(hash.to_string()),
+            ..Default::default()
+        };
+        let good = accept(&reference(&format!("sha256:{}", hash_bytes(b"pixels").to_uppercase())), spec("provider.call")).unwrap();
+        assert_eq!((good.state.as_str(), good.name.as_deref()), ("stored", Some("shot.png")));
+        let bad = accept(&reference(&hash_bytes(b"other pixels")), spec("provider.call")).unwrap();
+        assert_eq!(bad.state, "verification_failed");
+        assert_eq!(bad.sha256, good.sha256, "kept under its real hash");
+        let kept = store().unwrap().artifact(&bad.id).unwrap().unwrap();
+        assert_eq!(kept, bad, "and still marked when read back");
+        assert!(crate::audit_store::recent(10).iter().any(|e| e["event"] == "artifact.verification_failed"));
+        let gone = Reference { uri: dir.path().join("none").display().to_string(), ..Default::default() };
+        assert!(accept(&gone, spec("provider.call")).is_err());
+    }
+
+    #[test]
+    fn a_policy_says_what_it_deletes_before_it_does() {
+        let _isolated = isolate();
+        let store = store().unwrap();
+        let task = store.create_task("console", "report").unwrap();
+        let of = |bytes: &[u8]| {
+            put_bytes(bytes, NewArtifact { task_id: Some(task.id.to_string()), ..spec("run") }).unwrap()
+        };
+        let old = of(b"0123456789");
+        of(b"0123456789");
+        let new = of(b"abcde");
+        let tight = Policy { quota_bytes: 7, keep_days: None };
+        assert!(impact(&tight).unwrap().artifacts.is_empty(), "the task has not ended");
+        store.set_task_state(&task.id, unterm_tasks::State::Running, task.version).unwrap();
+        let running = store.task(&task.id).unwrap().unwrap();
+        store.set_task_state(&task.id, unterm_tasks::State::Succeeded, running.version).unwrap();
+        let found = impact(&tight).unwrap();
+        assert_eq!((found.artifacts.len(), found.bytes, found.tasks.len()), (2, 10, 1), "{found:?}");
+        assert!(found.artifacts.contains(&old.id) && !found.artifacts.contains(&new.id));
+        assert!(blob_path(&old.sha256).exists(), "nothing went yet");
+        assert!(set_policy(Policy { quota_bytes: 1, keep_days: None }).is_err());
+        assert!(impact(&Policy { keep_days: Some(1), ..Policy::default() }).unwrap().artifacts.is_empty());
+        assert!(tidy().unwrap().artifacts.is_empty(), "the usual policy has room");
     }
 
     #[test]

@@ -28,6 +28,7 @@ import type {
   ActivityPort,
   AgentRule,
   AgentRulePort,
+  BrowserTestFolder,
   ApprovalDecision,
   ApprovalPort,
   ArtifactPort,
@@ -347,6 +348,7 @@ export function createMockProvider(): WorkspaceProvider {
 
   /** 演示版的常设规则：只活在这一页里，真规则在 unterm 的状态目录。 */
   let agentRules: AgentRule[] = [];
+  let browserTestFolders: BrowserTestFolder[] = [];
   const agentRulePort: AgentRulePort = {
     async list() {
       return { rules: clone(agentRules) };
@@ -371,6 +373,18 @@ export function createMockProvider(): WorkspaceProvider {
       const before = agentRules.length;
       agentRules = agentRules.filter((rule) => rule.id !== id);
       if (agentRules.length === before) throw new Error(t("没有这条规则：{id}", { id }));
+    },
+    async browserTests() {
+      return clone(browserTestFolders);
+    },
+    async allowBrowserTests(folder, hours) {
+      const expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString();
+      browserTestFolders = [...browserTestFolders, { id: nextId("grant"), folder, expiresAt }];
+      return clone(browserTestFolders);
+    },
+    async endBrowserTests(id) {
+      browserTestFolders = browserTestFolders.filter((item) => item.id !== id);
+      return clone(browserTestFolders);
     },
   };
 
@@ -502,6 +516,24 @@ export function createMockProvider(): WorkspaceProvider {
         throw new Error(t("演示版没有本机运行时"));
       },
       async setTermProgram() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async records() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async recordsImpact() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async setRecordsPolicy() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async taskRecords() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async exportRecord() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async verifyRecord() {
         throw new Error(t("演示版没有本机运行时"));
       },
       async tellRules() {

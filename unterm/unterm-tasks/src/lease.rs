@@ -122,7 +122,7 @@ pub struct CallRecord {
     pub capability: String,
     pub method: String,
     pub lease_id: Option<String>,
-    /// pending | succeeded | failed | cancelled
+    /// pending | succeeded | failed | cancelled | uncertain
     pub state: String,
     pub request_sha256: String,
     pub response_sha256: Option<String>,
@@ -134,7 +134,7 @@ pub struct CallRecord {
 
 impl CallRecord {
     pub fn is_finished(&self) -> bool {
-        self.state != "pending"
+        self.state != "pending" && self.state != "uncertain"
     }
 }
 
@@ -149,12 +149,19 @@ pub enum CallSlot {
     /// Somebody is performing it right now. Neither repeating it nor
     /// pretending it is done would be true, so the caller is told which.
     InFlight(CallRecord),
+    /// It was sent and nobody heard how it ended: the process died, or the
+    /// answer never came. It may have happened. Whoever asked has to look
+    /// before doing it again.
+    Uncertain(CallRecord),
 }
 
 impl CallSlot {
     pub fn record(&self) -> &CallRecord {
         match self {
-            CallSlot::Fresh(record) | CallSlot::Settled(record) | CallSlot::InFlight(record) => {
+            CallSlot::Fresh(record)
+            | CallSlot::Settled(record)
+            | CallSlot::InFlight(record)
+            | CallSlot::Uncertain(record) => {
                 record
             }
         }

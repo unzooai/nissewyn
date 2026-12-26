@@ -105,10 +105,102 @@ pub fn append_correlated(entry: &serde_json::Value, correlation: &Correlation) {
         return;
     };
     prune_once(&dir);
-    let mut entry = entry.clone();
+    // Every door into the trail, whoever is writing: an agent's events carry
+    // whole tool arguments, and those are where a pasted key turns up.
+    let mut entry = scrub(entry);
     correlation.stamp(&mut entry);
     if let Err(error) = append_in(&dir, chrono::Local::now().date_naive(), &entry) {
         log::warn!("audit entry not persisted: {error:#}");
+    }
+}
+
+/// Field names whose value is a secret whatever it looks like. Matched at the
+/// end of the name: `input_tokens` is a count.
+const SECRET_FIELDS: &[&str] = &[
+    "token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie", "credential", "private_key",
+];
+
+/// A copy without what looks like a secret. The shape stays, so a reader can
+/// see that something was there.
+pub fn scrub(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, inner)| {
+                    let name = key.to_lowercase().replace('-', "_");
+                    let secret = SECRET_FIELDS.iter().any(|field| name.ends_with(field));
+                    let kept = match inner {
+                        Value::String(text) if secret && !text.is_empty() => Value::String("<redacted>".into()),
+                        inner => scrub(inner),
+                    };
+                    (key.clone(), kept)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(scrub).collect()),
+        Value::String(text) => Value::String(scrub_text(text)),
+        other => other.clone(),
+    }
+}
+
+/// [`scrub`] for text: keys by the shape their issuers give them, anything
+/// after a name that says it is one, and private key blocks.
+pub fn scrub_text(text: &str) -> String {
+    use regex::Regex;
+    static SHAPES: std::sync::OnceLock<Vec<(Regex, &'static str)>> = std::sync::OnceLock::new();
+    let shapes = SHAPES.get_or_init(|| {
+        [
+            (r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|\z)", "<redacted private key>"),
+            (
+                r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{16,}|[rs]k_(live|test)_[A-Za-z0-9]{10,}|xox[a-z]-[A-Za-z0-9\-]{10,}|AKIA[A-Z0-9]{12,}|AIza[A-Za-z0-9_\-]{30,}|lin_api_[A-Za-z0-9]{10,}|ntn_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)",
+                "<redacted>",
+            ),
+            (r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{12,}", "$1 <redacted>"),
+            (
+                r#"(?i)((?:token|secret|password|passwd|api[_-]?key|credential|private[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;&}]{4,}"#,
+                "$1<redacted>",
+            ),
+            (r"(?i)(://[^/\s:@]+:)[^/\s@]+@", "$1<redacted>@"),
+        ]
+        .into_iter()
+        .map(|(pattern, with)| (Regex::new(pattern).expect("a secret's shape"), with))
+        .collect()
+    });
+    let mut out = std::borrow::Cow::Borrowed(text);
+    for (pattern, with) in shapes {
+        if pattern.is_match(&out) {
+            out = std::borrow::Cow::Owned(pattern.replace_all(&out, *with).into_owned());
+        }
+    }
+    out.into_owned()
+}
+
+/// How far the trail had got, written after each entry. Entries cut off the
+/// end leave a chain that is whole in itself; this is what says it was longer.
+const TIP_FILE: &str = "tip.json";
+
+fn write_tip(dir: &Path, seq: i64, sha: &str) {
+    use std::io::{Seek, SeekFrom};
+    static HANDLE: std::sync::OnceLock<parking_lot::Mutex<Option<(PathBuf, std::fs::File)>>> = std::sync::OnceLock::new();
+    let mut held = HANDLE.get_or_init(Default::default).lock();
+    let path = dir.join(TIP_FILE);
+    // Kept open: opening a file that was just written costs more than the
+    // whole append (see `WrittenTip`). Fixed width, so it never needs cutting.
+    if held.as_ref().map_or(true, |(at, _)| *at != path || !path.exists()) {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        *held = options.open(&path).ok().map(|file| (path, file));
+    }
+    let line = format!("{{\"seq\":{seq:>20},\"sha256\":\"{sha}\"}}\n");
+    let wrote = held.as_mut().map(|(_, file)| file.seek(SeekFrom::Start(0)).and_then(|_| file.write_all(line.as_bytes())));
+    if !matches!(wrote, Some(Ok(()))) {
+        *held = None;
     }
 }
 
@@ -126,6 +218,12 @@ fn entry_hash(entry: &serde_json::Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical(&copy).as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+/// Whether an entry is still what was written. One from before entries had
+/// hashes says nothing either way.
+pub fn entry_holds(entry: &serde_json::Value) -> bool {
+    entry.get("sha256").and_then(|v| v.as_str()).map_or(true, |recorded| entry_hash(entry) == recorded)
 }
 
 /// Serialise with keys in a fixed order, so the same entry always hashes the
@@ -223,6 +321,20 @@ fn verify_chain_in(dir: &Path) -> ChainReport {
         }
         expected_seq = (seq >= 0).then_some(seq + 1);
         previous = Some(recorded.to_string());
+    }
+    let tip: Option<serde_json::Value> =
+        std::fs::read(dir.join(TIP_FILE)).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    if let Some(seq) = tip.as_ref().and_then(|tip| tip.get("seq")?.as_i64()) {
+        // `expected_seq` is one past the last entry there is. An older build
+        // sharing the folder writes entries and no tip, so further is fine.
+        if expected_seq.unwrap_or(0) <= seq {
+            return ChainReport {
+                entries: entries.len(),
+                intact: false,
+                broken_at: Some(entries.len()),
+                detail: Some(format!("the end is missing: entry {seq} was written and is not there")),
+            };
+        }
     }
     ChainReport {
         entries: entries.len(),
@@ -451,6 +563,7 @@ fn append_in(dir: &Path, date: chrono::NaiveDate, entry: &serde_json::Value) -> 
         line.insert(0, '\n');
     }
     file.write_all(line.as_bytes())?;
+    write_tip(dir, seq, &hash);
 
     // Remember where that left the file, so the next append does not have to
     // reopen it to find out. Length from the handle we already hold: asking
@@ -643,6 +756,58 @@ mod tests {
         let report = verify_chain_in(dir.path());
         assert!(!report.intact, "a deleted entry left no trace");
         assert_eq!(report.broken_at, Some(1));
+    }
+
+    #[test]
+    fn cutting_the_end_off_is_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = date("2026-07-01");
+        for n in 0..5 {
+            append_in(dir.path(), day, &json!({"n": n})).unwrap();
+        }
+        assert!(verify_chain_in(dir.path()).intact);
+        let path = dir.path().join(file_name(day));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = text.lines().take(3).collect();
+        std::fs::write(&path, format!("{}\n", kept.join("\n"))).unwrap();
+        let report = verify_chain_in(dir.path());
+        assert!(!report.intact && report.detail.as_deref().unwrap().contains("entry 4"), "{report:?}");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!verify_chain_in(dir.path()).intact, "a whole day gone is a cut too");
+    }
+
+    #[test]
+    fn no_secret_reaches_the_trail_or_a_bundle() {
+        let _env = crate::test_env::IsolatedEnv::new();
+        // Put together here, so no scanner takes this file for a leak.
+        let secrets = [
+            format!("ghp_{}", "a1B2".repeat(9)),
+            format!("sk-ant-{}", "x9Y8".repeat(8)),
+            format!("lin_api_{}", "q7".repeat(12)),
+            format!("eyJ{}.{}.{}", "hbGciOi".repeat(3), "c3ViIjox".repeat(3), "sig0".repeat(4)),
+            "hunter2-correct-horse".to_string(),
+        ];
+        append(&json!({
+            "event": "tool_call.requested",
+            "arguments": {
+                "command": format!("curl -H 'Authorization: Bearer {}' https://x", secrets[3]),
+                "env": {"GITHUB_TOKEN": secrets[0], "note": format!("key {}", secrets[1])},
+                "headers": [format!("api_key={}", secrets[2])],
+            },
+            "password": secrets[4],
+            "text": format!("https://me:{}@example.com/ and {{\"password\": \"{}\"}}", secrets[4], secrets[4]),
+            "usage": {"input_tokens": 12, "output_tokens": 3},
+        }));
+        let written: String = std::fs::read_dir(audit_dir().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|file| std::fs::read_to_string(file.path()).unwrap())
+            .collect();
+        for secret in &secrets {
+            assert!(!written.contains(secret.as_str()), "{secret} is in the trail: {written}");
+        }
+        assert!(written.contains("\"input_tokens\":12") && written.contains("curl -H"), "the rest stays: {written}");
+        assert!(verify_chain().intact);
     }
 
     #[test]

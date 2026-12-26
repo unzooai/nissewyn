@@ -242,6 +242,9 @@ pub enum Failure {
     Cancelled,
     /// It failed for its own reasons.
     Provider(String),
+    /// It was sent, and whether it happened is not known. Never repeated on
+    /// anybody's behalf: look first, then settle the call.
+    Uncertain { call_id: String, why: String },
 }
 
 impl std::fmt::Display for Failure {
@@ -260,6 +263,11 @@ impl std::fmt::Display for Failure {
             Failure::Lease(refusal) => write!(f, "the lease was refused: {}", refusal.as_str()),
             Failure::Cancelled => write!(f, "cancelled"),
             Failure::Provider(why) => write!(f, "the provider failed: {why}"),
+            Failure::Uncertain { call_id, why } => write!(
+                f,
+                "uncertain_outcome: {why}. It may or may not have happened, so do not repeat it: \
+                 check the actual state first, then record what you found with provider.settle (call {call_id})"
+            ),
         }
     }
 }

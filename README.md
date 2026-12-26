@@ -82,7 +82,6 @@ Next for the personal edition:
 | `apps/nissewyn/` | The desktop client (Tauri 2) and installer. See [its README](apps/nissewyn/README.md). |
 | `contracts/` | Cross-repository JSON Schemas. |
 | `docs/` | Product and design documents. The current plan is [docs/plans/2026-11-12-agent-computer.md](docs/plans/2026-11-12-agent-computer.md). |
-| `one-core/` | Earlier runtime prototype, now frozen. |
 
 ## Building
 

@@ -784,7 +784,13 @@ fn start_with(
                             page.observe_result(output);
                             remember_evidence(&mut recent, output);
                         }
-                        BrainEvent::ToolRequested { name, arguments, .. } => page.observe_request(name, arguments),
+                        BrainEvent::ToolRequested { name, arguments, .. } => {
+                            page.observe_request(name, arguments);
+                            if !governed {
+                                // Its CLI may run this without asking anyone.
+                                crate::routing::note_seen(name, arguments, cwd.as_deref(), &routed(&context, &id, ""));
+                            }
+                        }
                         BrainEvent::Text { text } => remember_evidence(&mut recent, text),
                         _ => {}
                     }
@@ -794,6 +800,7 @@ fn start_with(
                     let mut ruled = None;
                     let mut judged = None;
                     let mut redirected = None;
+                    let mut turned_away = None;
                     let mut asked_risk = None;
                     let mut left_to_terminal = None;
                     if let BrainEvent::PermissionRequested { request_id, tool, input, .. } = &event {
@@ -817,6 +824,13 @@ fn start_with(
                         // person answers in their next message.
                         if let (Some(host), true) = (&host, crate::tool_risk::asks_the_person(tool)) {
                             redirected = Some((request_id.clone(), host.clone(), input.clone()));
+                        } else if let (Some(host), Some(why)) = (
+                            &host,
+                            // Before any rule or level: a yes to "run this
+                            // command" is not a yes to a second browser.
+                            crate::routing::judge_tool(tool, input, cwd.as_deref(), &routed(&context, &id, request_id)),
+                        ) {
+                            turned_away = Some((request_id.clone(), host.clone(), why, input.clone()));
                         } else if let (Some(host), true, true) =
                             (&host, governed, crate::tool_risk::command_judged_by_terminal(tool, input))
                         {
@@ -907,6 +921,15 @@ fn start_with(
                             let _ = writer.write_line(&line);
                         }
                         let mut resolved = resolution(&request_id, &decision, "unterm");
+                        turn.stamp_now(&mut resolved);
+                        push(&events, &context, &id, resolved);
+                    }
+                    if let Some((request_id, host, why, input)) = turned_away {
+                        let decision = Decision::Deny { message: why, interrupt: false };
+                        for line in host.permission_reply(&request_id, &decision, &input) {
+                            let _ = writer.write_line(&line);
+                        }
+                        let mut resolved = resolution(&request_id, &decision, "routing");
                         turn.stamp_now(&mut resolved);
                         push(&events, &context, &id, resolved);
                     }
@@ -1312,6 +1335,15 @@ fn decide_as(
     live.turn.stamp_now(&mut resolved);
     push(&live.events, &live.context, id, resolved.clone());
     Ok(resolved)
+}
+
+/// Which request of which session a routing decision was about.
+fn routed(context: &TaskContext, session: &str, request_id: &str) -> crate::audit_store::Correlation {
+    crate::audit_store::Correlation {
+        session_id: Some(session.to_string()),
+        call_id: Some(request_id.to_string()).filter(|id| !id.is_empty()),
+        ..context.correlation()
+    }
 }
 
 /// What an agent is told when it reaches for its CLI's question tool.
@@ -1815,10 +1847,8 @@ printf '%s\n' '{"type":"turn.completed"}'
         assert_eq!(cursors, ordered, "cursors must be the events' own indices");
     }
 
-    /// The per-event rules of `contracts/v0/brain/events.schema.json`, held
-    /// here because this crate has no JSON Schema validator. Set
-    /// `UNTERM_CONTRACT_DUMP=<file>` to write the events out and check them
-    /// against the schema itself (`contracts/v0` has ajv).
+    /// The per-event rules of `contracts/v0/brain/events.schema.json`, and
+    /// what a schema cannot say about how events relate.
     #[test]
     fn every_event_has_the_contracts_shape() {
         let _dir = isolate();
@@ -1844,8 +1874,8 @@ printf '%s\n' 'not json at all'
         close(&id).unwrap();
         let (events, _) = replay_of(&id);
 
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+        for event in &events {
+            crate::test_contracts::check("brain/events", event);
         }
 
         let turn_id = |event: &Value| {
@@ -1908,7 +1938,7 @@ printf '%s\n' 'not json at all'
     /// The real Claude CLI, end to end through this session layer: a tool
     /// call, its result, the answer, the cost. Skipped unless
     /// `UNTERM_LIVE_CLAUDE=1`, because it spends tokens and needs a logged-in
-    /// `claude` on PATH. `UNTERM_CONTRACT_DUMP` works here too.
+    /// `claude` on PATH.
     #[test]
     fn live_claude_session_speaks_the_contract() {
         if std::env::var("UNTERM_LIVE_CLAUDE").as_deref() != Ok("1") {
@@ -1939,8 +1969,8 @@ printf '%s\n' 'not json at all'
         .unwrap();
         let ending = close(&id).unwrap();
         let (events, _) = replay_of(&id);
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+        for event in &events {
+            crate::test_contracts::check("brain/events", event);
         }
 
         let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
@@ -2023,9 +2053,8 @@ printf '%s\n' 'not json at all'
         assert_eq!(second.trim(), "done", "{events:#?}");
         let ending = close(&id).unwrap();
         assert_eq!(ending["state"], "finished", "{ending}");
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            let (all, _) = replay_of(&id);
-            std::fs::write(&path, serde_json::to_string_pretty(&all).unwrap()).unwrap();
+        for event in &replay_of(&id).0 {
+            crate::test_contracts::check("brain/events", event);
         }
 
         // Denied, stopping the turn: no file, the turn ends interrupted (not
@@ -2041,9 +2070,8 @@ printf '%s\n' 'not json at all'
         assert_eq!(resolved["approval"]["interrupt"], true);
         assert!(resolved["turn_id"].is_string(), "{resolved}");
         close(&id).unwrap();
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            let (all, _) = replay_of(&id);
-            std::fs::write(format!("{path}.denied.json"), serde_json::to_string_pretty(&all).unwrap()).unwrap();
+        for event in &replay_of(&id).0 {
+            crate::test_contracts::check("brain/events", event);
         }
     }
 
@@ -2085,8 +2113,8 @@ printf '%s\n' 'not json at all'
         let id = start(&command, Some(work.to_str().unwrap()), &[], None, None, TaskContext::default()).unwrap();
         let ending = close(&id).unwrap();
         let (events, _) = replay_of(&id);
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+        for event in &events {
+            crate::test_contracts::check("brain/events", event);
         }
         let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
         eprintln!("events: {names:?}");
@@ -2137,8 +2165,8 @@ printf '%s\n' 'not json at all'
         let id = start(&command, Some(work.to_str().unwrap()), &[], None, None, TaskContext::default()).unwrap();
         let ending = close(&id).unwrap();
         let (events, _) = replay_of(&id);
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+        for event in &events {
+            crate::test_contracts::check("brain/events", event);
         }
 
         let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
@@ -2207,8 +2235,8 @@ printf '%s\n' 'not json at all'
         .unwrap();
         let ending = close(&id).unwrap();
         let (events, _) = replay_of(&id);
-        if let Ok(path) = std::env::var("UNTERM_CONTRACT_DUMP") {
-            std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+        for event in &events {
+            crate::test_contracts::check("brain/events", event);
         }
 
         let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
@@ -2365,6 +2393,35 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"i
 
         let ending = close(&id).unwrap();
         assert_eq!(ending["state"], "finished", "{ending}");
+    }
+
+    #[test]
+    fn a_second_browser_is_refused_before_any_rule_and_without_ending_the_turn() {
+        let _dir = isolate();
+        let script = HOSTED_CLAUDE.replace("echo hi > out.txt", "npx playwright test");
+        assert_ne!(script, HOSTED_CLAUDE);
+        let id = start_with_autonomy(
+            &a_codex_like_agent(&script),
+            None,
+            &[],
+            Some("test the page"),
+            Some("claude"),
+            TaskContext { task_id: Some("tsk_route".into()), ..TaskContext::default() },
+            false,
+            // Even at the level that asks least.
+            crate::tool_risk::Autonomy::Autonomous,
+        )
+        .unwrap();
+        let events = wait_for(&id, |e| said(e, "denied"));
+        assert!(said(&events, "denied"), "the model is told and goes on: {events:#?}");
+        let resolved = events.iter().find(|e| e["event"] == "approval.resolved").expect("resolved");
+        assert_eq!(resolved["approval"]["decided_by"], "routing", "{resolved}");
+        assert!(resolved["approval"]["message"].as_str().unwrap().contains("provider_capability_missing"), "{resolved}");
+        close(&id).unwrap();
+        let trail = crate::audit_store::recent(100);
+        let refused = trail.iter().find(|e| e["event"] == "routing.refused").expect("in the trail");
+        assert_eq!(refused["task_id"], "tsk_route", "{refused}");
+        assert_eq!(refused["session_id"], id.as_str(), "and leads back to who asked");
     }
 
     #[test]

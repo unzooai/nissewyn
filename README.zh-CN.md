@@ -60,7 +60,6 @@ Nissewyn 不是另一个聊天客户端，而是给 AI 智能体干活用的电�
 | `apps/nissewyn/` | 桌面客户端（Tauri 2）和安装包，见[它的说明](apps/nissewyn/README.md) |
 | `contracts/` | 跨仓库 JSON Schema |
 | `docs/` | 产品和设计文档。当前计划见 [docs/plans/2026-11-12-agent-computer.md](docs/plans/2026-11-12-agent-computer.md) |
-| `one-core/` | 早期的运行时原型，已冻结 |
 
 ## 构建
 

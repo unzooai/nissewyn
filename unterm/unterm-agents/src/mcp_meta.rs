@@ -514,6 +514,7 @@ pub const MCP_METHODS: &[McpMethod] = &[
     McpMethod { name: "provider.acquire", namespace: "providers", summary: "Ask for a lease on a capability; answers `waiting` when no provider is ready.", params: &[Param { name: "capability", kind: "string", required: true, summary: "browser | profile | computer" }, Param { name: "ttl_seconds", kind: "integer", required: false, summary: "" }, Param { name: "task_id", kind: "string", required: false, summary: "" }] },
     McpMethod { name: "provider.call", namespace: "providers", summary: "Do one thing through a provider, under a lease. Every use needs its own `seq`.", params: &[Param { name: "lease", kind: "string", required: true, summary: "" }, Param { name: "seq", kind: "integer", required: true, summary: "Higher than the last use of this lease." }, Param { name: "capability", kind: "string", required: true, summary: "" }, Param { name: "method", kind: "string", required: true, summary: "The provider's own tool name." }, Param { name: "params", kind: "object", required: false, summary: "" }, Param { name: "idempotency_key", kind: "string", required: false, summary: "Repeating a key returns the first answer instead of acting twice." }] },
     McpMethod { name: "provider.revoke_lease", namespace: "providers", summary: "Take one lease back.", params: &[Param { name: "lease", kind: "string", required: true, summary: "" }] },
+    McpMethod { name: "provider.settle", namespace: "providers", summary: "Record what became of a call that answered `uncertain_outcome`, after looking.", params: &[Param { name: "call", kind: "string", required: true, summary: "" }, Param { name: "happened", kind: "boolean", required: true, summary: "Whether it took effect." }, Param { name: "found", kind: "string", required: true, summary: "What you saw that tells you." }] },
     McpMethod { name: "provider.chain", namespace: "providers", summary: "Everything that authorised a lease, and every call made under it.", params: &[Param { name: "lease", kind: "string", required: true, summary: "" }] },
     // ---- workspaces, artifacts, evidence ----
     McpMethod { name: "scope.list", namespace: "records", summary: "Workspaces: named roots that work is confined to.", params: NO_PARAMS },
@@ -747,7 +748,7 @@ mod tests {
         // that is the whole mechanism. A surface that grows without anyone
         // noticing is one where a method ships undocumented, unclassified and
         // untested, and the count is the only thing that makes a person look.
-        assert_eq!(MCP_METHODS.len(), 165);
+        assert_eq!(MCP_METHODS.len(), 166);
         let namespaces: std::collections::HashSet<_> = MCP_METHODS
             .iter()
             .filter_map(|method| method.name.split('.').next())

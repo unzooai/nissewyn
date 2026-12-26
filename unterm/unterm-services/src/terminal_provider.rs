@@ -83,6 +83,62 @@ fn risk_fields(risk: unterm_gateway::Risk) -> (bool, &'static str, &'static [&'s
     )
 }
 
+/// A method's parameters as JSON Schema, from the table that already
+/// documents them.
+fn arguments_schema(method: Option<&unterm_agents::mcp_meta::McpMethod>) -> Value {
+    let params = method.map_or(&[][..], |method| method.params);
+    let mut properties = serde_json::Map::new();
+    for param in params {
+        let kinds: Vec<&str> = param
+            .kind
+            .split('|')
+            .filter_map(|kind| match kind.trim() {
+                "int" | "integer" => Some("integer"),
+                "bool" | "boolean" => Some("boolean"),
+                "string" => Some("string"),
+                "number" => Some("number"),
+                "object" => Some("object"),
+                "array" => Some("array"),
+                _ => None,
+            })
+            .collect();
+        let mut property = json!({"description": param.summary});
+        if !kinds.is_empty() {
+            property["type"] = json!(kinds);
+        }
+        properties.insert(param.name.to_string(), property);
+    }
+    let required: Vec<&str> = params.iter().filter(|param| param.required).map(|param| param.name).collect();
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+/// The declaration `contracts/v0/security/risk.schema.json` asks for.
+fn risk_declaration(risk: unterm_gateway::Risk, method: Option<&unterm_agents::mcp_meta::McpMethod>) -> Value {
+    use unterm_gateway::Risk;
+    let read = risk == Risk::Read;
+    // What a person types or pastes can hold anything.
+    let sensitive: Vec<&str> = method
+        .map_or(&[][..], |method| method.params)
+        .iter()
+        .map(|param| param.name)
+        .filter(|name| ["command", "input", "text", "prompt", "env"].contains(name))
+        .collect();
+    json!({
+        "risk": risk.as_str(),
+        "side_effect": risk_fields(risk).1,
+        "resource_scopes": ["files", "terminal"],
+        "sensitive_inputs": sensitive,
+        "reversible": read,
+        "approval_mode": match risk {
+            Risk::Read => "auto",
+            Risk::Financial | Risk::Destructive => "per_call_double_confirm",
+            Risk::CredentialAccess | Risk::ExternalSideEffect => "per_call",
+            _ => "scoped",
+        },
+        "evidence_policy": if read { "result_only" } else { "before_after" },
+    })
+}
+
 /// Look up a single method's family and seven-field risk declaration.
 pub fn method_declaration(method: &str) -> Option<Value> {
     let (family, _) = families()
@@ -97,7 +153,15 @@ pub fn method_declaration(method: &str) -> Option<Value> {
         approval_mode,
         evidence_policy,
     ) = risk_fields(risk);
+    let published = unterm_agents::mcp_meta::MCP_METHODS.iter().find(|known| known.name == method);
+    let title = published.map_or(method, |known| known.summary);
     Some(json!({
+        // The contract's names for a tool. What follows them predates it and
+        // stays for whoever reads this already.
+        "tool": method,
+        "title": title,
+        "arguments_schema": arguments_schema(published),
+        "risk_declaration": risk_declaration(risk, published),
         "name": method,
         "capability": family,
         "risk": risk.as_str(),
@@ -166,8 +230,19 @@ pub fn manifest() -> Value {
         // around durable task rows still needs it -- just not under the name
         // that means "this manifest's shape".
         "task_schema_version": unterm_tasks::schema_version(),
-        "endpoint": health["endpoint"].clone(),
-        "health": health["state"].clone(),
+        "name": "Unterm terminal",
+        "version": unterm_protocol::PRODUCT_VERSION,
+        "protocol_versions": ["provider.v0"],
+        "identity": {"auth": "bearer_token"},
+        "endpoint": match health["endpoint"].as_str() {
+            Some(address) => json!({"kind": "http", "address": address}),
+            // Nothing is listening: whoever reads this asked in-process.
+            None => json!({"kind": "in_process", "address": PROVIDER_ID}),
+        },
+        "health": {
+            "state": if health["state"] == "ready" { "online" } else { "offline" },
+            "detail": health["detail"].as_str().unwrap_or("no endpoint registered"),
+        },
         "capabilities": capabilities,
         "tools": tools,
         "method_map": Value::Object(method_map),
@@ -280,6 +355,8 @@ pub enum Admission {
     /// The same key is in flight. Neither repeating nor pretending it is done
     /// would be true.
     InFlight(String),
+    /// Sent, and nobody knows how it ended.
+    Uncertain(String),
 }
 
 pub fn begin(
@@ -311,6 +388,7 @@ pub fn begin(
             "replayed_from_record": true,
         })),
         unterm_tasks::CallSlot::InFlight(record) => Admission::InFlight(record.id),
+        unterm_tasks::CallSlot::Uncertain(record) => Admission::Uncertain(record.id),
     })
 }
 
@@ -424,6 +502,7 @@ mod tests {
         // against, and a type check would have kept passing through the very
         // change that broke them.
         assert_eq!(manifest["schema_version"], "provider_manifest.v0");
+        crate::test_contracts::check("provider/manifest", &manifest);
         assert!(
             manifest["task_schema_version"].is_number(),
             "the task store's version moved out from under `schema_version`, \
@@ -579,6 +658,26 @@ mod tests {
             begin("terminal.exec", "exec.run", None, Some("idem-2"), &params).unwrap(),
             Admission::InFlight(_)
         ));
+    }
+
+    #[test]
+    fn a_call_left_by_a_crash_is_looked_into_and_never_simply_repeated() {
+        let _dir = isolate();
+        let params = json!({"command": "deploy"});
+        let again = || begin("terminal.exec", "exec.run", None, Some("idem-9"), &params).unwrap();
+        let Admission::Fresh(call) = again() else { panic!("not fresh") };
+        assert!(crate::providers::settle(&call, true, "x").is_err(), "it is still running");
+        unterm_tasks::forget_calls_for_tests();
+        assert!(matches!(again(), Admission::Uncertain(id) if id == call));
+        assert!(matches!(again(), Admission::Uncertain(_)), "asking twice changes nothing");
+        crate::providers::settle(&call, true, "the new version is live").unwrap();
+        match again() {
+            Admission::Settled(answer) => assert_eq!(answer["value"]["happened"], true, "{answer}"),
+            _ => panic!("settled calls are settled"),
+        }
+        assert!(crate::providers::settle(&call, false, "x").is_err(), "once");
+        let other = json!({"command": "something else"});
+        assert!(begin("terminal.exec", "exec.run", None, Some("idem-9"), &other).is_err(), "a key belongs to one request");
     }
 
     #[test]

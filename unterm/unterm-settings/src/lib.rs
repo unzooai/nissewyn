@@ -12,6 +12,7 @@ mod browser;
 pub mod clients;
 mod console_tasks;
 mod dev_work;
+mod records;
 pub mod tell_rules;
 pub use console_tasks::{run_settings, set_run_settings, RunSettings};
 mod console_watch;

@@ -499,6 +499,8 @@ pub fn risk_of(method: &str) -> Option<Risk> {
         // lease's capability and the user's approval decide the rest, which
         // is why this is not classified as destructive by default.
         "provider.call",
+        // Writes down what somebody found; does nothing to the provider.
+        "provider.settle",
         // Diagnosis binds, leases and makes one harmless read — but it does
         // all three, so it is not a read.
         "provider.diagnose",

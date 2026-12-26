@@ -98,6 +98,49 @@ pub mod supervisor;
 pub mod upgrade;
 pub mod system_proxy;
 
+/// What this crate produces, held against the published contract.
+#[cfg(test)]
+pub(crate) mod test_contracts {
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    fn schemas(dir: &Path, found: &mut Vec<Value>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                schemas(&path, found);
+            } else if path.to_string_lossy().ends_with(".schema.json") {
+                found.push(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+            }
+        }
+    }
+
+    /// Panics with every way `value` breaks `schema` ("brain/events").
+    ///
+    /// The contract lives beside this workspace, not in it. A checkout
+    /// without it has nothing to compare with, and says so.
+    pub(crate) fn check(schema: &str, value: &Value) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/v0");
+        if !root.is_dir() {
+            eprintln!("no contracts/v0 next to this workspace; {schema} was not checked");
+            return;
+        }
+        let mut all = Vec::new();
+        schemas(&root, &mut all);
+        let id = format!("https://contracts.unzoo.ai/v0/{schema}.schema.json");
+        let wanted = all.iter().find(|doc| doc["$id"] == id.as_str()).unwrap_or_else(|| panic!("no schema {id}")).clone();
+        let mut options = jsonschema::options();
+        for doc in all {
+            let id = doc["$id"].as_str().unwrap().to_string();
+            options = options.with_resource(id, jsonschema::Resource::from_contents(doc).unwrap());
+        }
+        let validator = options.build(&wanted).unwrap();
+        let wrong: Vec<String> =
+            validator.iter_errors(value).map(|error| format!("{}: {error}", error.instance_path)).collect();
+        assert!(wrong.is_empty(), "{schema}: {wrong:#?}\n{value:#}");
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_env {
     use std::ffi::OsString;

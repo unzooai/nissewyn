@@ -90,7 +90,14 @@ impl HttpMcpProvider {
             .header("accept", "application/json, text/event-stream")
             .json(&body)
             .send()
-            .map_err(|error| Failure::Offline(error.to_string()))?;
+            .map_err(|error| {
+                // No connection, no request. Anything later went out.
+                if error.is_connect() || error.is_builder() {
+                    Failure::Offline(error.to_string())
+                } else {
+                    unheard(if error.is_timeout() { "the provider did not answer in time" } else { "the connection was lost before the answer" })
+                }
+            })?;
 
         if !response.status().is_success() {
             return Err(Failure::Provider(format!(
@@ -101,7 +108,7 @@ impl HttpMcpProvider {
         }
         let text = response
             .text()
-            .map_err(|error| Failure::Provider(error.to_string()))?;
+            .map_err(|_| unheard("the connection was lost during the answer"))?;
         let value = parse_body(&text)?;
         if let Some(error) = value.get("error") {
             return Err(Failure::Provider(
@@ -114,6 +121,12 @@ impl HttpMcpProvider {
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
     }
+}
+
+/// The request went out and its end is not known. The broker fills in which
+/// call it was.
+fn unheard(why: &str) -> Failure {
+    Failure::Uncertain { call_id: String::new(), why: why.to_string() }
 }
 
 /// Read either a JSON body or an SSE frame carrying one.
