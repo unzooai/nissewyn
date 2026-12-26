@@ -1284,8 +1284,11 @@ impl TaskStore {
 
     /// Index one piece of content. The bytes are the caller's business.
     pub fn record_artifact(&self, spec: NewArtifact) -> Result<Artifact> {
+        let agrees = spec.claimed_sha256.as_ref().map_or(true, |claimed| claimed.eq_ignore_ascii_case(&spec.sha256));
         let artifact = Artifact {
             id: format!("art_{}", uuid::Uuid::new_v4().simple()),
+            state: if agrees { "stored" } else { "verification_failed" }.to_string(),
+            claimed_sha256: spec.claimed_sha256,
             sha256: spec.sha256,
             bytes: spec.bytes,
             media_type: spec.media_type,
@@ -1300,8 +1303,8 @@ impl TaskStore {
             connection.execute(
                 "INSERT INTO artifacts
                     (id, sha256, bytes, media_type, task_id, step_id, call_id, origin, name,
-                     created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     created_at, state, claimed_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     artifact.id,
                     artifact.sha256,
@@ -1312,7 +1315,9 @@ impl TaskStore {
                     artifact.call_id,
                     artifact.origin,
                     artifact.name,
-                    artifact.created_at
+                    artifact.created_at,
+                    artifact.state,
+                    artifact.claimed_sha256
                 ],
             )?;
             Ok(())
@@ -1325,7 +1330,7 @@ impl TaskStore {
             connection
                 .query_row(
                     "SELECT id, sha256, bytes, media_type, task_id, step_id, call_id, origin,
-                            name, created_at
+                            name, created_at, state, claimed_sha256
                      FROM artifacts WHERE id = ?1",
                     params![id],
                     row_to_artifact,
@@ -1340,7 +1345,7 @@ impl TaskStore {
         self.with(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, sha256, bytes, media_type, task_id, step_id, call_id, origin,
-                        name, created_at
+                        name, created_at, state, claimed_sha256
                  FROM artifacts WHERE task_id = ?1 ORDER BY created_at, id",
             )?;
             let rows = statement.query_map(params![task_id], row_to_artifact)?;
@@ -1352,7 +1357,7 @@ impl TaskStore {
         self.with(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, sha256, bytes, media_type, task_id, step_id, call_id, origin,
-                        name, created_at
+                        name, created_at, state, claimed_sha256
                  FROM artifacts ORDER BY created_at DESC, id",
             )?;
             let rows = statement.query_map([], row_to_artifact)?;
@@ -1528,12 +1533,25 @@ impl TaskStore {
                         row_to_call,
                     )
                     .optional()?;
-                if let Some(found) = existing {
-                    return Ok(if found.is_finished() {
-                        CallSlot::Settled(found)
-                    } else {
-                        CallSlot::InFlight(found)
-                    });
+                if let Some(mut found) = existing {
+                    // The answer to one question is not the answer to another.
+                    if found.request_sha256 != record.request_sha256 || found.method != record.method {
+                        anyhow::bail!("this idempotency key was already used for a different request ({})", found.id);
+                    }
+                    if found.is_finished() {
+                        return Ok(CallSlot::Settled(found));
+                    }
+                    if calls_here().lock().unwrap().contains(&found.id) {
+                        return Ok(CallSlot::InFlight(found));
+                    }
+                    // Whoever started it is gone, and with them the answer.
+                    transaction.execute(
+                        "UPDATE provider_calls SET state = 'uncertain' WHERE id = ?1 AND state = 'pending'",
+                        params![found.id],
+                    )?;
+                    transaction.commit()?;
+                    found.state = "uncertain".to_string();
+                    return Ok(CallSlot::Uncertain(found));
                 }
             }
             transaction.execute(
@@ -1553,6 +1571,7 @@ impl TaskStore {
                 ],
             )?;
             transaction.commit()?;
+            calls_here().lock().unwrap().insert(record.id.clone());
             Ok(CallSlot::Fresh(record.clone()))
         })
     }
@@ -1577,11 +1596,12 @@ impl TaskStore {
                 "UPDATE provider_calls
                     SET state = ?2, response_sha256 = ?3, response = ?4, error = ?5,
                         finished_at = ?6
-                  WHERE id = ?1 AND state = 'pending'",
+                  WHERE id = ?1 AND state IN ('pending', 'uncertain')",
                 params![id, state, hash, body, error, now()],
             )?;
             Ok(())
         })?;
+        calls_here().lock().unwrap().remove(id);
         self.call_by_id(id)
     }
 
@@ -1628,7 +1648,7 @@ impl TaskStore {
                         state, request_sha256, response_sha256, response, error,
                         created_at, finished_at
                  FROM provider_calls
-                  WHERE state = 'pending' AND (?1 IS NULL OR provider = ?1)
+                  WHERE state IN ('pending', 'uncertain') AND (?1 IS NULL OR provider = ?1)
                   ORDER BY created_at",
             )?;
             let rows = statement.query_map(params![provider], row_to_call)?;
@@ -2017,7 +2037,22 @@ fn row_to_artifact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Artifact> {
         origin: row.get(7)?,
         name: row.get(8)?,
         created_at: row.get(9)?,
+        state: row.get(10)?,
+        claimed_sha256: row.get(11)?,
     })
+}
+
+/// Calls this process started and has not heard the end of. A `pending` row
+/// that is not in here was left by one that died.
+fn calls_here() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static HERE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    HERE.get_or_init(Default::default)
+}
+
+/// As after a restart: nothing in flight is ours any more.
+#[doc(hidden)]
+pub fn forget_calls_for_tests() {
+    calls_here().lock().unwrap().clear();
 }
 
 fn row_to_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {

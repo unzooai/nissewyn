@@ -54,6 +54,11 @@ pub struct Artifact {
     /// chose the location of.
     pub name: Option<String>,
     pub created_at: String,
+    /// `stored`, or `verification_failed`: the bytes are not the ones whoever
+    /// produced them said they were.
+    pub state: String,
+    /// The hash it was handed over with, when there was one.
+    pub claimed_sha256: Option<String>,
 }
 
 /// What to record about a new artifact.
@@ -67,6 +72,8 @@ pub struct NewArtifact {
     pub call_id: Option<String>,
     pub origin: String,
     pub name: Option<String>,
+    /// The hash its producer gave. Recorded, and compared with `sha256`.
+    pub claimed_sha256: Option<String>,
 }
 
 /// A hosted agent session, as it survives the process that ran it.

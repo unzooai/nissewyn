@@ -491,6 +491,12 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         ("POST", "/api/plugins/remove") => super::plugins::api_remove(&parse_json_body(&req.body)),
         ("POST", "/api/plugins/bind") => super::plugins::api_bind(&parse_json_body(&req.body)),
         ("POST", "/api/plugins/settings") => super::plugins::api_settings(&parse_json_body(&req.body)),
+        ("GET", "/api/records") => super::records::api_overview(),
+        ("POST", "/api/records/impact") => super::records::api_impact(&req.body),
+        ("POST", "/api/records/policy") => super::records::api_policy(&req.body),
+        ("POST", "/api/records/task") => super::records::api_task(&req.body),
+        ("POST", "/api/records/export") => super::records::api_export(&req.body),
+        ("POST", "/api/records/verify") => super::records::api_verify(&req.body),
         ("GET", "/api/tell-rules") => Response::ok_json(super::tell_rules::api_list()),
         ("POST", "/api/tell-rules/forget") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
@@ -637,6 +643,9 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         // Standing answers. Console-only: no MCP method adds a rule.
         ("GET", "/api/agent/policy") => super::agent_run::api_policy_list(),
         ("POST", "/api/agent/policy") => super::agent_run::api_policy_add(&req.body),
+        ("GET", "/api/agent/browser-tests") => super::agent_run::api_browser_tests(),
+        ("POST", "/api/agent/browser-tests") => super::agent_run::api_browser_tests_allow(&req.body),
+        ("POST", "/api/agent/browser-tests/end") => super::agent_run::api_browser_tests_end(&req.body),
         ("POST", "/api/agent/policy/remove") => super::agent_run::api_policy_remove(&req.body),
         ("GET", "/api/console/tasks") => super::console_tasks::api_list(),
         ("POST", "/api/console/tasks/put") => super::console_tasks::api_put(&req.body),

@@ -32,6 +32,7 @@ unterm-profile.workspace = true
 unterm-protocol.workspace = true
 unterm-gateway.workspace = true
 unterm-tasks.workspace = true
+unterm-agents.workspace = true
 sha2.workspace = true
 reqwest.workspace = true
 unterm-brain.workspace = true
@@ -53,4 +54,7 @@ winapi = { workspace = true, features = ["handleapi", "jobapi2", "processthreads
 winreg.workspace = true
 
 [dev-dependencies]
+# Holds what this crate produces against `contracts/v0`. No resolvers: every
+# schema it needs is in the repository.
+jsonschema = { version = "0.30", default-features = false }
 tempfile.workspace = true

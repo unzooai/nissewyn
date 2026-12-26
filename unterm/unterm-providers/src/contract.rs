@@ -322,6 +322,35 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_answer_is_uncertain_and_is_not_asked_for_again() {
+        let _isolated = isolated_state();
+        let (store, registry, provider) = scaffold();
+        registry.bind("fake").unwrap();
+        let Acquire::Ready(lease) = registry.acquire(Capability::Browser, NewLease::default()).unwrap() else {
+            panic!("no lease");
+        };
+        let broker = registry.broker("fake").unwrap();
+        let mut seq = 0;
+        let mut ask = |call: &Call| {
+            seq += 1;
+            broker.invoke(call, &Presented { lease_id: lease.id.clone(), epoch: lease.epoch, seq })
+        };
+        let order = Call::new(Capability::Browser, "click", json!({"ref": "buy"})).idempotent("order-1");
+        provider.go_mute();
+        let Err(Failure::Uncertain { call_id, .. }) = ask(&order) else { panic!("said to be known") };
+        assert_eq!(store.call_by_id(&call_id).unwrap().unwrap().state, "uncertain");
+        assert_eq!(store.unsettled_calls(Some("fake")).unwrap().len(), 1);
+        let again = ask(&order).unwrap_err();
+        assert!(matches!(&again, Failure::Uncertain { call_id: id, .. } if *id == call_id), "{again:?}");
+        assert!(again.to_string().contains("uncertain_outcome"));
+        assert_eq!(provider.times_called("click"), 1, "it was not bought twice");
+        // Somebody looked, and it had not gone through.
+        store.finish_call(&call_id, "failed", None, Some("no such order")).unwrap();
+        assert!(matches!(ask(&order), Err(Failure::Provider(why)) if why == "no such order"), "not an empty success");
+        assert_eq!(provider.times_called("click"), 1);
+    }
+
+    #[test]
     fn cancelling_reaches_the_provider() {
         let _isolated = isolated_state();
         let (store, registry, provider) = scaffold();

@@ -31,6 +31,7 @@ pub const METHODS: &[&str] = &[
     "provider.acquire",
     "provider.call",
     "provider.revoke_lease",
+    "provider.settle",
     "provider.chain",
 ];
 
@@ -226,9 +227,16 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
                     },
                 )
                 .map_err(|failure| anyhow!(failure))?;
+            // The first answer already took its files in.
+            let artifacts = if outcome.replayed_from_record {
+                Vec::new()
+            } else {
+                take_in(&outcome.value, lease.task_id.as_deref(), &outcome.evidence.call_id)
+            };
             Ok(json!({
                 "value": outcome.value,
                 "evidence": outcome.evidence,
+                "artifacts": artifacts,
                 "replayed_from_record": outcome.replayed_from_record,
             }))
         }
@@ -239,6 +247,20 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("Missing 'lease'"))?;
             Ok(json!({"lease": id, "revoked": services::revoke_lease(id)?}))
+        }
+
+        "provider.settle" => {
+            let id = params
+                .get("call")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("Missing 'call'"))?;
+            let happened = params
+                .get("happened")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| anyhow!("Missing 'happened' — true or false, from having looked"))?;
+            let found = params.get("found").and_then(Value::as_str).unwrap_or("").trim();
+            anyhow::ensure!(!found.is_empty(), "Missing 'found' — say what you saw that tells you");
+            services::settle(id, happened, found)
         }
 
         "provider.chain" => {
@@ -254,6 +276,33 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
 
         other => Err(anyhow!("provider dispatch reached {other}")),
     }
+}
+
+/// Files a provider handed over with their hashes (`artifacts: [{uri,
+/// sha256, ...}]`). Without a hash it is only a path somebody mentioned, and
+/// nothing is copied because a path was mentioned.
+fn take_in(value: &Value, task: Option<&str>, call_id: &str) -> Vec<Value> {
+    use unterm_services::artifacts::{accept, Reference};
+    use unterm_tasks::NewArtifact;
+    let handed = value.get("artifacts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    handed
+        .iter()
+        .take(50)
+        .filter_map(|item| serde_json::from_value::<Reference>(item.clone()).ok())
+        .filter(|reference| reference.sha256.is_some())
+        .map(|reference| {
+            let spec = NewArtifact {
+                task_id: task.map(str::to_string),
+                call_id: Some(call_id.to_string()),
+                origin: "provider.call".into(),
+                ..NewArtifact::default()
+            };
+            match accept(&reference, spec) {
+                Ok(artifact) => json!({"id": artifact.id, "sha256": artifact.sha256, "state": artifact.state}),
+                Err(error) => json!({"uri": reference.uri, "state": "missing", "detail": format!("{error:#}")}),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

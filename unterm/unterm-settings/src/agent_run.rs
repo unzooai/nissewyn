@@ -910,6 +910,47 @@ pub fn api_resume(handler: &McpHandler, body: &[u8]) -> Response {
     }
 }
 
+/// GET /api/agent/browser-tests — the folders where agents may run a
+/// project's own browser automation (Playwright tests and the like), and
+/// until when. Everywhere else they use the browser they were given.
+pub fn api_browser_tests() -> Response {
+    match unterm_services::routing::exceptions() {
+        Ok(found) => Response::ok_json(json!({
+            "folders": found.iter().map(|g| json!({
+                "id": g.id, "folder": g.resource, "expires_at": g.expires_at,
+            })).collect::<Vec<_>>(),
+        })),
+        Err(e) => Response::err(500, "Internal Server Error", &e.to_string()),
+    }
+}
+
+/// POST /api/agent/browser-tests — `{folder, hours}`. Like the standing
+/// rules, only here behind the console's token: no MCP method gives one.
+pub fn api_browser_tests_allow(body: &[u8]) -> Response {
+    let body = parse_body(body);
+    let Some(folder) = string_field(&body, "folder") else {
+        return Response::err(400, "Bad Request", "folder is required");
+    };
+    let hours = body.get("hours").and_then(Value::as_i64).unwrap_or(8).clamp(1, 24);
+    match unterm_services::routing::allow_in(std::path::Path::new(folder), hours * 3600, "console") {
+        Ok(_) => api_browser_tests(),
+        Err(e) => Response::err(400, "Bad Request", &e.to_string()),
+    }
+}
+
+/// POST /api/agent/browser-tests/end — `{id}`.
+pub fn api_browser_tests_end(body: &[u8]) -> Response {
+    let body = parse_body(body);
+    let Some(id) = string_field(&body, "id") else {
+        return Response::err(400, "Bad Request", "id is required");
+    };
+    match unterm_services::routing::end_exception(id) {
+        Ok(true) => api_browser_tests(),
+        Ok(false) => Response::err(404, "Not Found", "that exception has already ended"),
+        Err(e) => Response::err(500, "Internal Server Error", &e.to_string()),
+    }
+}
+
 /// GET /api/agent/policy — the standing rules, and where they are kept.
 pub fn api_policy_list() -> Response {
     match unterm_services::agent_policy::list() {

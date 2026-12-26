@@ -268,6 +268,13 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX agent_sessions_by_task ON agent_sessions(task_id, started_at);
     "#,
+    // v7 -- what somebody else said an artifact was, next to what it is. A
+    // provider that hands over a file and a hash that do not agree is kept
+    // and marked, not taken at its word and not thrown away.
+    r#"
+    ALTER TABLE artifacts ADD COLUMN state TEXT NOT NULL DEFAULT 'stored';
+    ALTER TABLE artifacts ADD COLUMN claimed_sha256 TEXT;
+    "#,
 ];
 
 /// The version a fresh file is migrated to.

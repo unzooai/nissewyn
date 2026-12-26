@@ -219,6 +219,11 @@ fn invoke(
                 "an identical call ({id}) is already running; wait for it rather than repeating it"
             ))
         }
+        Admission::Uncertain(id) => {
+            return Err(anyhow!(
+                "uncertain_outcome: call {id} was started and its answer was lost. Check what actually happened before doing it again, then record it with provider.settle"
+            ))
+        }
         Admission::Fresh(id) => id,
     };
 

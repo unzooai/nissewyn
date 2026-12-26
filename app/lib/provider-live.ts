@@ -37,7 +37,31 @@ import { coreConnection, coreUrl } from "./core-connection";
 import type { DevBoard } from "./dev-work";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
-import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
+import type { ApprovalDecision, BrainAgent, BrainSession, BrowserTestFolder, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeRecordCopy, RuntimeRecords, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
+
+type RawBrowserTests = { folders?: Array<{ id: string; folder?: string; expires_at?: string }> };
+
+function toBrowserTests(data: RawBrowserTests): BrowserTestFolder[] {
+  return (data.folders ?? []).map((item) => ({ id: item.id, folder: item.folder ?? "", expiresAt: item.expires_at ?? "" }));
+}
+
+type RawRecords = {
+  usage?: { artifacts?: number; bytes?: number };
+  policy?: { quota_bytes?: number; keep_days?: number | null };
+  audit?: { intact?: boolean; entries?: number; detail?: string | null };
+};
+
+function toRecords(raw: RawRecords): RuntimeRecords {
+  return {
+    copies: raw.usage?.artifacts ?? 0,
+    bytes: raw.usage?.bytes ?? 0,
+    quotaBytes: raw.policy?.quota_bytes ?? 0,
+    keepDays: raw.policy?.keep_days ?? null,
+    auditIntact: raw.audit?.intact === true,
+    auditEntries: raw.audit?.entries ?? 0,
+    auditDetail: raw.audit?.detail ?? null,
+  };
+}
 
 /** unzoo 的能力名和控制台的连接器 id 不是一套词，这里对上。 */
 const CAPABILITY_BY_CONNECTOR: Partial<Record<ConnectorId, string>> = {
@@ -670,6 +694,36 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       async setTermProgram(name) {
         await callUnterm("/api/compat", { term_program: name });
       },
+      async records(): Promise<RuntimeRecords> {
+        return toRecords(await getUnterm("/api/records"));
+      },
+      async recordsImpact(quotaMb, keepDays) {
+        const raw = await callUnterm<{ copies?: number; bytes?: number; tasks?: number }>("/api/records/impact", { quota_mb: quotaMb, keep_days: keepDays });
+        return { copies: raw.copies ?? 0, bytes: raw.bytes ?? 0, tasks: raw.tasks ?? 0 };
+      },
+      async setRecordsPolicy(quotaMb, keepDays) {
+        return toRecords(await callUnterm("/api/records/policy", { quota_mb: quotaMb, keep_days: keepDays }));
+      },
+      async taskRecords(taskId): Promise<RuntimeRecordCopy[]> {
+        type Raw = { artifact: { id: string; name?: string | null; bytes?: number; created_at?: string; state?: string }; intact?: boolean; provider?: string | null };
+        const raw = await callUnterm<{ artifacts?: Raw[] }>("/api/records/task", { task_id: taskId });
+        return (raw.artifacts ?? []).map(({ artifact, intact, provider }) => ({
+          id: artifact.id,
+          name: artifact.name ?? artifact.id,
+          bytes: artifact.bytes ?? 0,
+          createdAt: artifact.created_at ?? "",
+          provider: provider ?? null,
+          trusted: intact === true && artifact.state !== "verification_failed",
+        }));
+      },
+      async exportRecord(taskId, folder) {
+        const raw = await callUnterm<{ folder?: string }>("/api/records/export", { task_id: taskId, folder });
+        return raw.folder ?? folder;
+      },
+      async verifyRecord(folder) {
+        const raw = await callUnterm<{ intact?: boolean; problems?: string[] }>("/api/records/verify", { folder });
+        return { intact: raw.intact === true, problems: raw.problems ?? [] };
+      },
       async tellRules(): Promise<RuntimeTellRules> {
         type Raw = { kind: string; wish: RuntimeTellWish; hours?: string | null; said?: string; at?: string; count?: number };
         const data = await getUnterm<{ rules?: Raw[]; clues?: Raw[] }>("/api/tell-rules");
@@ -982,6 +1036,18 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       async remove(id) {
         if (!inBrowser || !(await untermReachable())) return fallback.agentRules.remove(id);
         await callUnterm("/api/agent/policy/remove", { id });
+      },
+      async browserTests() {
+        if (!inBrowser || !(await untermReachable())) return fallback.agentRules.browserTests();
+        return toBrowserTests(await getUnterm("/api/agent/browser-tests"));
+      },
+      async allowBrowserTests(folder, hours) {
+        if (!inBrowser || !(await untermReachable())) return fallback.agentRules.allowBrowserTests(folder, hours);
+        return toBrowserTests(await callUnterm("/api/agent/browser-tests", { folder, hours }));
+      },
+      async endBrowserTests(id) {
+        if (!inBrowser || !(await untermReachable())) return fallback.agentRules.endBrowserTests(id);
+        return toBrowserTests(await callUnterm("/api/agent/browser-tests/end", { id }));
       },
     },
 

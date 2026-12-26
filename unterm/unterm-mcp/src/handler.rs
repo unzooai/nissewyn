@@ -231,6 +231,7 @@ fn method_is_mutating(method: &str) -> bool {
             | "provider.acquire"
             | "provider.call"
             | "provider.revoke_lease"
+            | "provider.settle"
             | "approval.decide"
             | "scope.create"
             | "scope.archive"
@@ -4864,6 +4865,8 @@ struct McpState {
     /// covering its connection at once. See `unterm_services::hosted_grant`.
     /// Cleared when the connection drops.
     hosted_by_connection: HashMap<u64, String>,
+    /// What managed agents have typed into a pane since its last Enter.
+    typed_lines: HashMap<usize, String>,
     /// First time we ever saw a given agent name (across all
     /// connections). Used by the (future, P0.3) "first-time per agent"
     /// confirmation flow to decide whether this agent is novel enough
@@ -5875,6 +5878,7 @@ fn mcp_state() -> &'static Mutex<McpState> {
             clients_by_connection: HashMap::new(),
             panes_by_connection: HashMap::new(),
             hosted_by_connection: HashMap::new(),
+            typed_lines: HashMap::new(),
             known_agents: HashMap::new(),
             pane_agents: HashMap::new(),
             agents_with_input_history: std::collections::HashSet::new(),
@@ -5963,6 +5967,34 @@ impl McpHandler {
         let conn_id = CURRENT_CONN_ID.with(|cell| *cell.borrow())?;
         let token = mcp_state().lock().hosted_by_connection.get(&conn_id).cloned()?;
         unterm_services::hosted_grant::verify(&token).map(|grant| grant.session_id)
+    }
+
+    /// Why a managed agent may not write this: it would drive a browser past
+    /// the browser tools. Typed text is judged with what was typed before it
+    /// on the same line, so a command cannot be spelled out in pieces.
+    fn routed_elsewhere(session: &str, method: &str, pane_id: usize, input: &str) -> Option<String> {
+        let standing = unterm_services::agent_session::standing(session);
+        let typing = matches!(method, "session.input" | "session.paste" | "exec.send");
+        let line = if typing {
+            format!("{}{input}", mcp_state().lock().typed_lines.get(&pane_id).map_or("", String::as_str))
+        } else {
+            input.to_string()
+        };
+        let who = unterm_services::audit_store::Correlation {
+            session_id: Some(session.to_string()),
+            task_id: standing.as_ref().and_then(|s| s.context.task_id.clone()),
+            run_id: standing.as_ref().and_then(|s| s.context.run_id.clone()),
+            ..Default::default()
+        };
+        let cwd = standing.and_then(|s| s.cwd);
+        let refused = unterm_services::routing::judge_command(&line, cwd.as_deref(), &who);
+        if typing && refused.is_none() {
+            // Only what reaches the pane is on its line.
+            let kept = line.rfind(['\r', '\n', '\u{3}', '\u{15}']).map_or(line.as_str(), |at| &line[at + 1..]);
+            let from = kept.char_indices().rev().nth(4000).map_or(0, |(at, _)| at);
+            mcp_state().lock().typed_lines.insert(pane_id, kept[from..].to_string());
+        }
+        refused
     }
 
     pub fn register_caller_pane(&self, conn_id: u64, pane_id: usize) {
@@ -7481,6 +7513,11 @@ impl McpHandler {
         // own autonomy level, and put to a person when that is not enough.
         let mut session_ceiling = None;
         if let Some(session) = Self::hosted_session() {
+            // The same judgement the host makes, at the door itself: a host
+            // that never saw the command cannot have made it.
+            if let Some(why) = Self::routed_elsewhere(&session, method, pane_id, input) {
+                return Ok(GateOutcome::Block(why));
+            }
             match unterm_services::agent_session::standing(&session).filter(|standing| standing.terminal_judges) {
                 Some(standing) => session_ceiling = Some(standing.autonomy),
                 None => {

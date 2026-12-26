@@ -443,6 +443,21 @@ impl Broker {
             .map_err(|error| Failure::Provider(error.to_string()))?;
 
         let record = match slot {
+            CallSlot::Settled(record) if record.state != "succeeded" => {
+                // The key was spent on something that did not work. Saying so
+                // again is right; an empty success would not be.
+                return Err(if record.state == "cancelled" {
+                    Failure::Cancelled
+                } else {
+                    Failure::Provider(record.error.unwrap_or_else(|| "this call failed before".into()))
+                });
+            }
+            CallSlot::Uncertain(record) => {
+                return Err(Failure::Uncertain {
+                    call_id: record.id,
+                    why: record.error.unwrap_or_else(|| "the answer to this call was never recorded".into()),
+                })
+            }
             CallSlot::Settled(record) => {
                 // Already done. Handing back the recorded answer is the whole
                 // point of the key: a retry after a dropped connection must
@@ -502,6 +517,10 @@ impl Broker {
                     value,
                     replayed_from_record: false,
                 })
+            }
+            Err(Failure::Uncertain { why, .. }) => {
+                let _ = self.store.finish_call(&record.id, "uncertain", None, Some(&why));
+                Err(Failure::Uncertain { call_id: record.id, why })
             }
             Err(failure) => {
                 let state = if failure == Failure::Cancelled {

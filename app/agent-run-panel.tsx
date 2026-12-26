@@ -19,6 +19,7 @@ import type {
   RuntimeBrowser,
   RuntimeTaskPort,
 } from "./lib/provider";
+import { BrowserTestsPanel } from "./browser-tests-panel";
 import { locale, t } from "./i18n";
 
 type ApiPreset = {
@@ -723,6 +724,8 @@ export function AgentRunPanel({
           </small>
         )}
       </section>
+
+      <BrowserTestsPanel rules={rulePort} notify={notify} />
     </div>
   );
 }

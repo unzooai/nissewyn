@@ -883,7 +883,7 @@ pub fn is_due<Tz: TimeZone>(
 
 /// The console names tasks and runs itself (`task-…`, `run-…`); the engine's
 /// ids carry a kind prefix. The console's id is kept as is, behind it.
-fn task_key(console_id: &str) -> Result<TaskId> {
+pub(crate) fn task_key(console_id: &str) -> Result<TaskId> {
     if console_id.is_empty() || console_id.len() > 200 {
         bail!("a task id is 1 to 200 characters");
     }
@@ -1239,6 +1239,7 @@ pub fn delete(console_id: &str) -> Result<()> {
     // A task going away takes its agent with it.
     let _ = stop(console_id);
     super::console_watch::forget(console_id);
+    super::records::forget_task(task.id.as_str());
     store.delete_task(&task.id)
 }
 
@@ -2204,7 +2205,8 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
                 Err(error) => detail["skill_error"] = json!(format!("{error:#}")),
             }
         }
-        detail["outputs"] = json!(named_in(outputs_since(&dir, started_at), &turn.text));
+        let outputs = named_in(outputs_since(&dir, started_at), &turn.text);
+        detail["outputs"] = json!(super::records::keep(&dir, &outputs, task.as_str(), step.as_str()));
     }
     if state == State::Failed {
         if let Some(error) = &turn.error {
@@ -2348,11 +2350,20 @@ pub fn start_scheduler(handler: Arc<McpHandler>) {
     if STARTED.set(()).is_err() {
         return;
     }
-    let spawned = std::thread::Builder::new().name("console-scheduler".into()).spawn(move || loop {
+    let spawned = std::thread::Builder::new().name("console-scheduler".into()).spawn(move || {
+        let mut tidied: Option<Instant> = None;
+        loop {
+        if tidied.map_or(true, |at| at.elapsed() > Duration::from_secs(3600)) {
+            tidied = Some(Instant::now());
+            if let Err(error) = unterm_services::artifacts::tidy() {
+                log::warn!("could not tidy old copies: {error:#}");
+            }
+        }
         if let Err(error) = tick(&handler) {
             log::warn!("console scheduler: {error:#}");
         }
         std::thread::sleep(Duration::from_secs(30));
+        }
     });
     if let Err(error) = spawned {
         log::error!("console scheduler did not start: {error}");

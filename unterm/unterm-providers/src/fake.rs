@@ -28,6 +28,8 @@ pub struct FakeProvider {
     /// claim about the provider, not about the store's bookkeeping.
     performed: Mutex<Vec<String>>,
     failures: AtomicUsize,
+    /// Do the work and lose the answer.
+    mute: AtomicBool,
 }
 
 impl FakeProvider {
@@ -44,12 +46,18 @@ impl FakeProvider {
             cancelled: Mutex::new(HashSet::new()),
             performed: Mutex::new(Vec::new()),
             failures: AtomicUsize::new(0),
+            mute: AtomicBool::new(false),
         }
     }
 
     pub fn offering(mut self, capabilities: Vec<Capability>) -> Self {
         self.capabilities = capabilities;
         self
+    }
+
+    /// Perform calls, and drop the connection before answering.
+    pub fn go_mute(&self) {
+        self.mute.store(true, Ordering::SeqCst);
     }
 
     /// Pull the plug.
@@ -130,6 +138,9 @@ impl Provider for FakeProvider {
         }
 
         self.performed.lock().unwrap().push(call.method.clone());
+        if self.mute.load(Ordering::SeqCst) {
+            return Err(Failure::Uncertain { call_id: String::new(), why: "the connection was lost".into() });
+        }
         Ok(json!({
             "method": call.method,
             "params": call.params,

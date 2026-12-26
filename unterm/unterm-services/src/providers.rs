@@ -198,6 +198,28 @@ pub fn revoke_lease(id: &str) -> anyhow::Result<bool> {
     store.revoke_lease(id)
 }
 
+/// Close a call whose answer was lost, by what somebody saw afterwards. Only
+/// such a call: one still running will say for itself how it went.
+pub fn settle(call_id: &str, happened: bool, found: &str) -> anyhow::Result<serde_json::Value> {
+    let store = crate::cockpit::fleet_store::tasks()
+        .ok_or_else(|| anyhow::anyhow!("there is no task store"))?;
+    let record = store.call_by_id(call_id)?.ok_or_else(|| anyhow::anyhow!("no such call: {call_id}"))?;
+    anyhow::ensure!(record.state == "uncertain", "{call_id} is {}, not uncertain", record.state);
+    let found = crate::audit_store::scrub_text(found);
+    let answer = serde_json::json!({"reconciled": true, "happened": happened, "found": found});
+    if happened {
+        store.finish_call(call_id, "succeeded", Some(&answer), None)?;
+    } else {
+        store.finish_call(call_id, "failed", None, Some(&format!("it did not happen: {found}")))?;
+    }
+    crate::audit_store::append(&serde_json::json!({
+        "at": chrono::Utc::now().to_rfc3339(),
+        "event": "provider.call_settled",
+        "call_id": call_id, "method": record.method, "happened": happened, "found": found,
+    }));
+    Ok(serde_json::json!({"call_id": call_id, "state": if happened { "succeeded" } else { "failed" }}))
+}
+
 /// Everything that authorised an action, as JSON for a caller to display.
 pub fn authorisation_chain(lease_id: &str) -> anyhow::Result<Option<serde_json::Value>> {
     let store = crate::cockpit::fleet_store::tasks()
