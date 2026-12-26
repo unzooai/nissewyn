@@ -72,7 +72,7 @@ auto-updating macOS app, user guides.
 ## Phase 4 — polish and distribution (weeks 10–12)
 
 - Local voice input (whisper.cpp), Memory page, usage and cost page, worktree
-  per code task, automation templates, keep-awake.
+  per code task (done for Dev maintenance, see `docs/dev-maintenance.md`), automation templates, keep-awake.
 - macOS signing and notarization, Tauri auto-updater, Windows signing.
 - About 15 user guides with screenshots, English first.
 

@@ -951,6 +951,7 @@ function Turn({
   const scheduled = turn.trigger === "schedule";
   const watched = turn.trigger === "watch";
   const delegated = turn.trigger === "delegate";
+  const maintaining = turn.trigger === "dev";
   const savingSkill = turn.purpose === "save_skill";
   // 存为技能那一轮，交给智能体的是一大段说明；对话里只说做了什么。
   // 有变化时那一轮，交给智能体的是需求加上变了什么（写给智能体的）；对话里只显示需求。
@@ -960,7 +961,10 @@ function Turn({
       ? task.description || task.title
       : delegated
         ? (turn.prompt ?? "").split("\n\n").slice(1).join("\n\n") || turn.prompt || ""
-        : (turn.prompt ?? (first ? task.description : ""));
+        : maintaining && turn.continued == null
+          ? // 开发维护第一次交给智能体的是一大段做法说明，对话里只显示要做的事。
+            task.title
+          : (turn.prompt ?? (first ? task.description : ""));
   const reply = turn.reply?.trim() || (turn.state === "succeeded" ? turn.summary?.trim() : "") || "";
   // 自己运行的那一轮觉得不用打扰你：先收起来，点开再看。
   const [showFolded, setShowFolded] = useState(false);
@@ -968,7 +972,7 @@ function Turn({
 
   return (
     <div className="conversation-turn">
-      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : undefined} />}
+      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("开发维护交来的") : undefined} />}
       {turn.continued === false && (
         <p className="conversation-quiet">{t("上一段对话接不上了，这一句开始了新的对话。")}</p>
       )}

@@ -36,6 +36,9 @@ over MCP, so Claude Desktop, Cursor and other clients can use them too.
 - **Runs on its own.** Run tasks daily, on weekdays, weekly, every N minutes or
   once at a set time. Tasks can also run when something changes: a web page, a
   folder, new mail, or an upcoming calendar event.
+- **Looks after your code.** Dev maintenance collects GitHub issues and chat
+  feedback you paste in, across several projects. You pick what to do; an agent
+  works in a separate copy, runs the tests and opens a draft PR. You merge.
 - **Phone.** On the same Wi-Fi or over Tailscale, read conversations, approve
   actions, take over and start tasks from your phone.
 - **Languages.** English first, with Chinese as well.

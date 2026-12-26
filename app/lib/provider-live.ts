@@ -34,6 +34,7 @@ import {
 } from "./brain-events";
 import { parseAgentRunSettings } from "./agent-run-settings";
 import { coreConnection, coreUrl } from "./core-connection";
+import type { DevBoard } from "./dev-work";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
 import type { ApprovalDecision, BrainAgent, BrainSession, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimePhone, RuntimeShells, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
@@ -765,6 +766,12 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
             no_proxy: change.noProxy.trim(),
           });
         }
+      },
+      async dev() {
+        return getUnterm<DevBoard>("/api/dev");
+      },
+      async devPost(route, body) {
+        return callUnterm<Record<string, unknown>>(`/api/dev/${route}`, body);
       },
       async plugins(): Promise<RuntimePlugins> {
         type Raw = {

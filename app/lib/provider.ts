@@ -36,6 +36,7 @@
  */
 
 import type { AgentRunSettings } from "./agent-run-settings";
+import type { DevBoard } from "./dev-work";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeTaskPut, RuntimeThread } from "./runtime-tasks";
 import type {
   ActivityItem,
@@ -656,6 +657,10 @@ export interface RuntimeTaskPort {
   /** 整个应用的代理设置。 */
   proxy(): Promise<RuntimeProxy>;
   setProxy(change: RuntimeProxyChange): Promise<void>;
+  /** 开发维护：项目、清单和进度。 */
+  dev(): Promise<DevBoard>;
+  /** 开发维护的一个操作（/api/dev/ 后面的那段）。 */
+  devPost(route: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
   plugins(): Promise<RuntimePlugins>;
   addPlugin(dir: string): Promise<string>;
   enablePlugin(id: string, enabled: boolean): Promise<void>;
