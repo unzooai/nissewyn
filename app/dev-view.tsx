@@ -19,7 +19,7 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LiveWork, LogView } from "./dev-live";
 import { DevFindings } from "./dev-findings";
 import {
@@ -355,14 +355,6 @@ export function DevView({
                   onOpenTask={onOpenTask}
                 />
                 <GoalForm key={`goal-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
-                <DevFindings
-                  key={`findings-${project.id}`}
-                  project={project}
-                  findings={(board.findings ?? []).filter((finding) => finding.project === project.id)}
-                  runtime={runtime}
-                  busy={busy}
-                  act={act}
-                />
                 <ItemList
                   key={project.id}
                   project={project}
@@ -372,6 +364,16 @@ export function DevView({
                   busy={busy}
                   act={act}
                   onOpenTask={onOpenTask}
+                  findings={
+                    <DevFindings
+                      key={`findings-${project.id}`}
+                      project={project}
+                      findings={(board.findings ?? []).filter((finding) => finding.project === project.id)}
+                      runtime={runtime}
+                      busy={busy}
+                      act={act}
+                    />
+                  }
                 />
               </>
             ) : tab === "health" ? (
@@ -852,9 +854,12 @@ function ItemList({
   busy,
   act,
   onOpenTask,
+  findings,
 }: {
   project: DevProject;
   items: DevItem[];
+  /** 可以收尾的，排在等人和进行中的后面。 */
+  findings: ReactNode;
   runtime: Port;
   busy: boolean;
   act: Act;
@@ -898,6 +903,22 @@ function ItemList({
 
   return (
     <div className="dev-list">
+      {groups.attention.length > 0 ? (
+        <section>
+          <h3>{t("等你处理")}</h3>
+          {groups.attention.map(card)}
+        </section>
+      ) : null}
+
+      {groups.active.length > 0 ? (
+        <section>
+          <h3>{t("进行中")}</h3>
+          {groups.active.map(card)}
+        </section>
+      ) : null}
+
+      {findings}
+
       {pasting ? (
         <form
           className="plugins-card"
@@ -937,13 +958,6 @@ function ItemList({
         </div>
       )}
 
-      {groups.attention.length > 0 ? (
-        <section>
-          <h3>{t("等你处理")}</h3>
-          {groups.attention.map(card)}
-        </section>
-      ) : null}
-
       <section>
         <h3>
           {t("待选")}
@@ -966,13 +980,6 @@ function ItemList({
           </p>
         )}
       </section>
-
-      {groups.active.length > 0 ? (
-        <section>
-          <h3>{t("进行中")}</h3>
-          {groups.active.map(card)}
-        </section>
-      ) : null}
 
       {groups.delivered.length > 0 ? (
         <section>

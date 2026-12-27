@@ -269,7 +269,7 @@ export const enPage20: Record<string, string> = {
   "已备份 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。": "Backed up {length} tasks, {length2} results and {length4} activity records.",
   "已从“{fileName}”恢复 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。":
     "Restored {length} tasks, {length2} results and {length4} activity records from “{fileName}”.",
-  "只看出错的（{count} 行）": "Only errors ({count} lines)",
+  "只看出错的（{count} 行）": "Only error lines ({count})",
   "收起现场": "Hide",
   "看现场": "Watch",
   "它现在的输出": "Its output right now",

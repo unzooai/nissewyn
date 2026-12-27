@@ -183,6 +183,7 @@ export function TerminalView({
     let timer: number | undefined;
     let reading = false;
     let readAgain = false;
+    let followedTo = 0;
     let typedAt = 0;
     let typed = "";
     let flushTimer: number | undefined;
@@ -277,12 +278,17 @@ export function TerminalView({
         }
         const step = state ? continueReplay(state, screen) : startReplay(screen);
         state = step.state;
-        // 框比终端矮时，停在最新的一行；人往上翻了就不动。
+        // 框比终端矮时，跟着光标那一行走；人自己翻动过就不动。
         const box = host.current;
-        const follow = !box || step.kind === "reset" || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+        const follow = step.kind === "reset" || (box !== null && Math.abs(box.scrollTop - followedTo) < 4);
         await write(step);
         if (step.kind === "reset") term.scrollToBottom();
-        if (box && follow) requestAnimationFrame(() => box.scrollTo({ top: box.scrollHeight }));
+        const screenBox = box?.querySelector<HTMLElement>(".xterm-screen");
+        if (box && screenBox && follow) {
+          const line = screenBox.offsetHeight / term.rows;
+          box.scrollTop = (term.buffer.active.cursorY + 2) * line - box.clientHeight + 16;
+          followedTo = box.scrollTop;
+        }
         setStatus("ready");
         setReadError(null);
       } catch (failure: unknown) {

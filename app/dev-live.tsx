@@ -28,8 +28,9 @@ export function LogView({ text, live = false, label }: { text: string; live?: bo
       if (follow.current) pre.scrollTop = pre.scrollHeight;
       return;
     }
+    // pre 自己就是定位的参照（见样式），offsetTop 从它的顶上算起。
     const first = pre.querySelector<HTMLElement>(".is-bad");
-    pre.scrollTop = first ? Math.max(0, first.offsetTop - pre.offsetTop - 40) : pre.scrollHeight;
+    pre.scrollTop = first ? Math.max(0, first.offsetTop - 60) : pre.scrollHeight;
   }, [shown, live]);
 
   return (
