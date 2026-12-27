@@ -55,6 +55,7 @@ const MOBILE_INDEX_HTML: &str = include_str!("../assets/mobile/index.html");
 /// The phone page of a product built on this runtime: its conversations,
 /// questions and handovers rather than the terminal cockpit.
 const PRODUCT_MOBILE_HTML: &str = include_str!("../assets/mobile/product.html");
+const PRODUCT_MOBILE_WORKER: &str = include_str!("../assets/mobile/worker.js");
 /// Wrong guesses a pairing code survives. Six digits are a million codes;
 /// five guesses at one of them is no way in.
 pub const MAX_PAIRING_ATTEMPTS: u32 = 5;
@@ -147,7 +148,7 @@ thread_local! {
     static TEST_REMOTE_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-fn remote_dir() -> PathBuf {
+pub(crate) fn remote_dir() -> PathBuf {
     #[cfg(test)]
     if let Some(dir) = TEST_REMOTE_DIR.with(|c| c.borrow().clone()) {
         let _ = std::fs::create_dir_all(&dir);
@@ -189,7 +190,7 @@ pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
+pub(crate) fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -277,6 +278,11 @@ pub fn detect_network_addresses() -> Vec<RemoteAddress> {
     let mut found: Vec<RemoteAddress> = Vec::new();
     let mut push_ip = |ip: IpAddr| {
         if let Some((kind, label)) = classify_ip(ip) {
+            // `ipconfig` names the router as well: only an address of this
+            // computer can be listened on.
+            if UdpSocket::bind((ip, 0)).is_err() {
+                return;
+            }
             let ip_str = ip.to_string();
             if !found.iter().any(|x| x.ip == ip_str) {
                 found.push(RemoteAddress {
@@ -477,9 +483,20 @@ fn build_pairing_bundle(cfg: &RemoteConfig, rec: &PairingRecord) -> PairingBundl
     );
     let web_url = format!("http://{}:{}/?pair={}", primary_ip, port, rec.code);
     let qr_svg = crate::qrcode_svg::render_svg(&web_url);
-    let address_qrs: Vec<Value> = addresses
-        .iter()
-        .map(|a| {
+    // The address that also works away from home comes first.
+    let away = crate::away::address().map(|base| {
+        let url = format!("{base}/?pair={}", rec.code);
+        json!({
+            "ip": base,
+            "kind": "away",
+            "label": "Tailscale HTTPS",
+            "url": url,
+            "qr_svg": crate::qrcode_svg::render_svg(&url),
+        })
+    });
+    let address_qrs: Vec<Value> = away
+        .into_iter()
+        .chain(addresses.iter().map(|a| {
             let url = format!("http://{}:{}/?pair={}", a.ip, port, rec.code);
             json!({
                 "ip": a.ip,
@@ -488,7 +505,7 @@ fn build_pairing_bundle(cfg: &RemoteConfig, rec: &PairingRecord) -> PairingBundl
                 "url": url,
                 "qr_svg": crate::qrcode_svg::render_svg(&url),
             })
-        })
+        }))
         .collect();
     let now = now_ms();
     let ttl_seconds = rec.expires_at_ms.saturating_sub(now) / 1000;
@@ -545,6 +562,7 @@ pub fn revoke_device(device_id: &str) -> Result<bool> {
     devices.retain(|d| d.device_id != device_id);
     let removed = devices.len() != before;
     save_devices(&devices)?;
+    let _ = crate::push::forget(device_id);
     Ok(removed)
 }
 
@@ -632,6 +650,11 @@ pub fn authenticate_device_token(token: &str, peer_ip: &str) -> Option<PairedDev
     matched
 }
 
+/// The port the phone page answers on.
+pub(crate) fn gateway_port() -> u16 {
+    current_bound_port(load_or_init_config().port)
+}
+
 fn current_bound_port(default_port: u16) -> u16 {
     let p = *BOUND_PORT.lock();
     if p != 0 {
@@ -659,6 +682,7 @@ pub fn status_snapshot() -> Value {
         .unwrap_or_else(|_| "Unterm-PC".to_string());
     let addresses = detect_network_addresses();
     let pairing = current_pairing_bundle(&cfg);
+    let notified = crate::push::device_ids();
     let devices: Vec<Value> = list_devices()
         .into_iter()
         .map(|d| {
@@ -672,6 +696,7 @@ pub fn status_snapshot() -> Value {
                 "paired_at": d.paired_at,
                 "last_seen_at": d.last_seen_at,
                 "last_ip": d.last_ip,
+                "notified": notified.contains(&d.device_id),
             })
         })
         .collect();
@@ -964,6 +989,16 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
 
     let req = parse_http_request(&mut stream)?;
 
+    // What Tailscale passes on comes from this computer itself; who is
+    // behind it is in the headers it sets.
+    let peer_ip = match behind(peer.ip(), &req) {
+        Ok(ip) => ip,
+        Err(why) => {
+            log::warn!("Rejected a forwarded remote connection: {why}");
+            return write_http_json(&mut stream, 403, "Forbidden", &json!({"error": why}));
+        }
+    };
+
     // CORS preflight (no wildcard ACAO — remote API is same-origin / paired app only)
     if req.method == "OPTIONS" {
         return write_http_raw(
@@ -988,7 +1023,7 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
                     .map(|s| s.trim().to_string())
             })
             .unwrap_or_default();
-        let Some(device) = authenticate_device_token(&token, &peer.ip().to_string()) else {
+        let Some(device) = authenticate_device_token(&token, &peer_ip.to_string()) else {
             return write_http_json(
                 &mut stream,
                 401,
@@ -1018,6 +1053,11 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
             &[],
         );
     }
+    if req.method == "GET" {
+        if let Some((kind, body)) = installable(&req.path) {
+            return write_http_raw(&mut stream, 200, "OK", kind, &body, &[]);
+        }
+    }
     if req.method == "GET" && req.path == "/favicon.ico" {
         return write_http_raw(&mut stream, 204, "No Content", "image/x-icon", b"", &[]);
     }
@@ -1038,7 +1078,7 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
             .get("platform")
             .and_then(Value::as_str)
             .unwrap_or("android");
-        match redeem_pairing_code(code, device_name, platform, &peer.ip().to_string()) {
+        match redeem_pairing_code(code, device_name, platform, &peer_ip.to_string()) {
             Ok((dev, token)) => {
                 let port = current_bound_port(cfg.port);
                 let hostname = hostname::get()
@@ -1099,7 +1139,7 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
                 .or(bearer_token)
                 .or(cookie_token)
                 .unwrap_or_default();
-            let Some(preview_device) = authenticate_device_token(&tok, &peer.ip().to_string()) else {
+            let Some(preview_device) = authenticate_device_token(&tok, &peer_ip.to_string()) else {
                 return write_http_json(
                     &mut stream,
                     401,
@@ -1151,7 +1191,7 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .unwrap_or("");
-    let Some(device) = authenticate_device_token(token, &peer.ip().to_string()) else {
+    let Some(device) = authenticate_device_token(token, &peer_ip.to_string()) else {
         return write_http_json(
             &mut stream,
             401,
@@ -1160,6 +1200,9 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
         );
     };
 
+    if req.method == "POST" && req.path == "/api/one/push" {
+        return crate::server::write_response(&mut stream, &crate::push::api_phone(&device.device_id, &req.body));
+    }
     if req.path.starts_with("/api/one/") {
         if let Some(resp) =
             crate::mobile_one::route(handler, &device.scope, &req.method, &req.path, &req.body)
@@ -1892,6 +1935,42 @@ fn ws_send_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> Result<(
 
 // --- Lightweight HTTP helpers for remote gateway --------------------------
 
+/// Who is really calling. A connection from this computer may be Tailscale
+/// passing one on: then the caller has to be on the person's own network
+/// too, and never someone from the open internet.
+fn behind(peer: IpAddr, req: &HttpRequest) -> std::result::Result<IpAddr, &'static str> {
+    if req.header("Tailscale-Funnel-Request").is_some() {
+        return Err("this page is not for the open internet");
+    }
+    let forwarded = req.header("X-Forwarded-For").filter(|_| peer.is_loopback());
+    let Some(last) = forwarded.and_then(|list| list.rsplit(',').next()) else { return Ok(peer) };
+    match last.trim().parse::<IpAddr>() {
+        Ok(ip) if is_allowed_remote_ip(ip) => Ok(ip),
+        _ => Err("only devices on your own network can open this page"),
+    }
+}
+
+/// What lets a phone keep the product's page as an app and be notified.
+fn installable(path: &str) -> Option<(&'static str, Vec<u8>)> {
+    if unterm_protocol::is_standalone() {
+        return None;
+    }
+    match path {
+        "/sw.js" => Some(("text/javascript; charset=utf-8", PRODUCT_MOBILE_WORKER.as_bytes().to_vec())),
+        "/manifest.webmanifest" => {
+            let name = unterm_protocol::product_name();
+            let manifest = json!({
+                "name": name, "short_name": name, "id": "/", "start_url": "/", "scope": "/", "display": "standalone",
+                "background_color": "#f6f7f9", "theme_color": "#111418",
+                "icons": [{"src": "/app-icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}],
+            });
+            Some(("application/manifest+json", manifest.to_string().into_bytes()))
+        }
+        "/app-icon.png" => Some(("image/png", std::fs::read(crate::console::console_dir()?.join("app-icon.png")).ok()?)),
+        _ => None,
+    }
+}
+
 struct HttpRequest {
     method: String,
     path: String,
@@ -2086,6 +2165,27 @@ mod tests {
             cfg.fingerprint()
         );
         assert!(vk.verify(msg.as_bytes(), &sig).is_ok());
+    }
+
+    #[test]
+    fn what_tailscale_passes_on_is_judged_by_who_is_behind_it() {
+        let request = |headers: &[(&str, &str)]| HttpRequest {
+            method: "GET".into(),
+            path: "/".into(),
+            query: String::new(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: Vec::new(),
+        };
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let here = ip("127.0.0.1");
+        assert_eq!(behind(here, &request(&[])), Ok(here));
+        assert_eq!(behind(here, &request(&[("X-Forwarded-For", "100.101.2.3")])), Ok(ip("100.101.2.3")));
+        assert!(behind(here, &request(&[("X-Forwarded-For", "8.8.8.8")])).is_err());
+        assert!(behind(here, &request(&[("X-Forwarded-For", "100.101.2.3, 8.8.8.8")])).is_err());
+        assert!(behind(here, &request(&[("X-Forwarded-For", "nonsense")])).is_err());
+        assert!(behind(here, &request(&[("Tailscale-Funnel-Request", "?1"), ("X-Forwarded-For", "100.101.2.3")])).is_err());
+        // Only this computer's word is taken for someone else.
+        assert_eq!(behind(ip("192.168.1.9"), &request(&[("X-Forwarded-For", "8.8.8.8")])), Ok(ip("192.168.1.9")));
     }
 
     #[test]

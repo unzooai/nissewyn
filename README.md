@@ -86,6 +86,9 @@ Uninstalling removes the program only. What stays:
 - The "run in the background after sign-in" entry, if you turned it on. Turn it
   off before uninstalling.
 
+- The Tailscale address for your phone, if you turned on access from away. Turn
+  it off in Settings › Capabilities › Phone before uninstalling.
+
 Your own folders, your agent programs and Unzoo Browser are not touched.
 Settings › Data lists all of this with sizes.
 

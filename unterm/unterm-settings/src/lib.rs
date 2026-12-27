@@ -7,6 +7,7 @@
 //! shared auth token.
 
 mod agent_run;
+mod away;
 pub mod api_agent;
 mod browser;
 pub mod clients;
@@ -18,6 +19,7 @@ pub use console_tasks::{run_settings, set_run_settings, RunSettings};
 mod console_watch;
 mod memory;
 mod own_data;
+mod push;
 mod own_copy;
 mod page_pick;
 mod run_queue;

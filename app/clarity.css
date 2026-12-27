@@ -27589,12 +27589,26 @@ body {
 }
 
 /* 设置 › 手机 */
+.phone-away {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--clarity-line);
+}
+.phone-away h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
 .phone-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.phone-actions a,
 .phone-actions button {
   display: inline-flex;
   align-items: center;

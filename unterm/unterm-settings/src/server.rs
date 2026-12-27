@@ -63,6 +63,8 @@ pub fn start_web_settings_server(auth_token: String) -> u16 {
     crate::console_tasks::start_scheduler(Arc::clone(&handler));
     // The code projects it looks after.
     crate::dev_work::start(Arc::clone(&handler));
+    // Paired phones that asked to be told.
+    crate::push::start();
     // The plugins the person turned on run beside it.
     crate::plugins::start_supervisor();
     // The agents it runs may hand work to other agents on this machine.
@@ -586,6 +588,8 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         ("POST", "/api/mcp/trust") => api_mcp_trust(&req.body),
         ("POST", "/api/mcp/untrust") => api_mcp_untrust(&req.body),
         ("GET", "/api/mcp/audit") => api_mcp_audit(&req.query),
+        ("GET", "/api/remote/away") => crate::away::api_status(),
+        ("POST", "/api/remote/away") => crate::away::api_set(&req.body),
         ("GET", "/api/remote/status") => Response::ok_json(crate::remote::status_snapshot()),
         ("POST", "/api/remote/enable") => api_remote_enable(handler, &req.body),
         ("POST", "/api/remote/pair-code") => api_remote_pair_code(handler, &req.body),
@@ -1094,6 +1098,12 @@ fn api_remote_enable(handler: &McpHandler, body: &[u8]) -> Response {
     // Use a shared McpHandler wrapper when starting the remote listener
     let shared = Arc::new(McpHandler::new());
     let _ = handler;
+    if !enabled && crate::away::address().is_some() {
+        // Nothing would answer there.
+        if let Err(e) = crate::away::turn_off() {
+            log::warn!("the address for away from home stayed on: {e:#}");
+        }
+    }
     match crate::remote::set_enabled(enabled, Some(shared)) {
         Ok(snap) => Response::ok_json(snap),
         Err(e) => Response::err(500, "Internal Error", &e.to_string()),

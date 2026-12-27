@@ -214,6 +214,8 @@ serial2 = "0.2"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
+aes-gcm = "0.10"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
 # Ed25519 verification for the signed-manifest envelope shipped by the
 # AI-agent integration runtime. Public key is baked into the binary so a
 # compromise of unterm.app DNS / CF account can't push arbitrary install

@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111418">
 <title>Phone</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <style>
 :root {
   --bg: #f6f7f9; --card: #ffffff; --text: #16191d; --muted: #646b75; --line: #e3e6ea;
@@ -87,6 +91,7 @@ textarea { min-height: 44px; max-height: 40vh; resize: vertical; }
   <div id="needs"></div>
   <h2 data-t="Conversations">Conversations</h2>
   <div id="list"></div>
+  <div id="notify"></div>
 </main>
 
 <main id="thread" class="hidden">
@@ -156,6 +161,18 @@ const ZH = {
   "Watch only: this phone can't answer or send.": "只读：这台手机不能回答，也不能发送。",
   "An outside app": "外部应用",
   "risk": "风险",
+  "Notifications": "通知",
+  "Get a notification when something needs you, or when a scheduled task has news.": "有事等你处理，或定时任务有了新结果时，在这台手机上提醒。",
+  "Notify me on this phone": "在这台手机上提醒我",
+  "On. The text is encrypted for this phone and goes through your browser maker's service.": "已打开。内容加密后只有这台手机能读，由浏览器厂商的推送服务转送。",
+  "Send a test": "发一条试试",
+  "Turn off": "关掉",
+  "Sent. It should appear in a few seconds.": "已发出，几秒内应该会出现。",
+  "Notifications are blocked for this page. Allow them in the browser's settings.": "这个页面的通知被禁止了，请在浏览器的设置里允许。",
+  "Notifications need the address that starts with https. On the computer: Settings › Phone › Away from home.": "通知要用 https 开头的地址打开。在电脑上：设置 › 手机 › 在外面也能用。",
+  "On an iPhone or iPad: tap Share › Add to Home Screen, open it from there, and pair once more with a new code.": "iPhone 和 iPad 上：点“分享 › 添加到主屏幕”，从主屏幕打开，再用新的配对码配对一次。",
+  "This browser can't receive notifications. Try Chrome, Edge or Firefox.": "这个浏览器收不到通知，换 Chrome、Edge 或 Firefox 试试。",
+  "The browser could not reach its notification service. On Android phones without Google services this doesn't work.": "浏览器连不上它的推送服务。没有 Google 服务的安卓手机用不了通知。",
 };
 const t = (s) => (zh && ZH[s]) || s;
 document.documentElement.lang = zh ? "zh-CN" : "en";
@@ -496,6 +513,46 @@ $("send").onclick = async () => {
   }
 };
 
+// ---- notifications -----------------------------------------------------------
+const bytes = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+let worker = null;
+async function setUpNotify() {
+  const box = $("notify");
+  const apple = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const say = (text, specs) => {
+    const card = el("div", "card");
+    card.append(el("div", "who", t(text)));
+    if (specs) card.append(buttons(specs));
+    box.replaceChildren(el("h2", "", t("Notifications")), card);
+  };
+  if (!window.isSecureContext) return say("Notifications need the address that starts with https. On the computer: Settings › Phone › Away from home.");
+  if (apple && navigator.standalone === false) return say("On an iPhone or iPad: tap Share › Add to Home Screen, open it from there, and pair once more with a new code.");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return say("This browser can't receive notifications. Try Chrome, Edge or Firefox.");
+  worker = worker || await navigator.serviceWorker.register("/sw.js");
+  const here = await worker.pushManager.getSubscription();
+  const there = await api("POST", "/api/one/push", { op: "state" });
+  if (here && there.on) {
+    return say("On. The text is encrypted for this phone and goes through your browser maker's service.", [
+      [t("Send a test"), "", async () => { await api("POST", "/api/one/push", { op: "test" }); toast(t("Sent. It should appear in a few seconds.")); }],
+      [t("Turn off"), "", async () => { await api("POST", "/api/one/push", { op: "off" }); await here.unsubscribe(); await setUpNotify(); }],
+    ]);
+  }
+  say("Get a notification when something needs you, or when a scheduled task has news.", [[t("Notify me on this phone"), "primary", async () => {
+    if (await Notification.requestPermission() !== "granted") throw new Error(t("Notifications are blocked for this page. Allow them in the browser's settings."));
+    // One made for another key cannot be used with this one.
+    if (here) await here.unsubscribe();
+    await navigator.serviceWorker.ready;
+    let subscription;
+    try {
+      subscription = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(there.key) });
+    } catch (_) {
+      throw new Error(t("The browser could not reach its notification service. On Android phones without Google services this doesn't work."));
+    }
+    await api("POST", "/api/one/push", { op: "on", subscription: subscription.toJSON(), zh });
+    await setUpNotify();
+  }]]);
+}
+
 // ---- polling -------------------------------------------------------------------
 async function tick() {
   try {
@@ -509,6 +566,7 @@ async function tick() {
 function start() {
   show("home");
   tick();
+  setUpNotify().catch(() => {});
   clearInterval(timer);
   timer = setInterval(() => { if (!document.hidden && token) tick(); }, 4000);
 }
