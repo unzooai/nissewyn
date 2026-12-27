@@ -39,7 +39,7 @@ import { makeRuntimeMore } from "./runtime-more";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { InboxItem } from "./conversation";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
-import type { ApprovalDecision, BrainAgent, BrainSession, BrowserTestFolder, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeRecordCopy, RuntimeRecords, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
+import type { ApprovalDecision, BrainAgent, BrainSession, BrowserTestFolder, CapabilityLease, RuntimeBrowser, RuntimeCapabilities, RuntimeClient, RuntimeClients, RuntimeConnector, RuntimeConnectorField, RuntimeAway, RuntimeGithubCli, RuntimePhone, RuntimeShells, RuntimeSignIn, RuntimeSkill, RuntimeAgentModel, RuntimePluginSetting, RuntimePluginStatus, RuntimePlugins, RuntimeProxy, RuntimeRecordCopy, RuntimeRecords, RuntimeTellRules, RuntimeTellWish, RuntimeTerminal, TabView, TerminalOutput, TerminalScreen, WorkspaceProvider } from "./provider";
 
 type RawBrowserTests = { folders?: Array<{ id: string; folder?: string; expires_at?: string }> };
 
@@ -162,7 +162,7 @@ type RawPhoneStatus = {
   enabled?: boolean;
   port?: number;
   addresses?: RawPhoneAddress[];
-  devices?: { device_id: string; device_name: string; platform: string; scope: string; last_seen_at: string; last_ip: string }[];
+  devices?: { device_id: string; device_name: string; platform: string; scope: string; last_seen_at: string; last_ip: string; notified?: boolean }[];
   pairing?: { code: string; expires_at_ms: number; address_qrs?: RawPhoneAddress[] } | null;
 };
 
@@ -180,6 +180,7 @@ export function toRuntimePhone(raw: RawPhoneStatus): RuntimePhone {
       scope: d.scope,
       lastSeen: d.last_seen_at,
       lastIp: d.last_ip,
+      notified: d.notified === true,
     })),
     pairing: raw.pairing
       ? { code: raw.pairing.code, expiresAt: raw.pairing.expires_at_ms, addresses: (raw.pairing.address_qrs ?? []).map(address) }
@@ -974,6 +975,12 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       },
       async setPhoneEnabled(enabled) {
         return toRuntimePhone(await callUnterm<RawPhoneStatus>("/api/remote/enable", { enabled }));
+      },
+      away() {
+        return getUnterm<RuntimeAway>("/api/remote/away");
+      },
+      setAway(on) {
+        return callUnterm<RuntimeAway>("/api/remote/away", { on });
       },
       async skills() {
         const data = await getUnterm<{ skills?: RuntimeSkill[] }>("/api/console/skills");

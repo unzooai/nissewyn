@@ -2851,6 +2851,15 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
         }
     };
     finish(&store, &task, &run, &step, detail.clone(), state);
+    // It ran on its own: a phone that asked for it is told, unless the person
+    // wants to hear of such things later or not at all.
+    let on_its_own = matches!(detail["trigger"].as_str(), Some("schedule" | "watch")) && detail["fold"].is_null();
+    let says_something = state == State::Failed || !detail["reply"].as_str().unwrap_or_default().trim().is_empty();
+    if on_its_own && says_something && matches!(state, State::Succeeded | State::Failed) {
+        if let Ok(Some(task)) = store.task(&task) {
+            super::push::finished(&task.title, state == State::Succeeded);
+        }
+    }
     let (Some(handler), Ok(Some(task))) = (shared_handler(), store.task(&task)) else { return };
     let error = detail["error"].as_str().unwrap_or_default().to_string();
     let next = if state == State::Failed { who_takes_over(&task, &detail, &error) } else { None };

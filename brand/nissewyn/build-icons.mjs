@@ -76,6 +76,8 @@ const sizes = {
   "brand/nissewyn/nissewyn-mark-1024.png": 1024,
   "brand/nissewyn/nissewyn-mark-256.png": 256,
   "public/nissewyn-mark.png": 512,
+  // The phone page, kept on a home screen.
+  "public/app-icon.png": 512,
   "site/apple-touch-icon.png": 180,
   [`${icons}icon.png`]: 512,
   [`${icons}128x128@2x.png`]: 256,

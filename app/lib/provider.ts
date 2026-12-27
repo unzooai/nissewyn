@@ -601,7 +601,21 @@ export type RuntimePlugins = { plugins: RuntimePlugin[]; browserProfiles: { id: 
 
 /** 手机：同一个局域网（或 Tailscale）里的手机配对后，在手机上看对话、回答、发任务。 */
 export type RuntimePhoneAddress = { ip: string; kind: string; url?: string; qr?: string };
-export type RuntimePhoneDevice = { id: string; name: string; platform: string; scope: string; lastSeen: string; lastIp: string };
+export type RuntimePhoneDevice = { id: string; name: string; platform: string; scope: string; lastSeen: string; lastIp: string; notified: boolean };
+/** 不在同一个网络时用的地址：由 Tailscale 提供证书，只有自己 Tailscale 网络里的设备打得开。 */
+export type RuntimeAway = {
+  state: "missing" | "signed_out" | "stopped" | "ready";
+  /** 这个 Tailscale 网络里有几台手机。 */
+  phones: number;
+  https: boolean;
+  on: boolean;
+  /** 那个端口已经被用户自己的别的东西占着。 */
+  taken: boolean;
+  name: string;
+  url: string | null;
+  /** 要用户先到 Tailscale 的这个页面上同意。 */
+  allow_at?: string;
+};
 export type RuntimePhone = {
   enabled: boolean;
   port: number;
@@ -748,6 +762,9 @@ export interface RuntimeTaskPort {
   unpairPhone(id: string): Promise<RuntimePhone>;
   /** 打开或关闭手机连接。 */
   setPhoneEnabled(enabled: boolean): Promise<RuntimePhone>;
+  /** 在外面也能用的地址：现在的状态，和打开、关闭。 */
+  away(): Promise<RuntimeAway>;
+  setAway(on: boolean): Promise<RuntimeAway>;
   /** 运行 Unzoo 浏览器自己的接入程序（它会接入所有它认识的客户端）。 */
   setupBrowserForClients(): Promise<void>;
   /** 读一次运行写下的一个文件（只能读运行记录里列出的）。 */

@@ -638,6 +638,12 @@ export function createMockProvider(): WorkspaceProvider {
       async setPhoneEnabled() {
         throw new Error(t("演示版没有本机运行时"));
       },
+      async away() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
+      async setAway() {
+        throw new Error(t("演示版没有本机运行时"));
+      },
       async setupBrowserForClients() {
         throw new Error(t("演示版没有本机运行时"));
       },
