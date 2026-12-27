@@ -107,6 +107,7 @@ This step: {}\n{}\nDone when: {}\n\n\
 How to work:\n\
 - Your folder, {}, is a copy of the project made for this goal; the steps before are in it. Work only inside it, and open terminals in it.\n\
 - Only this step. What you find besides it, say in your last reply.\n{test}{check}\
+- Change files in place. Deleting a file, even to write it anew, stops the work until the person says yes: only delete what has to go.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If the step makes no sense any more, change nothing and say why.\n\n\

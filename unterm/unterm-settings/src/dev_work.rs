@@ -1802,6 +1802,7 @@ open terminals in it. The person's own copy is elsewhere: leave it alone.\n\
 - Read the project's own instructions first (AGENTS.md, CLAUDE.md, CONTRIBUTING, README) and follow its style.\n\
 - Make the smallest change that settles it, with a test when the project has tests. {test}\n\
 - {from}.\n\
+- Change files in place. Deleting a file, even to write it anew, stops the work until the person says yes: only delete what has to go.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If you cannot do it without an answer from the person, change nothing and ask in your last reply.\n\n\

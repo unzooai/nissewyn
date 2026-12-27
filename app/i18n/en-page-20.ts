@@ -254,6 +254,7 @@ export const enPage20: Record<string, string> = {
   "去开发维护看": "Open Development",
   "快到期了": "Expires soon",
   "代码项目": "Projects",
+  "删除文件": "delete a file",
   "建议有": "Recommended",
   "有测试命令": "Has a test command",
   "测试通过": "Tests pass",

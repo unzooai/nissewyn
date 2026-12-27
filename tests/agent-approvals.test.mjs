@@ -164,3 +164,14 @@ test("托管审批：点发送这类提交，收件箱说清点的是什么，�
   const again = { ...send, approval: { ...send.approval, review: null, repeat: true } };
   assert.match(toApprovalItem(again).reason, /already made once/);
 });
+
+test("托管审批：Codex 的补丁说出是哪个文件，删除就说是删除", () => {
+  const ask = (type) => ({ ...claudeAsks, adapter: "codex", approval: { request_id: "3", tool_call: { tool: "apply_patch", arguments: { input: [{ path: "/w/test_stats.py", kind: { type }, diff: "x" }] } } } });
+  const gone = toApprovalItem(ask("delete"));
+  assert.equal(gone.title, "Codex wants to delete a file");
+  assert.equal(gone.target, "/w/test_stats.py");
+  assert.equal(gone.risk, "高风险");
+  const changed = toApprovalItem(ask("update"));
+  assert.equal(changed.title, "Codex wants to change a file");
+  assert.equal(changed.target, "/w/test_stats.py");
+});

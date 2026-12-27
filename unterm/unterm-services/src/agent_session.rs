@@ -3233,6 +3233,7 @@ read -r rest || exit 0
             person_words: None,
             unattended: false,
             confines: None,
+            no_tools: false,
         };
         let id = start(&a_codex_like_agent(A_TURN), None, &[], None, Some("codex"), context).unwrap();
         close(&id).unwrap();
