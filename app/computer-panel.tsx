@@ -149,10 +149,25 @@ const FOCUS_REPORT = /^\x1b\[[IO]$/;
  * into it -- answer a prompt, enter a password, Ctrl+C -- and their keys go
  * to that terminal, recorded as theirs.
  */
-function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: ComputerPanelProps & { id: string }) {
+export function TerminalView({
+  id,
+  live,
+  readOnly = false,
+  loadScreen,
+  sendKeys,
+  onOpenTerminal,
+}: Pick<ComputerPanelProps, "live" | "loadScreen" | "sendKeys" | "onOpenTerminal"> & {
+  id: string;
+  /** 只看：按键不送进去。 */
+  readOnly?: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const liveRef = useRef(live);
   liveRef.current = live;
+  const readOnlyRef = useRef(readOnly);
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+  }, [readOnly]);
   const [status, setStatus] = useState<"loading" | "ready" | "closed" | "failed">("loading");
   const [readError, setReadError] = useState<string | null>(null);
   const [keysError, setKeysError] = useState<string | null>(null);
@@ -238,7 +253,7 @@ function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: Comput
         return true;
       });
       created.onData((data) => {
-        if (closed || FOCUS_REPORT.test(data) || (replaying && TERMINAL_REPORT.test(data))) return;
+        if (closed || readOnlyRef.current || FOCUS_REPORT.test(data) || (replaying && TERMINAL_REPORT.test(data))) return;
         typed += data;
         typedAt = Date.now();
         if (flushTimer === undefined) flushTimer = window.setTimeout(flush, 25);
@@ -262,8 +277,12 @@ function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: Comput
         }
         const step = state ? continueReplay(state, screen) : startReplay(screen);
         state = step.state;
+        // 框比终端矮时，停在最新的一行；人往上翻了就不动。
+        const box = host.current;
+        const follow = !box || step.kind === "reset" || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
         await write(step);
         if (step.kind === "reset") term.scrollToBottom();
+        if (box && follow) requestAnimationFrame(() => box.scrollTo({ top: box.scrollHeight }));
         setStatus("ready");
         setReadError(null);
       } catch (failure: unknown) {
@@ -334,7 +353,7 @@ function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: Comput
           <ExternalLink size={14} aria-hidden="true" />
           {t("在终端里打开")}
         </button>
-        {status !== "closed" && <small>{t("点一下终端就能直接输入：回答它的提问、输密码，或按 Ctrl+C 让它停下。")}</small>}
+        {status !== "closed" && !readOnly && <small>{t("点一下终端就能直接输入：回答它的提问、输密码，或按 Ctrl+C 让它停下。")}</small>}
       </footer>
       {actionError && <p className="computer-error">{actionError}</p>}
     </div>

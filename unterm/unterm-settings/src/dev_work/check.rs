@@ -181,11 +181,20 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         return hold(&Item { push_anyway: false, talk: true, ..item }, &project, vec![note("changed_since", "")], "", &looked.print).map_err(trouble("check"));
     }
     let mut verdict = String::new();
+    live::fresh(id);
     if !item.push_anyway {
         let mut holds = guard::reasons(&looked, project.most_files.unwrap_or(MANY_FILES));
         let mut said = String::new();
         let mut run = |code: &str, name: &str, words: &str, holds: &mut Vec<Note>, required: bool| -> Result<bool, Note> {
-            let (ok, output) = run_in(&project, &dir, words).map_err(trouble("test"))?;
+            let stage = match code {
+                "test" => "test",
+                "step" => "step",
+                _ => "gate",
+            };
+            let (ok, output) = live::during(id, stage, name, words, || run_in(&project, &dir, words)).map_err(trouble("test"))?;
+            if required {
+                live::ended(id, stage, name, words, ok, &output);
+            }
             trace::event(id, if code == "test" { "test" } else { "gate" }, json!({"ok": ok, "command": words, "text": tail(&output, 6_000)}));
             if let Some(why) = cannot_run(words, &output).filter(|_| !ok && required) {
                 holds.push(note("cannot_run", format!("{words}: {why}")));
@@ -231,7 +240,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         // A second agent, once it is worth its while.
         let mut review = Value::Null;
         if let (Some(handler), true, true) = (handler, holds.is_empty(), project.review == "on" && item.repairs != BY_CODE) {
-            match review::go_over(handler, &project, &item) {
+            match live::during(id, "review", "", "", || review::go_over(handler, &project, &item)) {
                 Ok(told) => {
                     if !told.fine {
                         holds.push(note("review", told.short()));
@@ -269,7 +278,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         let refs = numbers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
         let title = item.goal.as_ref().and_then(goal::Goal::current).map_or(item.title.as_str(), |s| s.title.as_str());
         let message = if refs.is_empty() { title.to_string() } else { format!("{title}\n\nRefs {refs}") };
-        match commit(&dir, &project, &pending, &message) {
+        match live::during(id, "commit", "", "", || commit(&dir, &project, &pending, &message)) {
             Err(why) if why.code == "hook" => {
                 let said = why.detail.clone();
                 return hold(&item, &project, vec![note("hook", clip(&said, 200))], &said, &looked.print).map_err(trouble("check"));
@@ -287,7 +296,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
             return hold(&item, &project, holds, "", &looked.print).map_err(trouble("check"));
         }
         for host in &profile.hosts {
-            let (ok, output) = match verify::on(host, &dir, &head, &item.id) {
+            let (ok, output) = match live::during(id, "verify", &host.name, &host.command, || verify::on(host, &dir, &head, &item.id)) {
                 Ok(done) => done,
                 // Not reachable: that is about the computer, not the change.
                 Err(e) if !host.required => {
@@ -298,6 +307,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 Err(e) => return hold(&Item { talk: true, ..item }, &project, vec![note("host_away", format!("{}: {e:#}", host.name))], "", &looked.print).map_err(trouble("check")),
             };
             trace::event(id, "verify", json!({"ok": ok, "host": host.name, "command": host.command, "text": tail(&output, 6_000)}));
+            live::ended(id, "verify", &host.name, &host.command, ok, &output);
             if !ok {
                 return hold(&item, &project, vec![note("verify", host.name.clone())], &output, &looked.print).map_err(trouble("check"));
             }
@@ -313,7 +323,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         i.repairs = 0;
     })
     .map_err(trouble("check"))?;
-    push(id, &project, &head, &numbers)?;
+    live::during(id, "push", "", "", || push(id, &project, &head, &numbers))?;
     trace::finish(id, json!({"outcome": "passed", "head": head, "changed": leaving.files.len()}));
     goal::step_passed(id).map_err(trouble("check"))
 }
@@ -388,7 +398,8 @@ pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool
         bail!("there is no command to run");
     }
     let mut command = shell(words);
-    command.current_dir(dir).env("CI", "1");
+    // Unbuffered: Python keeps what it prints to itself until the end otherwise.
+    command.current_dir(dir).env("CI", "1").env("PYTHONUNBUFFERED", "1");
     tidy_env(&mut command, project);
     let ran = exec(command, TEST_LIMIT)?;
     let mut said = format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim().to_string();

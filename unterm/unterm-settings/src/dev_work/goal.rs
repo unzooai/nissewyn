@@ -251,7 +251,7 @@ pub(super) fn step_passed(id: &str) -> Result<()> {
 /// It changed nothing: fine when the step's own check passes as it is.
 pub(super) fn step_was_done_already(project: &Project, item: &Item) -> Result<bool> {
     let Some(step) = item.goal.as_ref().and_then(Goal::current).filter(|s| !s.check.is_empty()) else { return Ok(false) };
-    let (ok, said) = check::run_in(project, Path::new(&item.worktree), &step.check)?;
+    let (ok, said) = live::during(&item.id, "step", &step.title, &step.check, || check::run_in(project, Path::new(&item.worktree), &step.check))?;
     trace::event(&item.id, "gate", json!({"ok": ok, "command": step.check, "text": said}));
     if ok {
         step_passed(&item.id)?;

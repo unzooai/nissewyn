@@ -405,6 +405,8 @@ export type RuntimeTerminal = {
   cwd?: string;
   /** 智能体用过它。 */
   agent: boolean;
+  /** 它在开发维护的哪一项里：项目名和在做的事。 */
+  work?: { project: string; title: string };
 };
 
 /** 智能体的一个标签页此刻的样子。image 是可以直接放进 <img> 的 data URL。 */

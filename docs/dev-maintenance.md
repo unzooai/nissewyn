@@ -9,8 +9,8 @@ and in `dev_work/`: `talk.rs` (talking to a project), `tidy.rs` (what is already
 `who.rs` (which agent), `check.rs` (everything before a push), `guard.rs` (keys and stray files),
 `review.rs`, `verify.rs` (other computers), `goal.rs`, `profile.rs` (what kind of project),
 `checklist.rs` (health and release gate), `release.rs`, `growth.rs`, `worker.rs` (when work may begin),
-`ledger.rs` (what was used), `trace.rs` (records), `guides.rs` (rules by kind of project).
-Page: `app/dev-view.tsx`, `app/dev-platform.tsx`, `app/dev-findings.tsx`, `app/lib/dev-work.ts`, `app/lib/dev-platform.ts`. State: `dev_work.json` and `dev/`
+`ledger.rs` (what was used), `trace.rs` (records), `live.rs` (what goes on now), `guides.rs` (rules by kind of project).
+Page: `app/dev-view.tsx`, `app/dev-live.tsx`, `app/dev-platform.tsx`, `app/dev-findings.tsx`, `app/lib/dev-work.ts`, `app/lib/dev-platform.ts`. State: `dev_work.json` and `dev/`
 in the runtime's state folder.
 
 ## How it works
@@ -46,6 +46,23 @@ same working copy, when one is used up or signed out; it is tried again after ha
   way to run them without tools has been verified.
 - An agent reading what strangers wrote has no tools. If one uses a tool all the same, the
   session is ended and its answer thrown away.
+
+## Watching it work
+
+An item being worked on says in one line where it is ("Step 2 of 3 · Running the tests") and
+since when. Opened, it shows what goes on, read about every second while it is open:
+
+- while an agent writes: the last things it did and its terminal. This is for watching only;
+  after **Take over**, the keys typed go to that terminal, until it is handed back;
+- while tests and checks run: the command and what it prints. The output is read from
+  the files the command writes to. A program that holds its output back until the end
+  shows nothing before that; Python is told not to;
+- after a check failed and the agent is at it again: that check's output.
+
+Lines that look like errors are marked, and can be shown alone. That only helps to find them:
+whether a check passed is decided by its exit code. An item held because its tests failed shows
+that output right away. On the Terminals page, a terminal in an item's working copy is named
+after the project and the item.
 
 ## Goals
 

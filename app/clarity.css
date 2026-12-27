@@ -29213,3 +29213,130 @@ body {
     max-width: none;
   }
 }
+
+/* ---- what goes on right now, in place ------------------------------------ */
+.dev-live {
+  margin: 8px 0;
+  overflow: hidden;
+  border: 1px solid var(--clarity-line);
+  border-radius: 8px;
+}
+.dev-live-line {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--clarity-ink);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+.dev-live-line:hover {
+  background: #f9f7f2;
+}
+.dev-live-line > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dev-live-line time {
+  color: var(--clarity-soft);
+  font-variant-numeric: tabular-nums;
+}
+.dev-live-line em {
+  margin-left: auto;
+  color: var(--clarity-blue);
+  font-style: normal;
+  white-space: nowrap;
+}
+.dev-live-body {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border-top: 1px solid var(--clarity-line);
+}
+.dev-live-body > * {
+  min-width: 0;
+  margin: 0;
+}
+.dev-live-command {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.dev-live-steps {
+  padding: 0;
+  color: var(--clarity-soft);
+  font-size: 12.5px;
+  line-height: 1.7;
+  list-style: none;
+}
+.dev-live-steps li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dev-live-steps li:last-child {
+  color: var(--clarity-ink);
+}
+.dev-live-steps li.is-bad,
+.dev-live-failed summary {
+  color: #b42318;
+}
+.dev-live-failed summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.dev-live .computer-view {
+  height: 340px;
+}
+.dev-log {
+  margin: 8px 0;
+}
+.dev-log pre {
+  position: relative;
+  max-height: 300px;
+  margin: 0;
+  padding: 10px 0;
+  overflow: auto;
+  border-radius: 7px;
+  background: #15171c;
+  color: #d9dee6;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dev-log pre span {
+  display: block;
+  min-height: 1.5em;
+  padding: 0 12px;
+}
+.dev-log pre .is-bad {
+  background: rgba(255, 110, 100, 0.16);
+  color: #ffb3ab;
+}
+.dev-log-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--clarity-soft);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+/* While it isn't known whose data to show, only demo data is there. */
+.clarity-shell[data-restoring] .clarity-nav,
+.clarity-shell[data-restoring] .clarity-header,
+.clarity-shell[data-restoring] .clarity-sidebar-status {
+  visibility: hidden;
+}
+.clarity-shell[data-restoring] .workspace-loading ~ * {
+  display: none;
+}
