@@ -27,11 +27,15 @@ pub struct Rules {
     pub digest_sent: String,
     /// Less free than this, in gigabytes, and nothing begins by itself.
     pub disk_gb: u64,
+    /// `HH:MM`: nothing new begins by itself before the one or from the
+    /// other on. Over midnight too. Empty: that end is open.
+    pub from: String,
+    pub until: String,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { power_only: true, idle_minutes: 0, paused_until: None, digest_at: String::new(), digest_sent: String::new(), disk_gb: 5 }
+        Self { power_only: true, idle_minutes: 0, paused_until: None, digest_at: String::new(), digest_sent: String::new(), disk_gb: 5, from: String::new(), until: String::new() }
     }
 }
 
@@ -117,6 +121,23 @@ fn paused(rules: &Rules) -> bool {
     rules.paused_until.as_deref().and_then(time).is_some_and(|t| t.to_utc() > chrono::Utc::now())
 }
 
+/// Whether new work may begin at this time of day.
+fn within(from: &str, until: &str, now: chrono::NaiveTime) -> bool {
+    let at = |t: &str| chrono::NaiveTime::parse_from_str(t, "%H:%M").ok();
+    match (at(from), at(until)) {
+        (Some(from), Some(until)) if from < until => from <= now && now < until,
+        (Some(from), Some(until)) if from > until => now >= from || now < until,
+        (Some(from), None) => now >= from,
+        (None, Some(until)) => now < until,
+        _ => true,
+    }
+}
+
+/// The hours are for new work: what is begun is finished.
+pub(super) fn keeps_back(why: &str, item: &Item) -> bool {
+    why != "hours" || item.worktree.is_empty()
+}
+
 /// Why nothing begins by itself just now.
 pub(super) fn waits(rules: &Rules) -> Option<&'static str> {
     if paused(rules) {
@@ -127,6 +148,9 @@ pub(super) fn waits(rules: &Rules) -> Option<&'static str> {
         Some("battery")
     } else if rules.idle_minutes > 0 && idle_seconds().is_some_and(|s| s < rules.idle_minutes * 60) {
         Some("in_use")
+    } else if !within(&rules.from, &rules.until, chrono::Local::now().time()) {
+        // Last: the others hold back more.
+        Some("hours")
     } else {
         None
     }
@@ -161,11 +185,13 @@ pub(super) fn set(body: &Value) -> Result<()> {
         if let Some(n) = body.get("disk_gb").and_then(Value::as_u64) {
             rules.disk_gb = n.min(500);
         }
-        if let Some(at) = body.get("digest_at").and_then(Value::as_str) {
-            if !at.is_empty() && chrono::NaiveTime::parse_from_str(at, "%H:%M").is_err() {
-                bail!("not a time: {at}");
+        for (key, to) in [("digest_at", &mut rules.digest_at), ("from", &mut rules.from), ("until", &mut rules.until)] {
+            if let Some(at) = body.get(key).and_then(Value::as_str) {
+                if !at.is_empty() && chrono::NaiveTime::parse_from_str(at, "%H:%M").is_err() {
+                    bail!("not a time: {at}");
+                }
+                *to = at.into();
             }
-            rules.digest_at = at.into();
         }
         b.worker = rules;
         Ok(())
@@ -341,6 +367,29 @@ mod tests {
         assert!(pause(&json!({"for": "ever"})).is_err());
         assert_eq!(waits(&Rules { disk_gb: 10_000_000, ..free }), Some("disk"));
         assert!(set(&json!({"digest_at": "25:00"})).is_err());
+        assert!(set(&json!({"until": "8"})).is_err());
+        set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
+        assert_eq!(read().unwrap().worker.until, "07:30");
+    }
+
+    #[test]
+    fn new_work_begins_only_in_its_hours() {
+        let at = |t: &str| chrono::NaiveTime::parse_from_str(t, "%H:%M").unwrap();
+        for (from, until, now, may) in [
+            ("22:00", "07:30", "23:00", true),
+            ("22:00", "07:30", "07:29", true),
+            ("22:00", "07:30", "07:30", false),
+            ("09:00", "18:00", "08:59", false),
+            ("09:00", "18:00", "09:00", true),
+            ("", "23:00", "23:00", false),
+            ("22:00", "", "21:00", false),
+            ("", "", "03:00", true),
+            ("08:00", "08:00", "03:00", true),
+        ] {
+            assert_eq!(within(from, until, at(now)), may, "{from}-{until} at {now}");
+        }
+        let begun = Item { worktree: "w".into(), ..Item::default() };
+        assert!(keeps_back("hours", &Item::default()) && !keeps_back("hours", &begun) && keeps_back("battery", &begun));
     }
 
     #[test]

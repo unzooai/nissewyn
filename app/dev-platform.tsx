@@ -758,6 +758,14 @@ export function Overview({ board, runtime, busy, act, onOpen }: Common & { board
               </select>
             </label>
             <label>
+              <span>{t("几点以后才开新的（空着不限）")}</span>
+              <input type="time" defaultValue={worker.from ?? ""} onBlur={(e) => set({ from: e.target.value })} />
+            </label>
+            <label>
+              <span>{t("几点以后不再开新的（空着不限）")}</span>
+              <input type="time" defaultValue={worker.until ?? ""} onBlur={(e) => set({ until: e.target.value })} />
+            </label>
+            <label>
               <span>{t("磁盘少于多少 GB 就先停")}</span>
               <input type="number" min={0} max={500} defaultValue={worker.disk_gb} onBlur={(e) => set({ disk_gb: Number(e.target.value) })} />
             </label>
@@ -859,7 +867,9 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
     fallback: project.fallback ?? "",
     hooks: project.hooks ?? true,
     repairs: project.repairs ?? 2,
-    most_files: project.most_files ?? 40,
+    most_files: project.most_files ?? 60,
+    most_lines: project.most_lines ?? 1500,
+    item_minutes: project.item_minutes ?? 120,
     skip_labels: project.skip_labels ?? "",
     tokens_per_day: project.tokens_per_day ?? 0,
     item_tokens: project.item_tokens ?? 0,
@@ -874,7 +884,7 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
       {hint ? <span className="plugins-hint">{hint}</span> : null}
     </label>
   );
-  const number = (key: "repairs" | "most_files" | "tokens_per_day" | "item_tokens", min: number, max?: number) => (
+  const number = (key: "repairs" | "most_files" | "most_lines" | "item_minutes" | "tokens_per_day" | "item_tokens", min: number, max?: number) => (
     <input type="number" min={min} max={max} value={form[key]} onChange={(e) => set({ [key]: Number(e.target.value) })} />
   );
   return (
@@ -915,6 +925,8 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
         {field(t("额度用完换谁"), <AgentPicker agents={agents} value={form.fallback} empty={t("自动换下一个能用的")} onChange={(fallback) => set({ fallback })} />)}
         {field(t("没通过时自己再改几次"), number("repairs", 0, 10), t("同样的错误出现两次就停下来找你。"))}
         {field(t("一次最多改几个文件"), number("most_files", 1, 2000), t("超过就先给你看。"))}
+        {field(t("一次最多改几行"), number("most_lines", 0), t("加的和删的都算，自动生成的锁文件不算。超过就先给你看，0 是不限。"))}
+        {field(t("一项最多做几分钟"), number("item_minutes", 0, 1440), t("只算它干活的时间，等你确认的不算；目标是每一步各算各的。到了就停下来问你，0 是不限。"))}
         {field(t("一项最多用多少 token"), number("item_tokens", 0), t("0 是不限。"))}
         {field(t("这个项目一天最多用多少 token"), number("tokens_per_day", 0))}
         {project.repo ? field(t("不理会带这些标签的 Issue"), <input value={form.skip_labels} onChange={(e) => set({ skip_labels: e.target.value })} placeholder="wontfix, question" />, t("机器人提的也不理会。")) : null}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkText, currentTalk, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -95,4 +95,18 @@ test("lines that went wrong stand out, and those that say nothing did do not", (
   for (const line of ["test result: ok. 12 passed; 0 failed; 0 ignored", "0 errors, 2 warnings", "test an_error_is_told ... ok", "compiled", "ok 3 - x"]) assert.ok(!bad(line), line);
   const lines = logLines("a\nb\nc\nd\nerror here\ne\nf\ng\nh\n");
   assert.deepEqual(onlyBad(lines).map((l) => l.text), ["c", "d", "error here", "e", "f", "…"]);
+});
+
+test("a stopped item says what was tried and what there is to decide", () => {
+  const held = (code, more = {}) => decision(item("x", "held", { holds: [{ code, detail: "" }], error: null, ...more }));
+  assert.equal(held("test", { worked: 1500, repairs: 2 }).tried, "Worked for 25 min · Tried to fix it 2 times after it did not pass");
+  assert.equal(held("test", { repairs: 4294967295 }).tried, "", "a mark, not a count");
+  const said = { tried: "a cache", on: "no paging", decide: "Page it?" };
+  assert.deepEqual(held("no_change", { worked: 1500, stuck: said }), said, "its own words come first");
+  for (const code of ["test", "review", "secret", "pipeline", "many_files", "many_lines", "time", "budget", "no_change", "stray"]) assert.ok(held(code).decide, code);
+  assert.equal(held("plan"), null, "the steps are shown instead");
+  assert.equal(decision(item("x", "working", { error: null })), null);
+  assert.ok(decision(item("x", "failed", { error: { code: "agent", detail: "" } })).decide);
+  const actions = itemActions(item("x", "held", { worktree: "w", holds: [{ code: "time", detail: "120" }] }));
+  assert.ok(actions.includes("start") && actions.includes("revise") && !actions.includes("push"));
 });

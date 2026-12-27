@@ -270,6 +270,8 @@ export type InboxItem = {
     provider?: string | null;
     method?: string | null;
     project?: string | null;
+    /** 它停下来时问的那一句。 */
+    ask?: string | null;
   };
 };
 

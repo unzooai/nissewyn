@@ -91,7 +91,8 @@ built on the side: give a goal for it.
 ## When work begins by itself
 
 Not while paused, on battery, with little free disk, or (if chosen) while the computer is in
-use. Limits on tokens exist for an item, a project and all projects, per day. None of this
+use. New work can be kept to certain hours, over midnight too; what is already begun is then
+finished. Limits on tokens exist for an item, a project and all projects, per day. None of this
 holds back what the person starts. A phone can pause automatic work and agree to a plan; held changes
 are looked at on the computer.
 
@@ -189,8 +190,15 @@ verdict is a model's: a matching line shows the code exists, not that it works.
 - The working agent goes through the same confirmations as any task, capped at
   "balanced" autonomy.
 - Pushing stops and waits for the person when tests fail, nothing changed, more
-  files than usual changed, build/release/permission files changed, or something
-  looks like a secret.
+  files or lines than usual changed (60 and 1500 unless set otherwise; lock files and other
+  generated files do not count as lines), build/release/permission files changed, or something
+  looks like a secret. For a goal, each step adds its share.
+- An agent may be at one item, or one step of a goal, for 120 minutes unless set otherwise.
+  Waiting for the person and a sleeping computer do not count. When the time is up it is
+  stopped, what it did stays in its copy, and the person says whether it goes on. A check
+  that is running is let finish. What is developed in conversation has no such limit.
+- An item that stops says what was tried, what is in the way and what there is to decide: in
+  the agent's own words if it gave them, otherwise from the records.
 - It never merges or opens a non-draft PR, and releases only at the person's word. By itself
   the only thing it writes to others is the comment on closing, above.
 - The repository's own commit hooks run (this can be switched off per project). Pushing runs

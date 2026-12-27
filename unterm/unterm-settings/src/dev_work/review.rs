@@ -221,9 +221,12 @@ fn pull(handler: &McpHandler, project: &Project, number: u64) -> Result<Value> {
         if text_of(f, "status") == "added" {
             change.new.push(name.clone());
         }
+        if !bounds::generated(&name) {
+            change.lines += ["additions", "deletions"].iter().filter_map(|k| f[*k].as_u64()).sum::<u64>() as usize;
+        }
         change.files.push(name);
     }
-    let holds = guard::reasons(&change, project.most_files.unwrap_or(MANY_FILES));
+    let holds = guard::reasons(&change, bounds::Size::of(project));
     let asked = format!("{}\n\n{}", text_of(&about, "title"), clip(&text_of(&about, "body"), MAX_REPORT));
     let words = prompt(project, "What its author says it does", &asked, &diff, true);
     let title = if project.lang == "zh" { format!("看外部改动 #{number}：{}", project.name) } else { format!("Reading #{number}: {}", project.name) };

@@ -51,6 +51,7 @@ export function NeedsYou({ needs, runtime, onOpenTask, onOpenDev, onDone }: Prop
               <strong>{devNeedText(item.source.what)}</strong>
             </header>
             <p>{[item.view.project, item.view.title].filter(Boolean).join(" · ")}</p>
+            {item.view.ask ? <p className="needs-you-text">{item.view.ask}</p> : null}
             <footer>
               <button type="button" className="primary" onClick={onOpenDev}>
                 {t("去开发维护看")}

@@ -46,7 +46,7 @@ export type DevPullReview = { state: "running" | "done" | "failed"; at: string; 
 
 export type DevAgent = { id: string; usable: boolean; resting: boolean; allowed: boolean };
 
-export type DevWorker = { power_only: boolean; idle_minutes: number; paused_until: string | null; digest_at: string; disk_gb: number };
+export type DevWorker = { power_only: boolean; idle_minutes: number; paused_until: string | null; digest_at: string; disk_gb: number; from?: string; until?: string };
 
 export type DevPlatform = { id: string; enabled: boolean; paused: boolean; build: string; workflow: string; files: string[]; secrets: string[]; publish: string; checksum: boolean; queue_check: string };
 
@@ -103,6 +103,8 @@ export function waitsText(why: string | null | undefined): string {
       return t("在用电池，插上电再自动开工");
     case "in_use":
       return t("你正在用电脑，闲下来再自动开工");
+    case "hours":
+      return t("还没到你定的时段，先不开新的；做到一半的接着做完");
     default:
       return "";
   }

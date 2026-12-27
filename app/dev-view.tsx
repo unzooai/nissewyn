@@ -41,6 +41,7 @@ import { inDesktopApp, pickFolder } from "./lib/core-connection";
 import {
   checkText,
   currentTalk,
+  decision,
   devErrorText,
   devNoteText,
   didText,
@@ -1029,6 +1030,7 @@ function ItemCard({
   const [revising, setRevising] = useState<string | null>(null);
   const [diff, setDiff] = useState<Diff | null>(null);
   const actions = itemActions(item);
+  const toDecide = decision(item);
   const can = (action: DevAction) => actions.includes(action);
   const failedTest = item.status === "held" && item.test === "failed" && Boolean(item.test_output);
   const answered = item.status === "held" && Boolean(item.reply) && item.holds.some((hold) => hold.code === "no_change");
@@ -1066,6 +1068,29 @@ function ItemCard({
           {devNoteText(hold)}
         </p>
       ))}
+
+      {toDecide && (toDecide.tried || toDecide.on || toDecide.decide) ? (
+        <dl className="dev-decide">
+          {toDecide.tried ? (
+            <div>
+              <dt>{t("试过")}</dt>
+              <dd>{toDecide.tried}</dd>
+            </div>
+          ) : null}
+          {toDecide.on ? (
+            <div>
+              <dt>{t("卡在")}</dt>
+              <dd>{toDecide.on}</dd>
+            </div>
+          ) : null}
+          {toDecide.decide ? (
+            <div className="is-ask">
+              <dt>{t("要你定")}</dt>
+              <dd>{toDecide.decide}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
 
       {/* 测试没过、停下来等人的，直接看到出错的地方。 */}
       {failedTest ? <LogView text={item.test_output} label={t("测试输出")} /> : null}
@@ -1182,7 +1207,7 @@ function ItemCard({
           {can("start") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("start", {}, t("已排队"))}>
               <Play size={13} aria-hidden="true" />
-              {item.status === "failed" ? t("再试一次") : t("开始做")}
+              {item.status === "failed" ? t("再试一次") : item.status === "held" ? t("接着做") : t("开始做")}
             </button>
           ) : null}
           {can("ready") && scheduled ? (
