@@ -1765,6 +1765,8 @@ export default function HomePage() {
     useState<ArtifactDeleteSnapshot | null>(null);
   const [isSavingArtifact, setIsSavingArtifact] = useState(false);
   const [tasksReady, setTasksReady] = useState(false);
+  /** 还不知道显示谁的数据：这时页面里只有演示用的，先不给人看。 */
+  const restoring = !tasksReady || runtimeMode === null;
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("全部");
   const [taskListQuery, setTaskListQuery] = useState("");
   const [taskSort, setTaskSort] = useState<TaskSort>("状态优先");
@@ -10445,7 +10447,7 @@ export default function HomePage() {
   }
 
   return (
-    <main className="clarity-shell">
+    <main className="clarity-shell" data-restoring={restoring ? "" : undefined}>
       <aside className="clarity-sidebar" aria-label={t("主导航")}>
         <button
           className="clarity-brand"
@@ -11260,7 +11262,7 @@ export default function HomePage() {
           onChange={importWorkspace}
         />
 
-        {!tasksReady && (
+        {restoring && (
           <section
             className="workspace-loading"
             role="status"
@@ -13540,6 +13542,7 @@ export default function HomePage() {
               setConversationId(taskId);
               openView("home");
             }}
+            onOpenTerminal={openAgentTerminal}
             onOpenConnectors={() => openSettingsSection("connectors")}
           />
         )}

@@ -165,6 +165,7 @@ pub(super) fn list(item: &str) -> Result<Value> {
 }
 
 pub(super) fn forget(item: &str) {
+    super::live::forget(item);
     if let Ok(dir) = root(item) {
         let _ = std::fs::remove_dir_all(dir);
     }

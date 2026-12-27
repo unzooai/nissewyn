@@ -98,7 +98,6 @@ export const enPage19: Record<string, string> = {
   "提交到分支…": "Commit to a branch…",
   "你后来说的，它做完这一轮就看": "It reads what you added when this turn is done",
   "去看它要做什么": "See what it wants to do",
-  "看它在做什么": "See what it's doing",
   "下一句开始一段新的对话。这一段有改动的会留在下面的清单里。": "Your next message starts a new conversation. If this one changed anything, it stays in the list below.",
   "好，说新的吧": "OK, what's next?",
   "换个话题": "New topic",

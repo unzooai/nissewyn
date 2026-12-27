@@ -49,6 +49,7 @@ mod growth;
 mod guard;
 mod guides;
 mod ledger;
+mod live;
 mod profile;
 mod release;
 mod review;
@@ -576,6 +577,7 @@ fn exec_from(mut command: Command, input: Option<std::fs::File>, limit: Duration
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    live::writes_to(&out_path, &err_path);
     let finish = |ok, code, timed_out| {
         let text = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned();
         let ran = Ran { ok, code, timed_out, out: text(&out_path), err: text(&err_path) };
@@ -2558,6 +2560,9 @@ fn view() -> Result<Value> {
                 let waiting = console_tasks::latest_turn(&item_task(&i.id)).ok().flatten().is_some_and(|t| t["waiting"] == true);
                 v["waiting"] = json!(waiting);
             }
+            if matches!(i.status.as_str(), "working" | "checking") {
+                v["now"] = live::brief(i);
+            }
             v
         })
         .collect();
@@ -2577,6 +2582,36 @@ fn view() -> Result<Value> {
         "digest": worker::digest(&book),
         "platforms": profile::PLATFORMS,
     }))
+}
+
+/// What an item's work looks like now: the check that runs, or the agent with
+/// its terminals and the last things it did.
+fn look_in(id: &str) -> Result<Value> {
+    let item = read()?.item(id)?.clone();
+    let mut v = live::view(&item);
+    v["status"] = json!(item.status);
+    // The conversation with who writes it, or with who goes over it.
+    let reviewing = v["stage"]["what"] == "review";
+    let task = if reviewing { format!("{}-review", item_task(id)) } else { item_task(id) };
+    let turn = console_tasks::latest_turn(&task).ok().flatten().unwrap_or(Value::Null);
+    let goes = matches!(turn["state"].as_str(), Some("pending" | "running"));
+    let list = |key: &str| turn[key].as_array().cloned().unwrap_or_default();
+    let activity = list("activity");
+    v["agent"] = json!({
+        "running": goes,
+        "waiting": turn["waiting"] == true,
+        "terminals": if reviewing { vec![] } else { list("terminals") },
+        "activity": activity[activity.len().saturating_sub(12)..],
+    });
+    Ok(v)
+}
+
+/// Whose work a terminal in this folder is: the project and what is done.
+pub(crate) fn work_in(folder: &str) -> Option<Value> {
+    let book = read().ok()?;
+    let folder = Path::new(folder);
+    let item = book.items.iter().find(|i| !i.worktree.is_empty() && folder.starts_with(&i.worktree))?;
+    Some(json!({"project": book.project(&item.project).ok()?.name, "title": item.title}))
 }
 
 fn set_limits(body: &Value) -> Result<()> {
@@ -2632,6 +2667,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/clean") => worker::clean(body.get("cache").and_then(Value::as_bool).unwrap_or(false)).map(|n| json!({"removed": n})),
         ("POST", "/api/dev/serve") => worker::serve(handler, id, body.get("on").and_then(Value::as_bool).unwrap_or(true)),
         ("POST", "/api/dev/runs") => trace::list(id),
+        ("POST", "/api/dev/live") => look_in(id),
         ("POST", "/api/dev/ledger") => Ok(ledger::view(Some(id).filter(|i| !i.is_empty()))),
         ("POST", "/api/dev/health") => checklist::now_for(id).map(|started| json!({"started": started})),
         ("POST", "/api/dev/export") => checklist::export(id).map(|item| json!({"item": item})),

@@ -5,7 +5,7 @@
 
 import { t } from "../i18n";
 import type { DevAgent, DevGoal, DevHealth, DevPullReview, DevRelease, DevReview, DevWorker } from "./dev-platform";
-import type { RuntimeSchedule } from "./runtime-tasks";
+import type { RuntimeActivity, RuntimeSchedule } from "./runtime-tasks";
 
 /** 出了什么事：运行时给原因码和原话，这里按界面语言说出来。 */
 export type DevNote = { code: string; detail: string };
@@ -172,11 +172,39 @@ export type DevItem = {
   check: { state: "" | "waiting" | "asked"; verdict: DevFinding["verdict"]; met: number; all: number } | null;
   /** 智能体正等人批准一步。 */
   waiting?: boolean;
+  /** 正在做的才有：到哪一步、在跑什么。 */
+  now?: DevNow | null;
   goal?: DevGoal | null;
   review?: DevReview | null;
   tokens?: number;
   /** 值得知道，但不为它停下。 */
   warns?: DevNote[];
+};
+
+export type DevStage = {
+  what: "test" | "gate" | "step" | "review" | "verify" | "commit" | "push";
+  name: string;
+  command: string;
+  started_at: string;
+};
+
+export type DevNow = {
+  /** 智能体在写的时候没有。 */
+  stage: DevStage | null;
+  /** 目标的第几步；不是目标的是 0。 */
+  step: number;
+  steps: number;
+  step_title?: string | null;
+  planning: boolean;
+  /** 没通过、自己改过几次。 */
+  repairs: number;
+};
+
+/** 现场：打开看的时候才读。 */
+export type DevLive = DevNow & {
+  text: string;
+  failed: { what: string; name: string; command: string; text: string; at: string } | null;
+  agent: { running: boolean; waiting: boolean; terminals: string[]; activity: RuntimeActivity[] };
 };
 
 export type DevBoard = {
@@ -459,4 +487,65 @@ export function devErrorText(failure: unknown): string {
   const long = /too_long:(\d+)/.exec(raw);
   if (long) return t("太长了，一次最多 {max} 个字，分几次粘贴", { max: long[1] });
   return raw;
+}
+
+/** 一句话说它到哪了。 */
+export function nowText(item: Pick<DevItem, "status" | "waiting" | "now">): string {
+  const now = item.now;
+  const doing = () => {
+    const stage = now?.stage;
+    switch (stage?.what) {
+      case "test":
+        return t("正在跑测试");
+      case "gate":
+        return t("正在跑检查：{name}", { name: stage.name });
+      case "step":
+        return t("正在验证这一步做完没有");
+      case "review":
+        return t("另一个智能体正在挑错");
+      case "verify":
+        return t("正在 {name} 上验证", { name: stage.name });
+      case "commit":
+        return t("正在提交");
+      case "push":
+        return t("正在推送");
+    }
+    if (item.waiting) return t("等你确认");
+    if (item.status === "checking") return t("正在检查和提交");
+    if (now?.planning) return t("正在列步骤");
+    return now?.repairs ? t("没通过，正在自己改（第 {n} 次）", { n: now.repairs }) : t("正在写代码");
+  };
+  return now && now.steps > 1 ? `${t("第 {step} 步，共 {steps} 步", { step: now.step, steps: now.steps })} · ${doing()}` : doing();
+}
+
+/** 1:05 这样的用时。 */
+export function lasted(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number) => String(n).padStart(2, "0");
+  const minutes = Math.floor(seconds / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`;
+}
+
+export type LogLine = { text: string; bad: boolean };
+
+const BAD = /\b(error|errors|failed|failure|failures|panicked|exception|traceback|fatal)\b|\w+(Error|Exception)\b|^not ok\b|[✖✗✘×]|错误|失败/i;
+/** pytest 和 jest 的行首记号，只认大写。 */
+const MARKED = /^\s*(FAIL|E)\b/;
+/** 说没有出错的那些行。 */
+const FINE = /\b(0|no) (errors?|failed|failures?)\b|\b(errors?|failed|failures?)[:=]? ?0\b|\.\.\. ok$/i;
+/** 别的数字里还有不是 0 的失败：1 passed; 2 failed; 0 errors。 */
+const COUNTED = /\b[1-9]\d* (errors?|failed|failures?)\b|\b(errors?|failed|failures?)[:=] ?[1-9]/i;
+
+/** 输出一行行分开，像是出错的标出来。只是帮人找，不拿它判断过没过。 */
+export function logLines(text: string): LogLine[] {
+  return text
+    .replace(/\s+$/, "")
+    .split(/\r?\n/)
+    .map((line) => ({ text: line, bad: COUNTED.test(line) || MARKED.test(line) || (BAD.test(line) && !FINE.test(line)) }));
+}
+
+/** 只留出错的行和前后两行；中间略过的用 … 表示。 */
+export function onlyBad(lines: LogLine[]): LogLine[] {
+  const keep = lines.map((_, i) => lines.slice(Math.max(0, i - 2), i + 3).some((line) => line.bad));
+  return lines.flatMap((line, i) => (keep[i] ? [line] : keep[i - 1] ? [{ text: "…", bad: false }] : []));
 }

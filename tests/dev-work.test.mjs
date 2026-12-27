@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkText, currentTalk, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -77,4 +77,22 @@ test("等你同意计划的不给推送，用完限额的能接着做", () => {
   const held = (code) => itemActions(item("x", "held", { worktree: "w", holds: [{ code, detail: "" }] }));
   assert.ok(!held("plan").includes("push"));
   assert.ok(held("budget").includes("start") && held("rounds").includes("start") && !held("review").includes("start"));
+});
+
+test("one line says where the work is", () => {
+  const now = { stage: null, step: 0, steps: 0, planning: false, repairs: 0 };
+  assert.equal(nowText({ status: "working", now }), "Writing code");
+  assert.equal(nowText({ status: "working" }), "Writing code", "an older runtime says nothing");
+  const stage = { what: "test", name: "", command: "x", started_at: "" };
+  assert.equal(nowText({ status: "checking", now: { ...now, stage, step: 2, steps: 3 } }), "Step 2 of 3 · Running the tests");
+  assert.equal(nowText({ status: "working", now: { ...now, repairs: 1 } }), "Did not pass, fixing it (try 1)");
+  assert.deepEqual([lasted(-5), lasted(65_000), lasted(3_661_000)], ["0:00", "1:05", "1:01:01"]);
+});
+
+test("lines that went wrong stand out, and those that say nothing did do not", () => {
+  const bad = (line) => logLines(line)[0].bad;
+  for (const line of ["error[E0308]: mismatched types", "AssertionError: 1 != 2", "FAILED (failures=1)", "✖ adds numbers", "test result: FAILED. 3 passed; 1 failed; 0 ignored", "Traceback (most recent call last):", "not ok 3 - x"]) assert.ok(bad(line), line);
+  for (const line of ["test result: ok. 12 passed; 0 failed; 0 ignored", "0 errors, 2 warnings", "test an_error_is_told ... ok", "compiled", "ok 3 - x"]) assert.ok(!bad(line), line);
+  const lines = logLines("a\nb\nc\nd\nerror here\ne\nf\ng\nh\n");
+  assert.deepEqual(onlyBad(lines).map((l) => l.text), ["c", "d", "error here", "e", "f", "…"]);
 });

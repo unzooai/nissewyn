@@ -19,7 +19,8 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LiveWork, LogView } from "./dev-live";
 import { DevFindings } from "./dev-findings";
 import {
   AgentPicker,
@@ -58,7 +59,9 @@ import type { DevAgent } from "./lib/dev-platform";
 import type { RuntimeTaskPort } from "./lib/provider";
 import type { RuntimeSchedule } from "./lib/runtime-tasks";
 
-type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli">;
+type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli" | "terminalScreen" | "terminalInput">;
+/** 到终端页接手；清单里隔着好几层才用到。 */
+const OpenTerminal = createContext<(sessionId: string) => Promise<void>>(async () => undefined);
 type Tab = "list" | "health" | "release" | "growth" | "settings" | "setup";
 type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
@@ -119,11 +122,14 @@ export function DevView({
   runtime,
   notify,
   onOpenTask,
+  onOpenTerminal,
   onOpenConnectors,
 }: {
   runtime: Port;
   notify: (message: string) => void;
   onOpenTask: (taskId: string) => void;
+  /** 到“终端”页接手它的终端。 */
+  onOpenTerminal: (sessionId: string) => Promise<void>;
   onOpenConnectors: () => void;
 }) {
   const [board, setBoard] = useState<DevBoard | null>(null);
@@ -179,6 +185,7 @@ export function DevView({
   const showAdd = adding || (board !== null && projects.length === 0);
 
   return (
+    <OpenTerminal.Provider value={onOpenTerminal}>
     <section className="plugins-view dev-view" aria-label={t("开发维护")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
@@ -348,14 +355,6 @@ export function DevView({
                   onOpenTask={onOpenTask}
                 />
                 <GoalForm key={`goal-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
-                <DevFindings
-                  key={`findings-${project.id}`}
-                  project={project}
-                  findings={(board.findings ?? []).filter((finding) => finding.project === project.id)}
-                  runtime={runtime}
-                  busy={busy}
-                  act={act}
-                />
                 <ItemList
                   key={project.id}
                   project={project}
@@ -365,6 +364,16 @@ export function DevView({
                   busy={busy}
                   act={act}
                   onOpenTask={onOpenTask}
+                  findings={
+                    <DevFindings
+                      key={`findings-${project.id}`}
+                      project={project}
+                      findings={(board.findings ?? []).filter((finding) => finding.project === project.id)}
+                      runtime={runtime}
+                      busy={busy}
+                      act={act}
+                    />
+                  }
                 />
               </>
             ) : tab === "health" ? (
@@ -395,6 +404,7 @@ export function DevView({
         ) : null}
       </div>
     </section>
+    </OpenTerminal.Provider>
   );
 }
 
@@ -715,6 +725,7 @@ function TalkState({
   act: Act;
   onOpenTask: (taskId: string) => void;
 }) {
+  const openTerminal = useContext(OpenTerminal);
   const [diff, setDiff] = useState<Diff | null>(null);
   const [handing, setHanding] = useState<{ title: string; brief: string } | null>(null);
   const send = (action: DevAction, more: Record<string, unknown> = {}, done?: string) =>
@@ -740,7 +751,7 @@ function TalkState({
           <>
             <button type="button" className={`dev-button${item.waiting ? " is-primary" : ""}`} onClick={() => onOpenTask(item.task)}>
               <MessageSquare size={13} aria-hidden="true" />
-              {item.waiting ? t("去看它要做什么") : t("看它在做什么")}
+              {item.waiting ? t("去看它要做什么") : t("看它的对话")}
             </button>
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("stop")}>
               {t("停下")}
@@ -783,6 +794,7 @@ function TalkState({
           </button>
         )}
       </div>
+      <LiveWork item={item} runtime={runtime} onOpenTerminal={openTerminal} />
       {handing ? (
         <form
           className="dev-item-body"
@@ -842,9 +854,12 @@ function ItemList({
   busy,
   act,
   onOpenTask,
+  findings,
 }: {
   project: DevProject;
   items: DevItem[];
+  /** 可以收尾的，排在等人和进行中的后面。 */
+  findings: ReactNode;
   runtime: Port;
   busy: boolean;
   act: Act;
@@ -888,6 +903,22 @@ function ItemList({
 
   return (
     <div className="dev-list">
+      {groups.attention.length > 0 ? (
+        <section>
+          <h3>{t("等你处理")}</h3>
+          {groups.attention.map(card)}
+        </section>
+      ) : null}
+
+      {groups.active.length > 0 ? (
+        <section>
+          <h3>{t("进行中")}</h3>
+          {groups.active.map(card)}
+        </section>
+      ) : null}
+
+      {findings}
+
       {pasting ? (
         <form
           className="plugins-card"
@@ -927,13 +958,6 @@ function ItemList({
         </div>
       )}
 
-      {groups.attention.length > 0 ? (
-        <section>
-          <h3>{t("等你处理")}</h3>
-          {groups.attention.map(card)}
-        </section>
-      ) : null}
-
       <section>
         <h3>
           {t("待选")}
@@ -956,13 +980,6 @@ function ItemList({
           </p>
         )}
       </section>
-
-      {groups.active.length > 0 ? (
-        <section>
-          <h3>{t("进行中")}</h3>
-          {groups.active.map(card)}
-        </section>
-      ) : null}
 
       {groups.delivered.length > 0 ? (
         <section>
@@ -1006,12 +1023,14 @@ function ItemCard({
   picked?: boolean;
   onPick: (on: boolean) => void;
 }) {
+  const openTerminal = useContext(OpenTerminal);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<{ title: string; brief: string } | null>(null);
   const [revising, setRevising] = useState<string | null>(null);
   const [diff, setDiff] = useState<Diff | null>(null);
   const actions = itemActions(item);
   const can = (action: DevAction) => actions.includes(action);
+  const failedTest = item.status === "held" && item.test === "failed" && Boolean(item.test_output);
   const answered = item.status === "held" && Boolean(item.reply) && item.holds.some((hold) => hold.code === "no_change");
   const send = (action: DevAction, more: Record<string, unknown> = {}, done?: string) =>
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
@@ -1048,6 +1067,11 @@ function ItemCard({
         </p>
       ))}
 
+      {/* 测试没过、停下来等人的，直接看到出错的地方。 */}
+      {failedTest ? <LogView text={item.test_output} label={t("测试输出")} /> : null}
+
+      <LiveWork item={item} runtime={runtime} onOpenTerminal={openTerminal} />
+
       {item.more ? <p className="dev-item-why">{t("你插的话，它做完这一轮就看：{words}", { words: item.more })}</p> : null}
 
       {(item.warns ?? []).map((warn, i) => (
@@ -1071,10 +1095,10 @@ function ItemCard({
               <p className="dev-brief">{item.reply}</p>
             </details>
           ) : null}
-          {item.test_output ? (
+          {item.test_output && !failedTest ? (
             <details>
               <summary>{item.test === "passed" ? t("测试通过了") : t("测试没通过")}</summary>
-              <pre>{item.test_output}</pre>
+              <LogView text={item.test_output} label={t("测试输出")} />
             </details>
           ) : null}
           <ItemEvidence item={item} runtime={runtime} />

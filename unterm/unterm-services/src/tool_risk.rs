@@ -558,12 +558,14 @@ fn describe_full(tool: &str, input: &Value) -> (Verb, String) {
     if let Some((server, name)) = mcp_parts(tool).or_else(|| tool.strip_prefix("mcp__").map(|rest| ("", rest))) {
         let pretty = name.replace('_', " ");
         if server == "unterm" {
-            if name.replace('.', "_") == "agent_session_delegate" {
+            // Codex says `exec.run_wait`, the others `exec_run_wait`.
+            let name = name.replace('.', "_");
+            if name == "agent_session_delegate" {
                 let task = field(&["prompt"]);
                 let agent = field(&["helper", "agent", "session_id"]);
                 return (Verb::Delegate, if task.is_empty() { agent } else { format!("{agent}: {task}") });
             }
-            if name.replace('.', "_") == "agent_session_handover" {
+            if name == "agent_session_handover" {
                 return (Verb::Handover, field(&["what", "handover_id"]));
             }
             if name.starts_with("exec_") || name == "session_input" || name == "session_paste" {
@@ -872,6 +874,10 @@ mod tests {
         assert_eq!(
             describe("mcp__unzoo__browser_navigate", &json!({"url": "https://example.com"})),
             (Verb::Open, "https://example.com".into())
+        );
+        assert_eq!(
+            describe("mcp__unterm__exec.run_wait", &json!({"command": "cargo build"})),
+            describe("mcp__unterm__exec_run_wait", &json!({"command": "cargo build"})),
         );
         assert_eq!(
             describe("mcp__unterm__exec_run_wait", &json!({"command": "cargo build"})),

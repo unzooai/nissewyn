@@ -137,6 +137,7 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
     return /^pwsh$|^powershell$/i.test(base) ? "PowerShell" : /^cmd$/i.test(base) ? t("命令提示符") : base;
   };
   const name = (item: RuntimeTerminal, index: number) => {
+    if (item.work) return `${item.work.project} · ${item.work.title}`;
     const place = (item.cwd || item.title)?.trim().split(/[\\/]/).filter(Boolean).pop();
     const shell = shellName(item.shell);
     return [place, shell].filter(Boolean).join(" · ") || t("终端 {n}", { n: index + 1 });
@@ -152,7 +153,7 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
               role="tab"
               aria-selected={item.sessionId === current}
               onClick={() => setSelected(item.sessionId)}
-              title={item.agent ? t("智能体正在用的终端：点进去就能直接输入，接手它的工作。") : item.title ?? undefined}
+              title={item.agent ? `${name(item, index)}\n${t("智能体正在用的终端：点进去就能直接输入，接手它的工作。")}` : item.title ?? undefined}
             >
               {item.agent ? <Bot size={14} aria-hidden="true" className="is-agent" /> : <SquareTerminal size={14} aria-hidden="true" />}
               <span>{name(item, index)}</span>

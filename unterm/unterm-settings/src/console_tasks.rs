@@ -548,6 +548,7 @@ pub fn terminals(handler: &McpHandler) -> Result<Value> {
                 // The program and where it is, not the launch policy behind it.
                 "shell": s.pointer("/shell/process_name").cloned().unwrap_or(Value::Null),
                 "cwd": s.pointer("/shell/cwd").cloned().unwrap_or(Value::Null),
+                "work": s.pointer("/shell/cwd").and_then(Value::as_str).and_then(super::dev_work::work_in),
                 "cols": s.get("cols").cloned().unwrap_or(Value::Null),
                 "rows": s.get("rows").cloned().unwrap_or(Value::Null),
                 // Only a run still going: terminal ids start again at 1 with
