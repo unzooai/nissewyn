@@ -196,6 +196,17 @@ export function AgentRunPanel({
   }, [loadAgents]);
 
   const chosen = agents?.find((agent) => agent.id === settings.agent);
+  /** 自带终端、等你看过说明再换的那个。 */
+  const [asking, setAsking] = useState<BrainAgent | null>(null);
+
+  function choose(next: BrainAgent) {
+    if (runtime && !next.governed && settings.acceptedAgents && !settings.acceptedAgents.includes(next.id)) {
+      setAsking(next);
+      return;
+    }
+    setAsking(null);
+    save({ ...settings, agent: next.id }, t("任务改为交给 {name}", { name: next.name }));
+  }
 
   function save(next: AgentRunSettings, message: string) {
     if (runtime) {
@@ -293,7 +304,7 @@ export function AgentRunPanel({
             disabled={!agents}
             onChange={(event) => {
               const next = agents?.find((agent) => agent.id === event.target.value);
-              if (next) save({ ...settings, agent: next.id }, t("任务改为交给 {name}", { name: next.name }));
+              if (next) choose(next);
             }}
           >
             {!agents && <option value={settings.agent}>{t("正在读取…")}</option>}
@@ -311,6 +322,37 @@ export function AgentRunPanel({
           </select>
         </span>
       </label>
+
+      {asking && (
+        <div className="setting-row agent-run-signin" role="alertdialog" aria-label={t("先看一下再用")}>
+          <span>
+            <strong>
+              <ShieldCheck size={14} aria-hidden="true" /> {t("{name} 用的是它自己的终端和工具", { name: asking.name })}
+            </strong>
+            <small>
+              {t("Nissewyn 关不掉它自带的终端，所以不是它的每一步都会来问你，它在自己终端里做的也不全在记录里。Claude Code、Codex、OpenCode 和 API 模型没有这个问题。只在你信得过的文件夹里用它。")}
+            </small>
+          </span>
+          <span className="agent-run-signin-actions">
+            <button
+              type="button"
+              onClick={() => {
+                const next = asking;
+                setAsking(null);
+                save(
+                  { ...settings, agent: next.id, acceptedAgents: [...(settings.acceptedAgents ?? []), next.id] },
+                  t("任务改为交给 {name}", { name: next.name }),
+                );
+              }}
+            >
+              {t("我知道了，用它")}
+            </button>
+            <button type="button" onClick={() => setAsking(null)}>
+              {t("取消")}
+            </button>
+          </span>
+        </div>
+      )}
 
       {settings.agent === "opencode" && (
         <p className="agent-run-local-models">

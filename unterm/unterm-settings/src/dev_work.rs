@@ -563,7 +563,7 @@ fn git_as(dir: Option<&Path>, args: &[&str], limit: Duration, key: Option<&str>)
     Ok(ran.out)
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_limited(Some(dir), args, GIT_LOCAL).map(|out| out.trim_end().to_string())
 }
 
@@ -1442,7 +1442,7 @@ fn queue(item: &mut Item) {
 }
 
 /// One at a time: git locks the repository while it adds or removes one.
-fn worktree_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn worktree_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1811,7 +1811,7 @@ fn check_and_push(id: &str) -> Result<(), Note> {
 /// running, start what fits.
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     let book = read()?;
-    if book.projects.is_empty() {
+    if book.projects.is_empty() || super::run_settings().held {
         return Ok(());
     }
     let local = chrono::Local::now();

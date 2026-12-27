@@ -92,6 +92,34 @@ pub struct RunSettings {
     /// (`browser::RESERVED_PROFILE`).
     #[serde(default)]
     pub browser_profile: String,
+    /// What may be spent in a day.
+    #[serde(default)]
+    pub limits: super::usage::Limits,
+    /// Goes on with a task when its agent cannot work; empty: nobody.
+    #[serde(default)]
+    pub fallback_agent: String,
+    /// Agents that keep their own shell, which the person was told about and
+    /// chose all the same. Absent in settings from before this was asked.
+    #[serde(default)]
+    pub accepted_agents: Option<Vec<String>>,
+    /// Everything was stopped: nothing starts on its own until the person
+    /// says so.
+    #[serde(default)]
+    pub held: bool,
+}
+
+impl RunSettings {
+    /// Whether the person chose this agent knowing what it can do unasked.
+    fn accepts(&self, agent: &str) -> bool {
+        super::agent_run::supports_governed(agent)
+            || self.accepted_agents.as_ref().is_some_and(|all| all.iter().any(|a| a == agent))
+    }
+}
+
+/// Refused until the person has read what an agent that keeps its own shell
+/// may do.
+fn needs_acceptance(agent: &str) -> anyhow::Error {
+    anyhow!("[needs_acceptance] {agent} keeps its own shell and tools: not every step it takes is asked about or recorded here")
 }
 
 fn yes() -> bool {
@@ -107,6 +135,10 @@ impl Default for RunSettings {
             autonomy: Autonomy::default(),
             unattended: false,
             browser_profile: String::new(),
+            limits: super::usage::Limits::default(),
+            fallback_agent: String::new(),
+            accepted_agents: None,
+            held: false,
         }
     }
 }
@@ -116,20 +148,39 @@ fn settings_path() -> Result<std::path::PathBuf> {
 }
 
 pub fn run_settings() -> RunSettings {
-    settings_path()
+    let mut settings: RunSettings = settings_path()
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The agent in use when this began to be asked was chosen already.
+    if settings.accepted_agents.is_none() {
+        settings.accepted_agents = Some(vec![settings.agent.clone()]);
+    }
+    settings
 }
 
 /// Check and keep new settings. An agent the console cannot drive hosted,
 /// or a directory that is not there, is refused here rather than at nine in
 /// the morning when the schedule fires.
 pub fn set_run_settings(next: RunSettings) -> Result<RunSettings> {
-    let next = RunSettings { agent: next.agent.trim().into(), cwd: next.cwd.trim().into(), ..next };
+    let next = RunSettings {
+        agent: next.agent.trim().into(),
+        cwd: next.cwd.trim().into(),
+        fallback_agent: next.fallback_agent.trim().into(),
+        accepted_agents: next.accepted_agents.or_else(|| run_settings().accepted_agents),
+        ..next
+    };
+    if !next.fallback_agent.is_empty() && !super::agent_run::supports_hosted(&next.fallback_agent) {
+        bail!("{} cannot be run hosted, so its tool calls could not reach the inbox", next.fallback_agent);
+    }
     if !super::agent_run::supports_hosted(&next.agent) {
         bail!("{} cannot be run hosted, so its tool calls could not reach the inbox", next.agent);
+    }
+    for agent in [&next.agent, &next.fallback_agent] {
+        if !agent.is_empty() && !next.accepts(agent) {
+            return Err(needs_acceptance(agent));
+        }
     }
     if !next.cwd.is_empty() && !std::path::Path::new(&next.cwd).is_dir() {
         bail!("not a directory: {}", next.cwd);
@@ -198,7 +249,24 @@ fn workdir_for(store: &TaskStore, task: &Task, settings: &RunSettings) -> Result
         return Ok(kept.to_string());
     }
     if !settings.cwd.is_empty() {
-        return Ok(settings.cwd.clone());
+        if !flag(task, "isolate") {
+            return Ok(settings.cwd.clone());
+        }
+        // Its own copy of the project, made once and kept; another when the
+        // task now works on another project.
+        let project = super::own_copy::project_of(&settings.cwd).map(|p| p.display().to_string());
+        let kept = copy_of(task).filter(|c| std::path::Path::new(&c.dir).is_dir() && project.as_deref().is_none_or(|p| p == c.repo));
+        let copy = match kept {
+            Some(copy) => copy,
+            None => {
+                let copy = super::own_copy::make(&settings.cwd, &console_id_of(task))?;
+                let mut detail = task.detail.clone();
+                detail["copy"] = json!(copy);
+                store.set_task_detail(&task.id, detail)?;
+                copy
+            }
+        };
+        return Ok(super::own_copy::place_in(&copy, &settings.cwd));
     }
     if let Some(kept) = task.detail.get("workdir").and_then(Value::as_str) {
         std::fs::create_dir_all(kept).with_context(|| format!("could not make {kept}"))?;
@@ -421,6 +489,9 @@ pub(crate) fn id_after(text: &str, key: &str) -> Option<String> {
 /// runtime, but this view is for watching the agents, not for reading every
 /// terminal and tab on the machine.
 fn used_by_an_agent(kind: &str, id: &str) -> Result<bool> {
+    if kind == "tabs" && reopened().contains_key(id) {
+        return Ok(true);
+    }
     let store = store()?;
     let lists = |detail: &Value| detail.get(kind).and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|v| v == id));
     for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
@@ -778,6 +849,41 @@ pub fn tab_view(tab: &str) -> Result<Value> {
     super::browser::tab_view(tab).or_else(|live| read_kept("tab", tab).ok_or(live))
 }
 
+/// Pages opened again after the run, so that something in them can be
+/// pointed at, and since when. Closed when the person is done, or after
+/// [`REOPENED_FOR`].
+fn reopened() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::time::Instant>> {
+    static OPEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const REOPENED_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn close_forgotten() {
+    let old: Vec<String> = reopened().iter().filter(|(_, since)| since.elapsed() > REOPENED_FOR).map(|(id, _)| id.clone()).collect();
+    for tab in old {
+        reopened().remove(&tab);
+        let _ = super::browser::close_tab(&tab);
+    }
+}
+
+/// The page a finished run left: the tab itself while it is open, else its
+/// address in a new tab of the identity the task browses in.
+fn reopen_tab(task: &str, tab: &str) -> Result<Value> {
+    if !used_by_an_agent("tabs", tab)? {
+        bail!("{tab} is not a tab an agent used");
+    }
+    if let Ok(view) = super::browser::tab_view(tab) {
+        return Ok(view);
+    }
+    let kept = read_kept("tab", tab).ok_or_else(|| anyhow!("the page was not kept"))?;
+    let task = console_task(&*store()?, task)?;
+    let profile = super::browser::watch_profile(&browsing_as(&task, &run_settings()))?;
+    let opened = super::browser::open_again(&profile, kept["url"].as_str().unwrap_or_default())?;
+    reopened().insert(opened.clone(), std::time::Instant::now());
+    super::browser::tab_view(&opened)
+}
+
 /// Bring an agent's tab to the front of Unzoo Browser.
 pub fn activate_tab(tab: &str) -> Result<Value> {
     if !used_by_an_agent("tabs", tab)? {
@@ -912,6 +1018,27 @@ fn run_key(console_id: &str) -> Result<RunId> {
     RunId::parse(&format!("run_{}", console_id.trim_start_matches("run_")))
 }
 
+fn flag(task: &Task, key: &str) -> bool {
+    task.detail.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn copy_of(task: &Task) -> Option<super::own_copy::Copy> {
+    task.detail.get("copy").cloned().and_then(|c| serde_json::from_value(c).ok())
+}
+
+fn space_of(task: &Task) -> Option<String> {
+    task.detail.get("space").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The browser identity a task uses: its space's, else the one in settings.
+fn browsing_as(task: &Task, settings: &RunSettings) -> String {
+    space_of(task)
+        .and_then(|space| super::spaces::get(&space).ok())
+        .map(|space| space.browser_profile)
+        .filter(|profile| !profile.is_empty())
+        .unwrap_or_else(|| settings.browser_profile.clone())
+}
+
 fn console_id_of(task: &Task) -> String {
     task.detail
         .get("console_id")
@@ -981,7 +1108,7 @@ fn run_view(run: &Run, step: Option<&Step>) -> Value {
 fn turn_view(run: &Run, step: Option<&Step>) -> Value {
     let mut view = run_view(run, step);
     let detail = step.map(|s| &s.detail);
-    for key in ["prompt", "reply", "fold", "activity", "continued", "terminals", "tabs", "purpose", "saved_skills", "skill_error", "helpers", "handovers"] {
+    for key in ["prompt", "reply", "fold", "activity", "continued", "terminals", "tabs", "purpose", "saved_skills", "skill_error", "helpers", "handovers", "attached", "memories", "proposed", "taken_over"] {
         view[key] = detail.and_then(|d| d.get(key)).cloned().unwrap_or(Value::Null);
     }
     for key in ["activity", "terminals", "tabs", "helpers"] {
@@ -1048,6 +1175,11 @@ fn task_view(store: &TaskStore, task: &Task) -> Result<Value> {
         }),
         "agent": detail.get("agent").cloned().unwrap_or(Value::Null),
         "keep_conversation": keeps_conversation(task),
+        "triage": flag(task, "triage"),
+        "isolate": flag(task, "isolate"),
+        "copy": detail.get("copy").cloned().unwrap_or(Value::Null),
+        "space": space_of(task),
+        "queued": super::run_queue::list(&console_id_of(task)),
         "runs": views,
     }))
 }
@@ -1254,6 +1386,16 @@ pub struct Put {
     /// one already there.
     #[serde(default)]
     pub watch_secret: Option<String>,
+    /// Look at a change quickly before a run for it (see `triage`). This and
+    /// the two below keep what they are when absent.
+    #[serde(default)]
+    pub triage: Option<bool>,
+    /// Work in its own copy of the project (see `own_copy`).
+    #[serde(default)]
+    pub isolate: Option<bool>,
+    /// The space it belongs to; empty: none.
+    #[serde(default)]
+    pub space: Option<String>,
 }
 
 pub fn put(put: Put) -> Result<Value> {
@@ -1294,13 +1436,31 @@ pub fn put(put: Put) -> Result<Value> {
         "agent": agent,
         "keep_conversation": put.keep_conversation,
     });
+    if let Some(space) = put.space.as_deref().filter(|s| !s.is_empty()) {
+        super::spaces::get(space)?;
+    }
+    detail["triage"] = json!(put.triage);
+    detail["isolate"] = json!(put.isolate);
+    detail["space"] = json!(put.space);
     let store = store()?;
-    match store.task(&key)? {
+    let earlier = store.task(&key)?;
+    if let Some(agent) = &agent {
+        let had = earlier.as_ref().is_some_and(|t| t.detail["agent"] == agent.as_str());
+        if !had && !run_settings().accepts(agent) {
+            return Err(needs_acceptance(agent));
+        }
+    }
+    match earlier {
         Some(existing) if existing.kind != KIND => bail!("{} is not a console task", put.id),
         Some(existing) => {
+            for key in ["triage", "isolate", "space"] {
+                if detail[key].is_null() {
+                    detail[key] = existing.detail.get(key).cloned().unwrap_or(Value::Null);
+                }
+            }
             // The runtime's own: where the task works stays where it was,
             // and work on a code project keeps the terms it was made under.
-            for key in ["workdir", "dev", "text_only"] {
+            for key in ["workdir", "dev", "text_only", "copy"] {
                 if let Some(kept) = existing.detail.get(key) {
                     detail[key] = kept.clone();
                 }
@@ -1388,6 +1548,13 @@ pub fn delete(console_id: &str) -> Result<()> {
     // A task going away takes its agent with it.
     let _ = stop(console_id);
     super::console_watch::forget(console_id);
+    super::run_queue::forget(console_id);
+    if let Err(error) = super::memory::forget_scope(&format!("task:{console_id}")) {
+        log::warn!("the memories of {console_id} could not be forgotten: {error:#}");
+    }
+    if let Some(copy) = copy_of(&task) {
+        super::own_copy::clear(&copy);
+    }
     super::records::forget_task(task.id.as_str());
     store.delete_task(&task.id)
 }
@@ -1415,6 +1582,12 @@ pub struct RunRequest {
     /// it in when the turn ends. Implies `follow_up`.
     #[serde(default)]
     pub save_skill: bool,
+    /// What the person pointed at along with their words.
+    #[serde(default)]
+    pub attached: Vec<super::page_pick::Attached>,
+    /// The agent that takes over from one that could not work, and why.
+    #[serde(skip)]
+    pub takes_over: Option<TakesOver>,
     /// Never more than this, whatever the run settings say: work handed over
     /// by another agent runs under that agent's terms at most.
     #[serde(skip)]
@@ -1422,6 +1595,14 @@ pub struct RunRequest {
     /// This run only asks again what a stopped service cut off.
     #[serde(skip)]
     pub asked_again: Option<AskAgain>,
+}
+
+/// One agent going on where another could not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TakesOver {
+    pub agent: String,
+    pub from: String,
+    pub why: &'static str,
 }
 
 /// A question that was waiting when the service stopped.
@@ -1502,14 +1683,23 @@ fn find_helper(name: &str) -> Result<StandingHelper> {
     }
 }
 
+const HELPER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 40 });
+
 /// Hand a piece of work to a standing helper: a run of its task that
 /// continues its conversation, under `cap` at most. Its questions go to its
 /// own conversation and the inbox. The session it runs in, and how far its
 /// events had come before (a continued session keeps its earlier ones).
 pub fn hand_to_helper(handler: &McpHandler, name: &str, prompt: &str, cap: Autonomy) -> Result<(String, String, usize)> {
-    let helper = find_helper(name)?;
+    // It does one thing at a time. What it is at may be nearly done, so wait
+    // a little -- less than the shortest patience of an agent's tool call.
+    let mut helper = find_helper(name)?;
+    let asked = std::time::Instant::now();
+    while helper.busy && asked.elapsed() < HELPER_PATIENCE {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        helper = find_helper(name)?;
+    }
     if helper.busy {
-        bail!("standing helper {:?} is busy with its own work; try again later", helper.title);
+        bail!("standing helper {:?} is still busy with its own work; do something else first, then hand it over again", helper.title);
     }
     let store = store()?;
     let task = console_task(&store, &helper.id)?;
@@ -1629,7 +1819,14 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     if running_run(&store, &task)?.is_some() {
         bail!("{} is already running", request.task_id);
     }
+    // Going on with a question that was cut off is not new spending.
+    if trigger != "restart" {
+        if let Some(reached) = run_settings().limits.reached(&spent_today(&store)?) {
+            bail!("[daily_limit] {}", if reached == super::usage::Reached::Runs { "runs" } else { "tokens" });
+        }
+    }
     let mut request = request;
+    request.attached.truncate(super::page_pick::MAX_ATTACHED);
     if request.save_skill {
         request.prompt = Some(super::skills::save_prompt());
         request.follow_up = true;
@@ -1679,6 +1876,25 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     if let Some(agent) = task.detail.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty()) {
         settings.agent = agent.to_string();
     }
+    if let Some(takes_over) = &request.takes_over {
+        settings.agent = takes_over.agent.clone();
+    }
+    // Work on a code project has its own folder and its own terms.
+    let own = !is_dev(&task) && !text_only;
+    let space = if own { space_of(&task) } else { None };
+    if let Some(space) = &space {
+        let space = super::spaces::get(space)?;
+        if space.archived {
+            bail!("[space_archived] {}", space.name);
+        }
+        if !space.trusted() {
+            bail!("[space_not_trusted] {}", space.name);
+        }
+        settings.cwd = space.folder;
+        if !space.browser_profile.is_empty() {
+            settings.browser_profile = space.browser_profile;
+        }
+    }
     let workdir = workdir_for(&store, &task, &settings)?;
     let agent_prompt =
         if settings.unattended && !text_only { format!("{agent_prompt}\n\n{UNATTENDED_NOTE}") } else { agent_prompt };
@@ -1700,6 +1916,36 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         None if request.follow_up => latest_conversation(&store, &task, &settings.agent)?,
         None => None,
     };
+    // What was said in one space stays there.
+    let same_space = |detail: &Value| detail["space"].as_str() == space.as_deref();
+    let continue_from = continue_from.filter(|s| turn_of_session(&store, &task, s).is_none_or(|d| same_space(&d)));
+    let agent_prompt = if request.attached.is_empty() {
+        agent_prompt
+    } else {
+        format!("{agent_prompt}\n\n{}", super::page_pick::note(&request.attached))
+    };
+    // Another agent than before shares no conversation with it: it is told
+    // what was asked and done.
+    let told_before = if own && continue_from.is_none() && (request.follow_up || request.takes_over.is_some()) {
+        let turns: Vec<Value> = turns_of(&store, &task)?.into_iter().filter(|d| same_space(d)).collect();
+        super::usage::handoff(&turns)
+    } else {
+        None
+    };
+    let remembered = if own {
+        super::memory::for_run(&console_id_of(&task), space.as_deref(), chrono::Local::now().date_naive())
+    } else {
+        None
+    };
+    let mut agent_prompt = agent_prompt;
+    for note in [told_before.as_deref(), remembered.as_ref().map(|(told, _)| told.as_str())].into_iter().flatten() {
+        agent_prompt.push_str("\n\n");
+        agent_prompt.push_str(note);
+    }
+    if own && matches!(trigger, "manual" | "continue") && !request.save_skill {
+        agent_prompt.push_str("\n\n");
+        agent_prompt.push_str(super::memory::PROPOSE_NOTE);
+    }
     let console_run_id = request
         .run_id
         .clone()
@@ -1708,12 +1954,21 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     let step_id = format!("{console_run_id}-step-1");
     let console_task_id = console_id_of(&task);
 
-    following().lock().unwrap().insert(run_id.as_str().to_string());
-    let run = match store.start_run_as(&task.id, run_id.clone()) {
-        Ok(run) => run,
-        Err(error) => {
-            following().lock().unwrap().remove(run_id.as_str());
-            return Err(error);
+    // One at a time, however many ask at once: looked at again with the door
+    // closed behind.
+    let run = {
+        static DOOR: Mutex<()> = Mutex::new(());
+        let _door = DOOR.lock().unwrap_or_else(|e| e.into_inner());
+        if running_run(&store, &task)?.is_some() {
+            bail!("{} is already running", request.task_id);
+        }
+        following().lock().unwrap().insert(run_id.as_str().to_string());
+        match store.start_run_as(&task.id, run_id.clone()) {
+            Ok(run) => run,
+            Err(error) => {
+                following().lock().unwrap().remove(run_id.as_str());
+                return Err(error);
+            }
         }
     };
     let mut detail = json!({
@@ -1725,6 +1980,18 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     });
     if request.follow_up || request.continue_from.is_some() {
         detail["continued"] = json!(continue_from.is_some());
+    }
+    if let Some(space) = &space {
+        detail["space"] = json!(space);
+    }
+    if !request.attached.is_empty() {
+        detail["attached"] = json!(request.attached);
+    }
+    if let Some((_, ids)) = &remembered {
+        detail["memories"] = json!(ids);
+    }
+    if let Some(takes_over) = &request.takes_over {
+        detail["taken_over"] = json!({"from": takes_over.from, "why": takes_over.why, "told_before": told_before.is_some()});
     }
     if request.save_skill {
         detail["purpose"] = json!("save_skill");
@@ -1832,7 +2099,10 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         Err(message) => {
             detail["error"] = json!(message);
             detail["error_code"] = json!("start_failed");
-            finish(&store, &task.id, &run.id, &step.id, detail, State::Failed);
+            finish(&store, &task.id, &run.id, &step.id, detail.clone(), State::Failed);
+            if let Some(next) = who_takes_over(&task, &detail, &message) {
+                return run_as(handler, &task, &detail, next, trigger);
+            }
             let run = store.runs(&task.id)?.into_iter().find(|r| r.id == run.id).unwrap_or(run);
             return Ok(run_view(&run, store.step(&step.id)?.as_ref()));
         }
@@ -2385,6 +2655,13 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
             detail["reply"] = json!(reply);
         }
     }
+    if matches!(detail["trigger"].as_str(), Some("manual" | "continue")) {
+        let (reply, proposed) = super::memory::proposals(detail["reply"].as_str().unwrap_or_default());
+        if !proposed.is_empty() {
+            detail["reply"] = json!(reply);
+            detail["proposed"] = json!(proposed);
+        }
+    }
     detail["activity"] = json!(turn.activity);
     detail["terminals"] = json!(turn.terminals);
     detail["tabs"] = json!(turn.tabs);
@@ -2416,10 +2693,134 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
             }
         }
     }
-    match store() {
-        Ok(store) => finish(&store, &task, &run, &step, detail, state),
-        Err(error) => log::warn!("console run {run}: no store to write the verdict to: {error:#}"),
+    let store = match store() {
+        Ok(store) => store,
+        Err(error) => {
+            log::warn!("console run {run}: no store to write the verdict to: {error:#}");
+            return;
+        }
+    };
+    finish(&store, &task, &run, &step, detail.clone(), state);
+    let (Some(handler), Ok(Some(task))) = (shared_handler(), store.task(&task)) else { return };
+    let error = detail["error"].as_str().unwrap_or_default().to_string();
+    let next = if state == State::Failed { who_takes_over(&task, &detail, &error) } else { None };
+    let went_on = match next {
+        Some(next) => {
+            let trigger = detail["trigger"].as_str().unwrap_or("manual").to_string();
+            run_as(handler, &task, &detail, next, &trigger).map(|_| ())
+        }
+        None => start_waiting(handler, &task).map(|_| ()),
+    };
+    if let Err(error) = went_on {
+        log::warn!("{} did not go on: {error:#}", console_id_of(&task));
     }
+}
+
+/// The runtime's own handler, for what starts with no request behind it.
+static HANDLER: OnceLock<Arc<McpHandler>> = OnceLock::new();
+
+fn shared_handler() -> Option<&'static Arc<McpHandler>> {
+    HANDLER.get()
+}
+
+/// Every turn's record, oldest first.
+fn turns_of(store: &TaskStore, task: &Task) -> Result<Vec<Value>> {
+    let mut turns = Vec::new();
+    for run in store.runs(&task.id)? {
+        turns.extend(store.steps(&run.id)?.into_iter().find(|s| s.kind == STEP_KIND).map(|s| s.detail));
+    }
+    Ok(turns)
+}
+
+/// What every task has used today, and how many are running.
+fn spent_today(store: &TaskStore) -> Result<super::usage::Spent> {
+    let today = chrono::Local::now().date_naive();
+    let mut spent = super::usage::Spent::default();
+    for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        for run in store.runs(&task.id)? {
+            if run.state == State::Running {
+                spent.running += 1;
+            }
+            if super::usage::on_day(&run.started_at, today) {
+                spent.runs += 1;
+                for step in store.steps(&run.id)?.iter().filter(|s| s.kind == STEP_KIND) {
+                    spent.tokens += super::usage::tokens_of(&step.detail);
+                }
+            }
+        }
+    }
+    Ok(spent)
+}
+
+/// Who goes on with a task whose agent could not work: the one the person
+/// named, once, and only when it was the agent that failed.
+fn who_takes_over(task: &Task, detail: &Value, error: &str) -> Option<TakesOver> {
+    let settings = run_settings();
+    let from = detail["agent"].as_str().unwrap_or_default();
+    let next = settings.fallback_agent;
+    if next.is_empty() || next == from || !detail["taken_over"].is_null() || is_dev(task) || is_text_only(task) || settings.held {
+        return None;
+    }
+    // Its own hub waits for a helper's session, not for another agent's.
+    if detail["trigger"] == "delegate" {
+        return None;
+    }
+    super::usage::unavailable(error).map(|why| TakesOver { agent: next, from: from.to_string(), why })
+}
+
+/// The same request, by another agent.
+fn run_as(handler: &McpHandler, task: &Task, detail: &Value, next: TakesOver, trigger: &str) -> Result<Value> {
+    let request = RunRequest {
+        task_id: console_id_of(task),
+        prompt: detail["prompt"].as_str().map(str::to_string),
+        attached: serde_json::from_value(detail["attached"].clone()).unwrap_or_default(),
+        takes_over: Some(next),
+        ..RunRequest::default()
+    };
+    run(handler, request, trigger)
+}
+
+/// The next message waiting for a task that has nothing running. True when
+/// one started.
+fn start_waiting(handler: &McpHandler, task: &Task) -> Result<bool> {
+    let id = console_id_of(task);
+    let Some(next) = super::run_queue::list(&id).into_iter().next() else { return Ok(false) };
+    if run_settings().held {
+        return Ok(false);
+    }
+    let request = RunRequest {
+        task_id: id.clone(),
+        // Its id is the message's: said twice, it starts once.
+        run_id: Some(format!("run-{}", next.id)),
+        prompt: Some(next.prompt),
+        attached: next.attached,
+        follow_up: true,
+        ..RunRequest::default()
+    };
+    let started = run(handler, request, "manual");
+    let already = store()?.runs(&task.id)?.iter().any(|r| r.id.as_str().ends_with(&next.id));
+    if already {
+        super::run_queue::remove(&id, &next.id)?;
+    }
+    started.map(|_| true)
+}
+
+/// Stop every run, and start nothing by itself until the person says so.
+pub fn stop_all() -> Result<usize> {
+    set_run_settings(RunSettings { held: true, ..run_settings() })?;
+    let store = store()?;
+    let mut stopped = 0;
+    for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        if running_run(&store, &task)?.is_none() {
+            continue;
+        }
+        match stop(&console_id_of(&task)) {
+            Ok(true) => stopped += 1,
+            Ok(false) => {}
+            Err(error) => log::warn!("{} did not stop: {error:#}", console_id_of(&task)),
+        }
+    }
+    Ok(stopped)
 }
 
 /// Stop the task's running run, if it has one: its agent is interrupted and
@@ -2545,7 +2946,7 @@ pub fn has_work() -> Result<bool> {
     for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
         let scheduled = (task.detail.get("schedule").is_some_and(|s| !s.is_null()) || watch_of(&task).is_some())
             && !task.detail.get("paused").and_then(Value::as_bool).unwrap_or(false);
-        if scheduled || store.runs(&task.id)?.iter().any(|r| r.state == State::Running) {
+        if scheduled || !super::run_queue::list(&console_id_of(&task)).is_empty() || store.runs(&task.id)?.iter().any(|r| r.state == State::Running) {
             return Ok(true);
         }
     }
@@ -2554,6 +2955,7 @@ pub fn has_work() -> Result<bool> {
 
 /// One pass of the scheduler: close orphans, then run what is due.
 pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
+    close_forgotten();
     for ask in sweep_orphans()?.1 {
         let id = ask.task.clone();
         if let Err(error) = ask_again(handler, ask) {
@@ -2562,9 +2964,32 @@ pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
     }
     let store = store()?;
     let now = chrono::Local::now();
-    let profile = run_settings().browser_profile;
+    let settings = run_settings();
     let mut started = Vec::new();
+    if settings.held {
+        return Ok(started);
+    }
+    let mut spent = spent_today(&store)?;
+    // Nothing is looked at once the day is spent: a change is found, and a
+    // schedule still due, when there is room again.
+    if settings.limits.reached(&spent).is_some() {
+        return Ok(started);
+    }
     for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        if running_run(&store, &task)?.is_none() {
+            match start_waiting(handler, &task) {
+                Ok(true) => {
+                    started.push(console_id_of(&task));
+                    spent.running += 1;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("the message waiting for {} did not start: {error:#}", console_id_of(&task)),
+            }
+        }
+        if !settings.limits.has_room(&spent) {
+            continue;
+        }
         if task.detail.get("paused").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
@@ -2593,26 +3018,105 @@ pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
                 .filter_map(|at| DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| at.with_timezone(&chrono::Utc))
                 .max();
-            match super::console_watch::changed(&id, watch, &profile, ended, now.with_timezone(&chrono::Utc)) {
-                Some(what) => ("watch", Some(format!("{}\n\n{what}", task_prompt(&task)))),
-                None => continue,
+            let watch_run = runs.iter().filter(|r| r.id.as_str().contains("run-watch-")).map(|r| r.started_at.as_str()).max();
+            let mut waiting = super::console_watch::pending(&id, watch);
+            // Started just before the service went down: not twice.
+            if waiting.as_ref().is_some_and(|p| {
+                watch_run.and_then(|at| DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| at >= p.at)
+            }) {
+                super::console_watch::settled(&id, watch);
+                waiting = None;
             }
+            if waiting.is_none() {
+                let profile = browsing_as(&task, &settings);
+                super::console_watch::changed(&id, watch, &profile, ended, now.with_timezone(&chrono::Utc));
+                waiting = super::console_watch::pending(&id, watch);
+            }
+            let Some(change) = waiting else { continue };
+            if flag(&task, "triage") && !change.judged {
+                look_first(&task, watch, &change.what);
+                continue;
+            }
+            match start_watched(handler, &task, watch, &change.what) {
+                Ok(()) => {
+                    started.push(id);
+                    spent.running += 1;
+                }
+                Err(error) => log::warn!("watch run of {id} did not start: {error:#}"),
+            }
+            continue;
         } else {
             continue;
         };
         let request = RunRequest { task_id: id.clone(), prompt, follow_up: keeps_conversation(&task), ..RunRequest::default() };
         match run(handler, request, trigger) {
-            Ok(_) => started.push(id),
+            Ok(_) => {
+                started.push(id);
+                spent.running += 1;
+            }
             Err(error) => log::warn!("{trigger} run of {id} did not start: {error:#}"),
         }
     }
     Ok(started)
 }
 
+/// A run for something that changed. Kept for the next pass when it does
+/// not start.
+fn start_watched(handler: &McpHandler, task: &Task, watch: &Watch, what: &str) -> Result<()> {
+    let id = console_id_of(task);
+    let request = RunRequest {
+        task_id: id.clone(),
+        prompt: Some(format!("{}\n\n{what}", task_prompt(task))),
+        follow_up: keeps_conversation(task),
+        ..RunRequest::default()
+    };
+    let why = match run(handler, request, "watch") {
+        Ok(run) if run["error_code"] != "start_failed" => {
+            super::console_watch::settled(&id, watch);
+            return Ok(());
+        }
+        Ok(run) => run["error"].as_str().unwrap_or("it did not start").to_string(),
+        Err(error) => format!("{error:#}"),
+    };
+    super::console_watch::not_started(&id, watch, &why);
+    bail!("{why}")
+}
+
+/// Have the agent look at a change before a whole run for it, away from the
+/// scheduler: it takes a while. The next pass acts on what it found.
+fn look_first(task: &Task, watch: &Watch, what: &str) {
+    let id = console_id_of(task);
+    let Some(slot) = super::triage::slot(&id) else { return };
+    let agent = task
+        .detail
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| run_settings().agent);
+    let (asked, watch, what) = (task_prompt(task), watch.clone(), what.to_string());
+    let spawned = std::thread::Builder::new().name("console-triage".into()).spawn(move || {
+        let verdict = match super::agent_run::session_command(&agent, &json!({"hosted": false})) {
+            Ok(argv) => {
+                let argv: Vec<String> = argv.iter().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                super::triage::look(&argv, super::agent_run::adapter_name(&agent), &asked, &what)
+            }
+            Err(_) => super::triage::Verdict::Run,
+        };
+        match verdict {
+            super::triage::Verdict::Run => super::console_watch::judged(&id, &watch),
+            super::triage::Verdict::Skip(why) => super::console_watch::skip(&id, &watch, &why),
+        }
+        drop(slot);
+    });
+    if let Err(error) = spawned {
+        log::warn!("the change could not be looked at first: {error}");
+    }
+}
+
 /// Start the scheduler. Once per process.
 pub fn start_scheduler(handler: Arc<McpHandler>) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
+    if HANDLER.set(handler.clone()).is_err() {
         return;
     }
     let spawned = std::thread::Builder::new().name("console-scheduler".into()).spawn(move || {
@@ -2732,6 +3236,212 @@ pub fn api_stop(body: &[u8]) -> Response {
         Ok(stopped) => Response::ok_json(json!({"stopped": stopped})),
         Err(e) => Response::err(409, "Conflict", &format!("{e:#}")),
     }
+}
+
+fn done(result: Result<Value>) -> Response {
+    match result {
+        Ok(value) => Response::ok_json(value),
+        Err(e) => Response::err(409, "Conflict", &format!("{e:#}")),
+    }
+}
+
+/// POST /api/console/tasks/queue — `{task_id, prompt, attached?}` to say
+/// something when the current turn is over, or `{task_id, remove}`.
+pub fn api_queue(handler: &McpHandler, body: &[u8]) -> Response {
+    #[derive(Deserialize)]
+    struct Ask {
+        task_id: String,
+        #[serde(default)]
+        prompt: String,
+        #[serde(default)]
+        attached: Vec<super::page_pick::Attached>,
+        #[serde(default)]
+        remove: Option<String>,
+    }
+    let ask: Ask = match serde_json::from_slice(body) {
+        Ok(ask) => ask,
+        Err(e) => return Response::err(400, "Bad Request", &format!("task_id is required: {e}")),
+    };
+    done((|| {
+        let store = store()?;
+        let task = console_task(&store, &ask.task_id)?;
+        if let Some(id) = &ask.remove {
+            super::run_queue::remove(&ask.task_id, id)?;
+        } else {
+            super::run_queue::add(&ask.task_id, &ask.prompt, ask.attached)?;
+            // It ended in the meantime: now, not at the next pass.
+            if running_run(&store, &task)?.is_none() {
+                start_waiting(handler, &task)?;
+            }
+        }
+        Ok(json!({"queued": super::run_queue::list(&ask.task_id)}))
+    })())
+}
+
+/// POST /api/console/tasks/skipped — `{task_id, at}`: run for a change the
+/// first look found nothing in.
+pub fn api_skipped(handler: &McpHandler, body: &[u8]) -> Response {
+    let body = body_json(body);
+    let (Some(id), Some(at)) = (id_field(&body, "task_id"), body["at"].as_str().and_then(|at| at.parse().ok())) else {
+        return Response::err(400, "Bad Request", "task_id and at are required");
+    };
+    done((|| {
+        let task = console_task(&*store()?, &id)?;
+        let watch = watch_of(&task).ok_or_else(|| anyhow!("the task no longer watches anything"))?;
+        let change = super::console_watch::unskip(&id, &watch, at).ok_or_else(|| anyhow!("that change is not there any more"))?;
+        let request = RunRequest {
+            task_id: id.clone(),
+            prompt: Some(format!("{}\n\n{}", task_prompt(&task), change.what)),
+            follow_up: keeps_conversation(&task),
+            ..RunRequest::default()
+        };
+        Ok(json!({"run": run(handler, request, "watch")?}))
+    })())
+}
+
+/// POST /api/console/tasks/copy — `{task_id, bring_back?}`: what the task's
+/// own copy of the project has, or bring it back into the project.
+pub fn api_copy(body: &[u8]) -> Response {
+    let body = body_json(body);
+    let Some(id) = id_field(&body, "task_id") else {
+        return Response::err(400, "Bad Request", "task_id is required");
+    };
+    done((|| {
+        let store = store()?;
+        let task = console_task(&store, &id)?;
+        let copy = copy_of(&task).ok_or_else(|| anyhow!("the task has no copy of its own"))?;
+        if body["bring_back"] == true {
+            if running_run(&store, &task)?.is_some() {
+                bail!("the task is still working; wait for it or stop it first");
+            }
+            super::own_copy::bring_back(&copy, &task.title)?;
+        }
+        Ok(json!({"copy": super::own_copy::status(&copy)}))
+    })())
+}
+
+/// POST /api/console/stop-all — `{resume?}`: stop everything, or let tasks
+/// start by themselves again.
+pub fn api_stop_all(body: &[u8]) -> Response {
+    if body_json(body)["resume"] == true {
+        return done(set_run_settings(RunSettings { held: false, ..run_settings() }).map(|_| json!({"held": false})));
+    }
+    done(stop_all().map(|stopped| json!({"held": true, "stopped": stopped})))
+}
+
+/// GET /api/console/usage-today
+pub fn api_usage_today() -> Response {
+    done((|| {
+        let settings = run_settings();
+        let mut view = super::usage::view(&settings.limits, &spent_today(&*store()?)?);
+        view["held"] = json!(settings.held);
+        Ok(view)
+    })())
+}
+
+/// POST /api/console/memory — `{op: list|put|forget, ...}`.
+pub fn api_memory(body: &[u8]) -> Response {
+    let body = body_json(body);
+    done((|| {
+        match body["op"].as_str().unwrap_or("list") {
+            "put" => {
+                super::memory::put(serde_json::from_value(body.clone())?)?;
+            }
+            "forget" => {
+                super::memory::forget(body["id"].as_str().unwrap_or_default())?;
+            }
+            _ => {}
+        }
+        super::memory::list(body["reveal"].as_str())
+    })())
+}
+
+/// POST /api/console/spaces — `{op: list|put|delete, space?, trust?, id?}`.
+pub fn api_spaces(body: &[u8]) -> Response {
+    let body = body_json(body);
+    done((|| {
+        let mut changed = Value::Null;
+        match body["op"].as_str().unwrap_or("list") {
+            "put" => {
+                let space = serde_json::from_value(body["space"].clone())?;
+                changed = json!(super::spaces::put(space, body["trust"] == true)?.id);
+            }
+            "delete" => {
+                let id = body["id"].as_str().unwrap_or_default();
+                super::spaces::delete(id)?;
+                let store = store()?;
+                for task in store.tasks()?.into_iter().filter(|t| space_of(t).as_deref() == Some(id)) {
+                    let mut detail = task.detail.clone();
+                    detail["space"] = Value::Null;
+                    store.set_task_detail(&task.id, detail)?;
+                }
+            }
+            _ => {}
+        }
+        let used: Vec<String> = store()?.tasks()?.iter().filter_map(space_of).collect();
+        let mut view = super::spaces::view(|id| used.iter().filter(|s| *s == id).count())?;
+        view["changed"] = changed;
+        Ok(view)
+    })())
+}
+
+/// POST /api/console/computer/tab/element — `{tab_id, x, y, up?}`.
+pub fn api_tab_element(body: &[u8]) -> Response {
+    let body = body_json(body);
+    let (Some(tab), Some(x), Some(y)) = (id_field(&body, "tab_id"), body["x"].as_f64(), body["y"].as_f64()) else {
+        return Response::err(400, "Bad Request", "tab_id, x and y are required");
+    };
+    done((|| {
+        if !used_by_an_agent("tabs", &tab)? {
+            bail!("{tab} is not a tab an agent used");
+        }
+        super::browser::element_at(&tab, x, y, body["up"].as_u64().unwrap_or(0) as u32)
+    })())
+}
+
+/// POST /api/console/computer/tab/reopen — `{task_id, tab_id}`, or
+/// `{tab_id, close: true}` for one opened this way.
+pub fn api_tab_reopen(body: &[u8]) -> Response {
+    let body = body_json(body);
+    let Some(tab) = id_field(&body, "tab_id") else {
+        return Response::err(400, "Bad Request", "tab_id is required");
+    };
+    if body["close"] == true {
+        let ours = reopened().remove(&tab).is_some();
+        return done(if ours { super::browser::close_tab(&tab).map(|_| json!({"closed": true})) } else { Ok(json!({"closed": false})) });
+    }
+    let Some(task) = id_field(&body, "task_id") else {
+        return Response::err(400, "Bad Request", "task_id is required");
+    };
+    done(reopen_tab(&task, &tab))
+}
+
+/// POST /api/console/computer/tab/picture — `{task_id, image}`: keep the
+/// picture of a picked part where the task's agent can look at it.
+pub fn api_tab_picture(body: &[u8]) -> Response {
+    let body = body_json(body);
+    let (Some(id), Some(image)) = (id_field(&body, "task_id"), body["image"].as_str()) else {
+        return Response::err(400, "Bad Request", "task_id and image are required");
+    };
+    done((|| {
+        let latest = latest_turn(&id)?.ok_or_else(|| anyhow!("the task has not run yet"))?;
+        let dir = latest["workdir"].as_str().ok_or_else(|| anyhow!("the task has no folder yet"))?;
+        Ok(json!({"path": super::page_pick::keep_picture(std::path::Path::new(dir), image)?}))
+    })())
+}
+
+/// POST /api/console/computer/browser/take-back — `{task_id}`.
+pub fn api_browser_take_back(body: &[u8]) -> Response {
+    let Some(id) = id_field(&body_json(body), "task_id") else {
+        return Response::err(400, "Bad Request", "task_id is required");
+    };
+    done((|| {
+        let store = store()?;
+        let task = console_task(&store, &id)?;
+        let (_, step) = running_run(&store, &task)?.ok_or_else(|| anyhow!("the task is not working now"))?;
+        let session = step.and_then(|s| s.detail["session_id"].as_str().map(str::to_string)).unwrap_or_default();
+        Ok(json!({"taken_back": unterm_services::browser_lease::take_back(&session)?}))
+    })())
 }
 
 /// POST /api/console/tasks/output — `{task_id, run_id, path}`: one file a
@@ -3394,8 +4104,7 @@ mod tests {
             cwd: dir.path().display().to_string(),
             governed: false,
             autonomy: Autonomy::Cautious,
-            unattended: false,
-            browser_profile: String::new(),
+            ..RunSettings::default()
         })
         .unwrap();
         assert_eq!(run_settings(), kept);
@@ -3416,6 +4125,80 @@ mod tests {
         assert!(!run_settings().unattended);
         assert_eq!(api_settings_set(br#"{"autonomy": "yolo"}"#).status, 400);
         assert_eq!(run_settings().autonomy, Autonomy::Autonomous);
+    }
+
+    #[test]
+    fn what_starts_is_held_back_by_limits_trust_and_a_stop() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        std::env::set_var("UNTERM_WORK_ROOT", dir.path().join("work"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        let handler = McpHandler::new();
+        let task = |space: Option<&str>, agent: Option<&str>| Put {
+            id: "task-9".into(),
+            title: "t".into(),
+            space: space.map(str::to_string),
+            agent: agent.map(str::to_string),
+            isolate: Some(true),
+            ..Put::default()
+        };
+        let start = || {
+            let ask = RunRequest { task_id: "task-9".into(), prompt: Some("go".into()), ..RunRequest::default() };
+            format!("{:#}", run(&handler, ask, "manual").unwrap_err())
+        };
+
+        // An agent with a shell of its own is chosen knowingly.
+        assert!(format!("{:#}", put(task(None, Some("agy"))).unwrap_err()).starts_with("[needs_acceptance]"));
+        assert!(set_run_settings(RunSettings { fallback_agent: "agy".into(), ..run_settings() }).is_err());
+        set_run_settings(RunSettings { accepted_agents: Some(vec!["agy".into()]), ..run_settings() }).unwrap();
+        put(task(None, Some("agy"))).unwrap();
+
+        // A space's folder is worked in once it is trusted.
+        let folder = dir.path().join("shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        let new = super::super::spaces::Space { name: "Shop".into(), folder: folder.display().to_string(), ..Default::default() };
+        let space = super::super::spaces::put(new, false).unwrap();
+        assert!(put(task(Some("nowhere"), None)).is_err());
+        let view = put(task(Some(&space.id), None)).unwrap();
+        assert_eq!(view["space"], space.id.as_str());
+        assert!(start().starts_with("[space_not_trusted]"));
+        // One that does not say keeps it.
+        let kept = put(Put { id: "task-9".into(), title: "t".into(), ..Put::default() }).unwrap();
+        assert_eq!((&kept["space"], &kept["isolate"]), (&json!(space.id), &json!(true)));
+
+        // A day's limit stops a run before it starts, whoever asks.
+        let store = store().unwrap();
+        let key = task_key("task-9").unwrap();
+        let earlier = store.start_run_as(&key, run_key("run-1").unwrap()).unwrap();
+        let step = store.request_step_with_detail(&earlier.id, STEP_KIND, None, json!({})).unwrap().step().clone();
+        let detail = json!({"agent": "claude-code", "usage": {"input_tokens": 900, "output_tokens": 200}});
+        store.set_step_detail(&step.id, detail, State::Failed).unwrap();
+        store.finish_run(&earlier.id, State::Failed, earlier.version).unwrap();
+        assert_eq!(spent_today(&store).unwrap(), super::super::usage::Spent { runs: 1, tokens: 1100, running: 0 });
+        let limits = super::super::usage::Limits { tokens_per_day: 1000, ..Default::default() };
+        set_run_settings(RunSettings { limits, ..run_settings() }).unwrap();
+        assert_eq!(start(), "[daily_limit] tokens");
+        put(Put { id: "task-9".into(), title: "t".into(), schedule: Some(Schedule::Every { minutes: 5 }), ..Put::default() }).unwrap();
+        assert!(tick(&handler).unwrap().is_empty());
+        set_run_settings(RunSettings { limits: Default::default(), ..run_settings() }).unwrap();
+
+        // Who goes on: only when the agent failed, and only once.
+        let task = store.task(&key).unwrap().unwrap();
+        let failed = json!({"agent": "claude-code", "trigger": "manual"});
+        assert_eq!(who_takes_over(&task, &failed, "usage limit reached"), None, "nobody named");
+        set_run_settings(RunSettings { fallback_agent: "codex-cli".into(), ..run_settings() }).unwrap();
+        assert_eq!(who_takes_over(&task, &failed, "usage limit reached").unwrap().agent, "codex-cli");
+        assert_eq!(who_takes_over(&task, &failed, "the page has no such button"), None);
+        let second = json!({"agent": "claude-code", "trigger": "manual", "taken_over": {"from": "codex-cli"}});
+        assert_eq!(who_takes_over(&task, &second, "usage limit reached"), None);
+
+        // Stopped: nothing by itself, a waiting message included.
+        super::super::run_queue::add("task-9", "and then?", vec![]).unwrap();
+        stop_all().unwrap();
+        assert!(run_settings().held && tick(&handler).unwrap().is_empty());
+        assert_eq!(super::super::run_queue::list("task-9").len(), 1);
     }
 
     fn event(value: Value) -> Value {

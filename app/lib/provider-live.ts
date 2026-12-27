@@ -35,6 +35,7 @@ import {
 import { parseAgentRunSettings } from "./agent-run-settings";
 import { coreConnection, coreUrl } from "./core-connection";
 import type { DevBoard } from "./dev-work";
+import { makeRuntimeMore } from "./runtime-more";
 import { pageInLanguage, pluginWords, type PluginCatalogs } from "./plugin-i18n";
 import type { InboxItem } from "./conversation";
 import type { RuntimeOutputContent, RuntimeRun, RuntimeTask, RuntimeThread } from "./runtime-tasks";
@@ -372,6 +373,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
 
     /** 常设规则只存在 unterm 那边；控制台不归它托管时用演示实现。 */
     runtime: {
+      more: makeRuntimeMore((path, body) => callUnterm(path, (body ?? {}) as Record<string, unknown>), getUnterm),
       async available() {
         if (!inBrowser) return false;
         try {
@@ -392,7 +394,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
       async remove(id) {
         await callUnterm("/api/console/tasks/delete", { id });
       },
-      async run({ taskId, runId, prompt, continueFrom, followUp, saveSkill }) {
+      async run({ taskId, runId, prompt, continueFrom, followUp, saveSkill, attached }) {
         const data = await callUnterm<{ run: RuntimeRun }>("/api/console/tasks/run", {
           task_id: taskId,
           ...(runId ? { run_id: runId } : {}),
@@ -400,6 +402,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           ...(continueFrom ? { continue_from: continueFrom } : {}),
           ...(followUp ? { follow_up: true } : {}),
           ...(saveSkill ? { save_skill: true } : {}),
+          ...(attached?.length ? { attached } : {}),
         });
         return data.run;
       },
@@ -1015,6 +1018,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           autonomy: settings.autonomy,
           unattended: settings.unattended,
           browser_profile: settings.browserProfile,
+          ...(settings.acceptedAgents ? { accepted_agents: settings.acceptedAgents } : {}),
         });
         return parseAgentRunSettings(JSON.stringify(data.settings));
       },

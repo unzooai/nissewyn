@@ -175,6 +175,42 @@ pub fn tab_view(tab: &str) -> Result<Value> {
     }))
 }
 
+fn evaluate(tab: u64, script: &str) -> Result<Value> {
+    let answer = call("POST", "/api/v1/evaluate", Some(&json!({"tab_id": tab, "expression": script})))?;
+    Ok(answer.pointer("/data/result").cloned().unwrap_or(Value::Null))
+}
+
+/// Open an address again in a tab of its own in `profile`, for the person to
+/// point at something in it.
+pub fn open_again(profile: &str, url: &str) -> Result<String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        bail!("only web pages can be opened again");
+    }
+    let created = call("POST", "/api/v1/tabs/create", Some(&json!({"url": url, "profile_id": profile})))?;
+    let id = created
+        .pointer("/data/tab_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("Unzoo Browser opened no tab"))?;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(500));
+        if evaluate(id, "document.readyState + ' ' + location.protocol").is_ok_and(|s| s.as_str().is_some_and(|s| s.starts_with("complete http"))) {
+            break;
+        }
+    }
+    Ok(id.to_string())
+}
+
+pub fn close_tab(tab: &str) -> Result<()> {
+    call("POST", "/api/v1/tabs/close", Some(&json!({"tab_id": tab_number(tab)?}))).map(|_| ())
+}
+
+/// What a tab shows at a point the person clicked on its picture.
+pub fn element_at(tab: &str, x: f64, y: f64, up: u32) -> Result<Value> {
+    let found = evaluate(tab_number(tab)?, &super::page_pick::describe_script(x, y, up)?)?;
+    let text = found.as_str().ok_or_else(|| anyhow!("there is nothing to pick there"))?;
+    serde_json::from_str(text).context("the page answered something else")
+}
+
 /// Bring a tab to the front of Unzoo Browser.
 pub fn activate_tab(tab: &str) -> Result<Value> {
     let id = tab_number(tab)?;
@@ -199,7 +235,8 @@ pub fn watch_profile(chosen: &str) -> Result<String> {
 
 /// What a page says now: opened in a tab of its own in `profile`, read once
 /// its text stops changing, and closed again.
-pub fn page_text(profile: &str, url: &str) -> Result<String> {
+/// With a `selector`, what that part of it says.
+pub fn page_text(profile: &str, url: &str, selector: Option<&str>) -> Result<String> {
     let created = call("POST", "/api/v1/tabs/create", Some(&json!({"url": url, "profile_id": profile})))?;
     let id = created
         .pointer("/data/tab_id")
@@ -209,15 +246,25 @@ pub fn page_text(profile: &str, url: &str) -> Result<String> {
         let mut last = String::new();
         for attempt in 0..8 {
             std::thread::sleep(Duration::from_secs(if attempt == 0 { 3 } else { 2 }));
-            let text = call("POST", "/api/v1/get-text", Some(&json!({"tab_id": id})))?
-                .pointer("/data/result/text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let text = match selector {
+                Some(selector) => evaluate(id, &super::page_pick::text_script(selector))?
+                    .as_str()
+                    .and_then(|found| found.strip_prefix('T'))
+                    .unwrap_or_default()
+                    .to_string(),
+                None => call("POST", "/api/v1/get-text", Some(&json!({"tab_id": id})))?
+                    .pointer("/data/result/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
             if !text.trim().is_empty() && text == last {
                 return Ok(text);
             }
             last = text;
+        }
+        if last.trim().is_empty() && selector.is_some() {
+            bail!("the part of the page this watches is not there now, or says nothing");
         }
         if last.trim().is_empty() {
             bail!("the page showed no text");

@@ -254,6 +254,10 @@ import { OrganizationPanel } from "./organization-panel";
 import { UpdateNotice, UpdateSetting } from "./update-notice";
 import { TerminalPanel } from "./terminal-panel";
 import { TellRulesPanel } from "./tell-rules-panel";
+import { MemoryPanel } from "./memory-panel";
+import { RunLimitsPanel } from "./run-limits-panel";
+import { SpacesPanel } from "./spaces-panel";
+import { explainRuntime, type Attached, type Space } from "./lib/runtime-more";
 import { ProxyPanel } from "./proxy-panel";
 import { ConnectorsPanel } from "./connectors-panel";
 import { DevView } from "./dev-view";
@@ -580,6 +584,9 @@ function isTaskItem(value: unknown): value is TaskItem {
     (item.scheduleAt === undefined || typeof item.scheduleAt === "string") &&
     (item.helperAgent === undefined || typeof item.helperAgent === "string") &&
     (item.keepConversation === undefined || typeof item.keepConversation === "boolean") &&
+    (item.triage === undefined || typeof item.triage === "boolean") &&
+    (item.isolate === undefined || typeof item.isolate === "boolean") &&
+    (item.space === undefined || typeof item.space === "string") &&
     (item.scheduleTime === undefined || typeof item.scheduleTime === "string") &&
     (item.scheduleDay === undefined || weekdays.includes(item.scheduleDay)) &&
     (item.requiresApproval === undefined ||
@@ -1668,6 +1675,7 @@ export default function HomePage() {
   const [runtimeCapabilitiesError, setRuntimeCapabilitiesError] = useState<string | null>(null);
   const [runtimeChecking, setRuntimeChecking] = useState(false);
   const [runtimeBrowser, setRuntimeBrowser] = useState<RuntimeBrowser | null>(null);
+  const [spaces, setSpaces] = useState<Space[]>([]);
   const runtimeUsage = useMemo(() => (runtimeSnapshot ? usageSummary(runtimeSnapshot) : null), [runtimeSnapshot]);
   // Only known in the browser: false for the server render, then the truth.
   const [desktopApp, setDesktopApp] = useState(false);
@@ -9764,7 +9772,7 @@ export default function HomePage() {
     task: TaskItem,
     runId: string,
     continueFrom?: { sessionId: string; prompt: string },
-    options: { prompt?: string; followUp?: boolean; saveSkill?: boolean } = {},
+    options: { prompt?: string; followUp?: boolean; saveSkill?: boolean; attached?: Attached[] } = {},
   ): Promise<string | null> {
     try {
       const current = tasks.find((item) => item.id === task.id) ?? task;
@@ -9777,9 +9785,10 @@ export default function HomePage() {
         continueFrom: continueFrom?.sessionId,
         followUp: options.followUp,
         saveSkill: options.saveSkill,
+        attached: options.attached,
       });
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = explainRuntime(error instanceof Error ? error.message : String(error));
       setTasks((items) =>
         items.map((item) =>
           item.id === task.id
@@ -9807,7 +9816,7 @@ export default function HomePage() {
   // ---- 对话（装好的产品的首页）------------------------------------------
 
   /** 说一句话就开一段对话：建任务、立刻交给智能体。 */
-  async function startConversation(request: string): Promise<string | null> {
+  async function startConversation(request: string, space?: string): Promise<string | null> {
     const now = Date.now();
     const runId = `run-${now}`;
     const newTask: TaskItem = {
@@ -9821,6 +9830,7 @@ export default function HomePage() {
       schedule: "仅运行一次",
       requiresApproval: true,
       retryCount: 0,
+      space,
       runs: [{ id: runId, status: "运行中", startedAt: new Date(now).toISOString(), summary: "" }],
     };
     setTasks((items) => [newTask, ...items]);
@@ -9830,7 +9840,7 @@ export default function HomePage() {
   }
 
   /** 接着一段对话说：同一个智能体会话续接，它记得前面说过和做过的。 */
-  async function sendConversationFollowUp(taskId: string, text: string) {
+  async function sendConversationFollowUp(taskId: string, text: string, attached?: Attached[]) {
     const task = tasks.find((item) => item.id === taskId);
     if (!task) throw new Error(t("这个任务已经不在了"));
     const now = Date.now();
@@ -9849,7 +9859,7 @@ export default function HomePage() {
           : item,
       ),
     );
-    const failed = await runOnRuntime(task, runId, undefined, { prompt: text, followUp: true });
+    const failed = await runOnRuntime(task, runId, undefined, { prompt: text, followUp: true, attached });
     if (failed) throw new Error(failed);
   }
 
@@ -9874,7 +9884,7 @@ export default function HomePage() {
   }
 
   async function scheduleConversation(taskId: string, plan: ConversationPlan) {
-    const { schedule, time, day, every, at, watch, helperAgent, keepConversation, secret } = plan;
+    const { schedule, time, day, every, at, watch, triage, helperAgent, keepConversation, secret } = plan;
     // 密码、日历地址先单独存进系统凭据库，不进任务（任务会存在浏览器里）。
     if (secret && (watch?.kind === "mail" || watch?.kind === "calendar")) {
       try {
@@ -9898,6 +9908,7 @@ export default function HomePage() {
               watch: watch ?? undefined,
               helperAgent: helperAgent || undefined,
               keepConversation: keepConversation || undefined,
+              triage: triage || undefined,
               watchError: watch ? item.watchError : undefined,
               watchHasSecret: secret ? true : watch?.kind === item.watch?.kind ? item.watchHasSecret : undefined,
             }
@@ -9971,6 +9982,18 @@ export default function HomePage() {
    * 智能体没准备好时，新对话页上的一张卡片。不再有单独的引导：装好又登录了
    * 就直接用；没有才在这里说清楚差哪一步。
    */
+  // 从设置回来时重新读：工作区可能刚建好。
+  useEffect(() => {
+    if (!runtimeMode) return;
+    let alive = true;
+    workspaceProvider.runtime.more.spaces().then(
+      (next) => alive && setSpaces(next),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [runtimeMode, activeView]);
   const conversationAgent = runtimeAgents?.find((agent) => agent.id === runtimeAgentId) ?? null;
   const usableAgent = runtimeAgents?.find((agent) => agent.installed && agent.signedIn !== false) ?? null;
   const conversationNotice =
@@ -11308,6 +11331,11 @@ export default function HomePage() {
             onRename={renameConversation}
             onDelete={deleteConversation}
             onSchedule={scheduleConversation}
+            more={workspaceProvider.runtime.more}
+            spaces={spaces}
+            onOptions={(taskId, options) =>
+              setTasks((items) => items.map((item) => (item.id === taskId ? { ...item, ...options } : item)))
+            }
             onOpenOutput={openConversationOutput}
             onRevealFolder={
               desktopApp
@@ -11331,7 +11359,11 @@ export default function HomePage() {
             onOpenSkills={() => openSettingsSection("agents")}
             scheduleLabel={formatTaskTrigger}
             agentName={conversationAgent?.name}
-            helperAgents={(runtimeAgents ?? []).filter((agent) => agent.installed).map((agent) => ({ id: agent.id, name: agent.name }))}
+            helperAgents={(runtimeAgents ?? []).filter((agent) => agent.installed).map((agent) => ({
+              id: agent.id,
+              name: agent.name,
+              needsConsent: !agent.governed && agent.id !== conversationAgent?.id,
+            }))}
             notice={conversationNotice}
           />
         )}
@@ -13594,7 +13626,10 @@ export default function HomePage() {
             </div>
 
             {runtimeMode ? (
+              <>
               <RuntimeUsagePanel summary={runtimeUsage} />
+              <RunLimitsPanel more={workspaceProvider.runtime.more} agents={runtimeAgents ?? []} notify={setNotice} />
+              </>
             ) : (
             <section
               id="settings-usage"
@@ -14360,6 +14395,16 @@ export default function HomePage() {
               />
               <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} onOpenTerminal={(id) => void openAgentTerminal(id)} />
               <TerminalPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+              <SpacesPanel
+                more={workspaceProvider.runtime.more}
+                profiles={async () => (await workspaceProvider.runtime.browser()).profiles}
+                notify={setNotice}
+              />
+              <MemoryPanel
+                more={workspaceProvider.runtime.more}
+                tasks={tasks.map((task) => ({ id: task.id, title: task.title }))}
+                notify={setNotice}
+              />
               <TellRulesPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <ClientsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
               <PhonePanel runtime={workspaceProvider.runtime} notify={setNotice} />

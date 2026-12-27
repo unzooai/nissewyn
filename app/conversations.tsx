@@ -23,12 +23,16 @@ import {
   ExternalLink,
   Hand,
   X,
+  GitBranch,
+  Quote,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TaskItem, TaskSchedule, TaskWatch, Weekday } from "./types";
 import { dateLocale, t } from "./i18n";
 import type { ApprovalDecision, TabView, TerminalScreen } from "./lib/provider";
 import { ComputerPanel } from "./computer-panel";
+import { AttachedChips, OwnCopyBar, ProposedMemories, QueuedMessages, SkippedChanges, StopEverything } from "./conversation-more";
+import type { Attached, RuntimeMore, Space } from "./lib/runtime-more";
 import { MarkdownView } from "./markdown-view";
 import { guessMailHost, type RuntimeActivity, type RuntimeHandover, type RuntimeHelper, type RuntimeThread, type RuntimeTurn } from "./lib/runtime-tasks";
 import {
@@ -66,6 +70,7 @@ export type ConversationPlan = {
   every: number;
   at: string;
   watch: TaskWatch | null;
+  triage: boolean;
   helperAgent: string;
   keepConversation: boolean;
   /** 邮件密码或日历地址，只在这次保存时交给系统凭据库。 */
@@ -102,14 +107,19 @@ export type ConversationsProps = {
   newNonce: number;
   /** Filled into the new conversation's box when `newNonce` changes; the person still sends it. */
   newText?: string;
-  onStart: (request: string) => Promise<string | null>;
-  onFollowUp: (taskId: string, text: string) => Promise<void>;
+  onStart: (request: string, space?: string) => Promise<string | null>;
+  onFollowUp: (taskId: string, text: string, attached?: Attached[]) => Promise<void>;
+  /** 排队、记忆、选取网页元素这些。没有本机运行时就没有。 */
+  more: RuntimeMore;
+  spaces?: Space[];
+  /** 改任务的几个选项：放在哪个工作区、要不要用自己的副本。 */
+  onOptions: (taskId: string, options: Pick<TaskItem, "space" | "isolate">) => void;
   onStop: (taskId: string) => Promise<void>;
   onRename: (taskId: string, title: string) => void;
   onDelete: (taskId: string) => void;
   onSchedule: (taskId: string, plan: ConversationPlan) => void;
   /** 能长期负责一个任务的智能体（装好了、能托管的）。 */
-  helperAgents?: { id: string; name: string }[];
+  helperAgents?: { id: string; name: string; needsConsent?: boolean }[];
   onOpenOutput: (taskId: string, path: string) => void;
   onRevealFolder?: (path: string) => void;
   onDecide: (sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
@@ -173,6 +183,10 @@ export function Conversations(props: ConversationsProps) {
             })}
           </ul>
         )}
+        <StopEverything
+          more={props.more}
+          busy={tasks.some((task) => task.status === "运行中" || Boolean(task.watch) || (task.schedule ?? "仅运行一次") !== "仅运行一次")}
+        />
       </aside>
 
       <div className="conversation-main">
@@ -200,8 +214,10 @@ function shortTime(iso: string): string {
 
 let seededNonce = -1;
 
-function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentName }: ConversationsProps) {
+function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentName, spaces = [] }: ConversationsProps) {
   const [text, setText] = useState("");
+  const [space, setSpace] = useState("");
+  const usable = spaces.filter((item) => !item.archived);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -229,7 +245,7 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
     setBusy(true);
     setError(null);
     try {
-      const id = await onStart(request);
+      const id = await onStart(request, space || undefined);
       if (id) {
         setText("");
         onSelect(id);
@@ -262,6 +278,19 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
         placeholder={t("比如：打开我们官网，检查每个页面有没有失效的链接，整理成一张表")}
         large
       />
+      {usable.length > 0 && (
+        <label className="conversation-space">
+          {t("放在")}
+          <select value={space} onChange={(event) => setSpace(event.target.value)}>
+            <option value="">{t("不分工作区")}</option>
+            {usable.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {error && (
         <p className="conversation-error" role="alert">
           {error}
@@ -362,6 +391,14 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
   const input = useRef<HTMLTextAreaElement>(null);
   /** 人开关过“电脑”面板就照人的来；null 是还没动过。 */
   const [computerOpen, setComputerOpen] = useState<boolean | null>(null);
+  const [attached, setAttached] = useState<Attached[]>([]);
+  const [watchSeed, setWatchSeed] = useState<WatchSeed | null>(null);
+  /** 排队的话变了，重新读一次。 */
+  const [changed, setChanged] = useState(0);
+  const attach = (item: Attached) => {
+    setAttached((now) => [...now, item].slice(-10));
+    input.current?.focus();
+  };
 
   const live = thread?.turns.some(turnLive) ?? false;
   const running = live || task.status === "运行中";
@@ -387,7 +424,7 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
       alive = false;
       if (timer) window.clearInterval(timer);
     };
-  }, [task.id, loadThread, running, signature]);
+  }, [task.id, loadThread, running, signature, changed]);
 
   // 发出去的话出现在对话里了，就不再单独显示。
   useEffect(() => {
@@ -407,17 +444,28 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
       return;
     }
     if (running) {
-      setSendError(t("它还在做这一轮。等它做完再发，或者先停下。"));
+      try {
+        await props.more.queue(task.id, message, attached);
+        setSendError(null);
+        setText("");
+        setAttached([]);
+        setChanged((n) => n + 1);
+      } catch (error) {
+        setSendError(t("没发出去：{message}", { message: error instanceof Error ? error.message : String(error) }));
+      }
       return;
     }
     setSendError(null);
+    const along = attached;
+    setAttached([]);
     setSending(message);
     setText("");
     stick.current = true;
     try {
-      await onFollowUp(task.id, message);
+      await onFollowUp(task.id, message, along);
     } catch (error) {
       setSending(null);
+      setAttached(along);
       setText(message);
       setSendError(t("没发出去：{message}", { message: error instanceof Error ? error.message : String(error) }));
     }
@@ -442,6 +490,7 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
         computerOpen={showComputer}
         computerCount={computer.terminals.length + computer.tabs.length}
         onToggleComputer={() => setComputerOpen(!showComputer)}
+        watchSeed={watchSeed}
         canSaveSkill={!running && turns.some((turn) => turn.state === "succeeded")}
       />
       <div className={`conversation-columns${showComputer ? " with-computer" : ""}`}>
@@ -471,8 +520,9 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
           </div>
         )}
         {turns.map((turn, index) => (
-          <Turn key={turn.id} {...props} turn={turn} first={index === 0} />
+          <Turn key={turn.id} {...props} turn={turn} first={index === 0} onQuote={(text) => attach({ kind: "quote", text })} />
         ))}
+        <QueuedMessages items={thread?.queued ?? []} taskId={task.id} more={props.more} onChanged={() => setChanged((n) => n + 1)} />
         {sending && (
           <div className="conversation-turn">
             <UserMessage text={sending} />
@@ -483,6 +533,9 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
         )}
       </div>
       <div className="conversation-footer">
+        <SkippedChanges items={thread?.watch_status?.skipped ?? []} taskId={task.id} more={props.more} />
+        {thread?.copy && <OwnCopyBar taskId={task.id} running={running} more={props.more} version={signature} />}
+        <AttachedChips items={attached} onRemove={(index) => setAttached((now) => now.filter((_, i) => i !== index))} />
         {sendError && (
           <p className="conversation-error" role="alert">
             {sendError}
@@ -496,7 +549,7 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
           running={running && !sending}
           busy={Boolean(sending)}
           inputRef={input}
-          placeholder={running ? t("它在做的时候也可以先写下一句，做完再发") : t("接着说：追问、纠正，或者让它继续")}
+          placeholder={running ? t("它在做的时候也可以说：排队等着，这一轮做完就发") : t("接着说：追问、纠正，或者让它继续")}
         />
       </div>
       </div>
@@ -511,6 +564,10 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
           onOpenTerminal={props.onOpenTerminal}
           onShowTab={props.onShowTab}
           onClose={() => setComputerOpen(false)}
+          taskId={task.id}
+          more={props.more}
+          onAttach={attach}
+          onWatchPart={setWatchSeed}
         />
       )}
       </div>
@@ -518,8 +575,13 @@ function ConversationThread(props: ConversationsProps & { task: TaskItem }) {
   );
 }
 
+type WatchSeed = { url: string; selector: string; part: string };
+
 function ThreadHeader({
   task,
+  watchSeed,
+  spaces = [],
+  onOptions,
   thread,
   onBack,
   onRename,
@@ -541,6 +603,8 @@ function ThreadHeader({
   computerCount: number;
   onToggleComputer: () => void;
   canSaveSkill: boolean;
+  /** 在智能体的网页上选了一块要盯着的：打开“重复”并填好。 */
+  watchSeed: WatchSeed | null;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(task.title);
@@ -553,6 +617,20 @@ function ThreadHeader({
   const [watchKind, setWatchKind] = useState<"" | TaskWatch["kind"]>(task.watch?.kind ?? "");
   const [watchUrl, setWatchUrl] = useState(task.watch?.kind === "web" ? task.watch.url : "");
   const [watchEvery, setWatchEvery] = useState(task.watch?.kind === "web" ? task.watch.everyMinutes : 30);
+  const [watchPart, setWatchPart] = useState<{ selector: string; part: string } | null>(
+    task.watch?.kind === "web" && task.watch.selector ? { selector: task.watch.selector, part: task.watch.part ?? "" } : null,
+  );
+  const [triage, setTriage] = useState(task.watch ? task.triage === true : true);
+  useEffect(() => {
+    if (!watchSeed) return;
+    // Handed over from the computer panel, once per pick.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    setWatchKind("web");
+    setWatchUrl(watchSeed.url);
+    setWatchPart({ selector: watchSeed.selector, part: watchSeed.part });
+    setMenu("repeat");
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [watchSeed]);
   const [watchPath, setWatchPath] = useState(task.watch?.kind === "folder" ? task.watch.path : "");
   const [mailAddress, setMailAddress] = useState(task.watch?.kind === "mail" ? task.watch.address : "");
   const [mailHost, setMailHost] = useState(task.watch?.kind === "mail" ? task.watch.host : "");
@@ -566,7 +644,7 @@ function ThreadHeader({
   const repeating = (task.schedule && task.schedule !== "仅运行一次") || Boolean(task.watch);
   const watch: TaskWatch | null =
     watchKind === "web"
-      ? { kind: "web", url: watchUrl.trim(), everyMinutes: watchEvery }
+      ? { kind: "web", url: watchUrl.trim(), everyMinutes: watchEvery, ...(watchPart ?? {}) }
       : watchKind === "folder"
         ? { kind: "folder", path: watchPath.trim() }
         : watchKind === "mail"
@@ -753,6 +831,14 @@ function ThreadHeader({
               />
             </div>
           )}
+          {watchKind === "web" && watchPart && (
+            <p className="conversation-popover-note">
+              {t("只看这一块：{part}", { part: watchPart.part || watchPart.selector })}{" "}
+              <button type="button" className="link-button" onClick={() => setWatchPart(null)}>
+                {t("改看整页")}
+              </button>
+            </p>
+          )}
           {watchKind === "folder" && (
             <div className="conversation-popover-row">
               <input
@@ -822,6 +908,12 @@ function ThreadHeader({
               </p>
             </>
           )}
+          {watchKind && (
+            <label className="conversation-popover-check">
+              <input type="checkbox" checked={triage} onChange={(event) => setTriage(event.target.checked)} />
+              <span>{t("先看一眼：明显无关的变化不运行，省用量。拿不准的照常运行，跳过的会列出来（Claude Code 和 Codex 支持）")}</span>
+            </label>
+          )}
           {watchKind === "web" && <p className="conversation-popover-note">{t("用智能体的浏览器身份打开，要登录才能看的页面也行。")}</p>}
           {task.watchError && watchKind && (
             <p className="conversation-popover-error">{t("上次查看出错：{error}", { error: task.watchError })}</p>
@@ -834,8 +926,8 @@ function ThreadHeader({
             <select id={`helper-${task.id}`} value={helperAgent} onChange={(event) => setHelperAgent(event.target.value)}>
               <option value="">{t("默认智能体")}</option>
               {helperAgents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name}
+                <option key={agent.id} value={agent.id} disabled={agent.needsConsent && agent.id !== helperAgent}>
+                  {agent.needsConsent ? t("{name}（先在设置里确认）", { name: agent.name }) : agent.name}
                 </option>
               ))}
             </select>
@@ -861,6 +953,7 @@ function ThreadHeader({
                   every,
                   at,
                   watch,
+                  triage: triage && watch !== null,
                   helperAgent,
                   keepConversation,
                   secret: watchKind === "mail" || watchKind === "calendar" ? secret.trim() || undefined : undefined,
@@ -893,6 +986,34 @@ function ThreadHeader({
             <BookOpen size={14} aria-hidden="true" />
             {t("存为技能")}
           </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={task.isolate === true}
+            title={t("工作文件夹是 git 项目时，它在自己的副本和分支里改，满意了再合进你的文件夹。几个任务可以同时改一个项目。")}
+            onClick={() => onOptions(task.id, { space: task.space, isolate: !task.isolate || undefined })}
+          >
+            {task.isolate ? <Check size={14} aria-hidden="true" /> : <GitBranch size={14} aria-hidden="true" />}
+            {t("在自己的副本里改代码")}
+          </button>
+          {spaces.length > 0 && (
+            <label className="conversation-space">
+              {t("工作区")}
+              <select
+                value={task.space ?? ""}
+                onChange={(event) => onOptions(task.id, { space: event.target.value || undefined, isolate: task.isolate })}
+              >
+                <option value="">{t("不分工作区")}</option>
+                {spaces
+                  .filter((item) => !item.archived || item.id === task.space)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           {confirmDelete ? (
             <button
               type="button"
@@ -941,7 +1062,9 @@ function Turn({
   onOpenSkills,
   onHandover,
   onShowTab,
-}: ConversationsProps & { task: TaskItem; turn: RuntimeTurn; first: boolean }) {
+  onQuote,
+  more,
+}: ConversationsProps & { task: TaskItem; turn: RuntimeTurn; first: boolean; onQuote: (text: string) => void }) {
   const live = turnLive(turn);
   const questions = pendingQuestions(turn);
   const handovers = turn.handovers ?? [];
@@ -978,7 +1101,17 @@ function Turn({
     <div className="conversation-turn">
       {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("开发维护交来的") : undefined} />}
       {askingAgain && <p className="conversation-quiet">{t("后台服务重启过，刚才的问题没等到你回答，它接着问。")}</p>}
-      {turn.continued === false && (
+      <AttachedChips items={turn.attached ?? []} />
+      {turn.taken_over && (
+        <p className="conversation-quiet">
+          {t("{from} {why}，换 {to} 接着做。它看不到前面的对话，只拿到了摘要。", {
+            from: helperName(turn.taken_over.from),
+            why: whyTakenOver(turn.taken_over.why),
+            to: helperName(turn.agent ?? ""),
+          })}
+        </p>
+      )}
+      {turn.continued === false && !turn.taken_over && (
         <p className="conversation-quiet">{t("上一段对话接不上了，这一句开始了新的对话。")}</p>
       )}
 
@@ -1029,7 +1162,11 @@ function Turn({
           {turn.fold === "quiet" ? t("这次没有要告诉你的，点开看它记了什么") : t("不急的消息，没有打扰你，点开看")}
         </button>
       ) : (
-        reply && <Reply text={reply} />
+        reply && <Reply text={reply} onQuote={onQuote} />
+      )}
+      {(turn.proposed?.length ?? 0) > 0 && <ProposedMemories items={turn.proposed!} taskId={task.id} more={more} />}
+      {(turn.memories?.length ?? 0) > 0 && (
+        <p className="conversation-quiet conversation-memories">{t("用到了 {count} 条记忆", { count: turn.memories!.length })}</p>
       )}
 
       {savingSkill && (turn.saved_skills?.length ?? 0) > 0 && (
@@ -1232,6 +1369,13 @@ function HandoverCard({
   );
 }
 
+function whyTakenOver(why: string): string {
+  if (why === "signed_out") return t("没有登录");
+  if (why === "used_up") return t("额度用完了");
+  if (why === "not_installed") return t("没有安装");
+  return t("服务暂时用不了");
+}
+
 function turnError(turn: RuntimeTurn): string {
   switch (turn.error_code) {
     case "idle_timeout":
@@ -1313,8 +1457,34 @@ function Question({ item, onDecide }: { item: RuntimeActivity; onDecide: (decisi
 }
 
 /** 智能体的回复：Markdown 排好版（链接、表格、代码）。 */
-function Reply({ text }: { text: string }) {
-  return <MarkdownView className="conversation-reply" text={text} />;
+function Reply({ text, onQuote }: { text: string; onQuote?: (text: string) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [selected, setSelected] = useState("");
+  // 选中回复里的一段，就能就着这段说。
+  function look() {
+    const selection = window.getSelection();
+    const inside = selection && !selection.isCollapsed && box.current?.contains(selection.anchorNode) && box.current.contains(selection.focusNode);
+    setSelected(inside ? selection.toString().trim().slice(0, 3000) : "");
+  }
+  return (
+    <div ref={box} onMouseUp={onQuote && look} onKeyUp={onQuote && look}>
+      <MarkdownView className="conversation-reply" text={text} />
+      {onQuote && selected && (
+        <button
+          type="button"
+          className="conversation-quote"
+          onClick={() => {
+            onQuote(selected);
+            setSelected("");
+            window.getSelection()?.removeAllRanges();
+          }}
+        >
+          <Quote size={13} aria-hidden="true" />
+          {t("就这段说")}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function formatSize(bytes: number): string {

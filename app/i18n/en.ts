@@ -15,6 +15,7 @@ import { enPage13 } from "./en-page-13";
 import { enPage14 } from "./en-page-14";
 import { enPage15 } from "./en-page-15";
 import { enPage16 } from "./en-page-16";
+import { enPage17 } from "./en-page-17";
 
 /**
  * English, keyed by the Chinese source text (see ./index.ts).
@@ -31,6 +32,7 @@ export const en: Record<string, string> = {
   ...enPage14,
   ...enPage15,
   ...enPage16,
+  ...enPage17,
   ...enPage9,
   ...enPage1,
   ...enPage2,

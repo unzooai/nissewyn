@@ -138,6 +138,19 @@ pub fn finish(session: &str, call: &str, error: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The person takes the browser back from a session that has it. It is not
+/// given to the same session again; false when it does not have it now.
+pub fn take_back(session: &str) -> Result<bool> {
+    let lease = held().lock().unwrap().get(session).map(|mine| mine.lease_id.clone());
+    match lease {
+        Some(lease) => {
+            store()?.revoke_lease(&lease)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// The session is over: its lease with it. A call still out is uncertain --
 /// it was made, and nobody heard how it went.
 pub fn release(session: &str) {

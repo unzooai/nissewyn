@@ -28755,3 +28755,269 @@ body {
     right: 22px;
   }
 }
+
+/* ---- picking, queue, memory, spaces, limits ------------------------------ */
+.conversation-attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.conversation-attached li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--clarity-line);
+  border-radius: 7px;
+  background: var(--clarity-panel);
+  color: var(--clarity-soft);
+  font-size: 12.5px;
+}
+.conversation-attached li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation-attached button,
+.conversation-queued button {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.conversation-queued,
+.conversation-skipped {
+  display: grid;
+  gap: 6px;
+}
+.conversation-queued > div,
+.conversation-skipped > div,
+.conversation-copy,
+.conversation-remember {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--clarity-line);
+  border-radius: 8px;
+  background: var(--clarity-panel);
+  font-size: 13px;
+}
+.conversation-queued > div {
+  border-style: dashed;
+}
+.conversation-queued span,
+.conversation-skipped span,
+.conversation-copy span,
+.conversation-remember span {
+  display: grid;
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.conversation-queued small,
+.conversation-skipped small,
+.conversation-copy small,
+.conversation-remember small {
+  color: var(--clarity-soft);
+  font-size: 12px;
+}
+.conversation-skipped > div button,
+.conversation-copy button,
+.conversation-remember button,
+.conversation-quote,
+.computer-picked button,
+.stop-everything button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 7px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.conversation-remember button.primary,
+.computer-picked button.primary {
+  border-color: var(--clarity-blue);
+  background: var(--clarity-blue);
+  color: #fff;
+}
+.conversation-memories {
+  font-size: 12px;
+}
+.conversation-space {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--clarity-soft);
+  font-size: 13px;
+}
+.conversation-space select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 6px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font: inherit;
+}
+.conversation-popover-note .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--clarity-blue);
+  font: inherit;
+  cursor: pointer;
+}
+.stop-everything {
+  display: grid;
+  gap: 6px;
+  margin-top: auto;
+  padding: 10px 4px 2px;
+  font-size: 12.5px;
+}
+.stop-everything p {
+  margin: 0;
+  color: var(--clarity-soft);
+}
+.stop-everything button {
+  justify-content: center;
+}
+.stop-everything button.is-sure {
+  border-color: var(--clarity-red);
+  color: var(--clarity-red);
+}
+.computer-shot-frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.computer-shot-frame.is-picking .computer-shot {
+  cursor: crosshair;
+}
+.computer-pick {
+  position: absolute;
+  border: 2px solid var(--clarity-blue);
+  border-radius: 3px;
+  background: rgba(37, 99, 235, 0.12);
+  pointer-events: none;
+}
+.computer-view footer button.is-on {
+  border-color: var(--clarity-blue);
+  color: var(--clarity-blue);
+}
+.computer-picked {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--clarity-line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.computer-picked strong {
+  overflow-wrap: anywhere;
+}
+.computer-picked > div,
+.memory-form > div,
+.run-limits-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.memory-form {
+  display: grid;
+  gap: 8px;
+}
+.memory-form textarea,
+.memory-form input:not([type="checkbox"]),
+.memory-form select,
+.run-limits-form input {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 7px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font: inherit;
+  font-size: 13px;
+}
+.memory-form select {
+  max-width: 240px;
+}
+.memory-form label,
+.run-limits-form label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--clarity-soft);
+  font-size: 13px;
+}
+.run-limits-form label {
+  display: grid;
+}
+.memory-form button,
+.run-limits-form button,
+.spaces-trust button {
+  padding: 6px 12px;
+  border: 1px solid var(--clarity-line-strong);
+  border-radius: 7px;
+  background: var(--clarity-panel);
+  color: var(--clarity-ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.run-limits-form button {
+  align-self: end;
+}
+.clients-list li small.spaces-trust {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  overflow: visible;
+  white-space: normal;
+}
+.spaces-list li.is-archived {
+  opacity: 0.6;
+}
+.clients-group,
+.clients-group .clients-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.spaces-list li small {
+  overflow-wrap: anywhere;
+}
+.memory-form textarea,
+.memory-form .agent-run-input {
+  width: 100%;
+}
+.conversation-turn > .conversation-attached {
+  justify-content: flex-end;
+}
+.run-limits > .run-limits-form,
+.run-limits > .skills-intro {
+  margin: 12px 14px 0;
+}
+.conversation-popover.is-plan {
+  grid-template-columns: minmax(0, 1fr);
+}
+.conversation-popover-row select,
+.conversation-popover-row input {
+  min-width: 0;
+}

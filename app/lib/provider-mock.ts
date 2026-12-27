@@ -6,6 +6,7 @@
  */
 
 import { t } from "../i18n";
+import { makeRuntimeMore } from "./runtime-more";
 import {
   defaultConnectorStates,
   initialActivityItems,
@@ -432,6 +433,14 @@ export function createMockProvider(): WorkspaceProvider {
     team: teamPort,
     brain: brainPort,
     runtime: {
+      more: makeRuntimeMore(
+        async () => {
+          throw new Error(t("演示版没有本机运行时"));
+        },
+        async () => {
+          throw new Error(t("演示版没有本机运行时"));
+        },
+      ),
       // 演示版没有本机运行时：任务留在页面里，由页面自己演示运行。
       async available() {
         return false;

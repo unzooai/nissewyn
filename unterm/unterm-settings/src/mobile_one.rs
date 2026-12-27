@@ -54,7 +54,7 @@ pub(crate) fn route(
 ) -> Option<Response> {
     let acts = matches!(
         path,
-        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/settle" | "/api/one/stop"
+        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/settle" | "/api/one/stop" | "/api/one/stop-all"
     );
     if acts && !may_act(scope) {
         return Some(read_only());
@@ -67,6 +67,7 @@ pub(crate) fn route(
         ("POST", "/api/one/handover") => crate::console_tasks::api_handover(body),
         ("POST", "/api/one/settle") => crate::inbox::api_settle(body),
         ("POST", "/api/one/stop") => crate::console_tasks::api_stop(body),
+        ("POST", "/api/one/stop-all") => crate::console_tasks::api_stop_all(body),
         _ => return None,
     })
 }
@@ -101,6 +102,7 @@ fn overview(scope: &str) -> Value {
     json!({
         "product": unterm_protocol::product_name(),
         "can_act": may_act(scope),
+        "held": crate::console_tasks::run_settings().held,
         "conversations": conversations,
         "inbox": crate::inbox::items(),
     })
@@ -137,6 +139,12 @@ fn send(handler: &McpHandler, body: &Value) -> Response {
     let now = now_ms();
     let run_id = format!("run-{now}");
     if let Some(task_id) = text_field(body, "task_id") {
+        // Still at work: said when this turn is over.
+        let working = crate::console_tasks::latest_turn(&task_id).ok().flatten().is_some_and(|turn| turn["state"] == "running");
+        if working {
+            let wait = json!({"task_id": task_id, "prompt": text});
+            return crate::console_tasks::api_queue(handler, wait.to_string().as_bytes());
+        }
         let run = json!({
             "task_id": task_id,
             "run_id": run_id,

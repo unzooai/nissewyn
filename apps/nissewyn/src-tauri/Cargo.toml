@@ -1,6 +1,6 @@
 [package]
 name = "nissewyn"
-version = "0.1.12"
+version = "0.1.14"
 description = "Nissewyn — the desktop client"
 edition = "2021"
 license = "BUSL-1.1"

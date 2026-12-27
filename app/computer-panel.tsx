@@ -1,9 +1,10 @@
 "use client";
 
-import { ExternalLink, Globe2, LoaderCircle, Monitor, SquareTerminal, X } from "lucide-react";
+import { ExternalLink, Eye, Globe2, HandGrab, LoaderCircle, Maximize2, Monitor, SquareMousePointer, SquareTerminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 import type { TabView, TerminalScreen } from "./lib/provider";
+import { describeAttached, explainRuntime, type Attached, type PickedElement, type RuntimeMore, type ShownTab } from "./lib/runtime-more";
 import { continueReplay, startReplay, type ReplayState, type ReplayStep } from "./lib/terminal-replay";
 
 export type ComputerPanelProps = {
@@ -21,6 +22,12 @@ export type ComputerPanelProps = {
   /** 把标签页切到 Unzoo 浏览器前台。 */
   onShowTab: (tabId: string) => Promise<void>;
   onClose: () => void;
+  taskId: string;
+  more: RuntimeMore;
+  /** 把选中的一块放进要说的话里。 */
+  onAttach: (item: Attached) => void;
+  /** 只盯着页面里的这一块。 */
+  onWatchPart: (part: { url: string; selector: string; part: string }) => void;
 };
 
 type Selection = { kind: "terminal" | "tab"; id: string };
@@ -333,8 +340,115 @@ function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: Comput
   );
 }
 
-function BrowserView({ id, live, loadTab, onShowTab }: ComputerPanelProps & { id: string }) {
-  const { value, error } = usePolled(() => loadTab(id), 3000, live);
+/** The picture inside its box: it is scaled to fit, centred, at the top. */
+function drawnIn(image: HTMLImageElement) {
+  const box = image.getBoundingClientRect();
+  const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight) || 1;
+  const width = image.naturalWidth * scale;
+  return { left: (box.width - width) / 2, width, height: image.naturalHeight * scale, box };
+}
+
+/** The picked part of the screenshot, as base64 PNG; null when it cannot be cut out. */
+function cutOut(image: HTMLImageElement, [x, y, w, h]: PickedElement["box"]): string | null {
+  const [left, top] = [Math.max(0, x), Math.max(0, y)];
+  const width = Math.round((Math.min(1, x + w) - left) * image.naturalWidth);
+  const height = Math.round((Math.min(1, y + h) - top) * image.naturalHeight);
+  if (width < 4 || height < 4) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const draw = canvas.getContext("2d");
+  if (!draw) return null;
+  draw.drawImage(image, left * image.naturalWidth, top * image.naturalHeight, width, height, 0, 0, width, height);
+  return canvas.toDataURL("image/png").split(",")[1] ?? null;
+}
+
+function BrowserView({ id, live, loadTab, onShowTab, taskId, more, onAttach, onWatchPart }: ComputerPanelProps & { id: string }) {
+  const { value: seen, error } = usePolled(() => loadTab(id), 3000, live);
+  /** 任务做完后为了选取而重新打开的那一页。 */
+  const [again, setAgain] = useState<ShownTab | null>(null);
+  const value = again ?? seen;
+  const againId = again?.tabId;
+  useEffect(() => {
+    if (!againId || againId === id) return;
+    return () => void more.closeReopened(againId).catch(() => undefined);
+  }, [againId, id, more]);
+  const image = useRef<HTMLImageElement>(null);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<{ at: [number, number]; up: number; element: PickedElement } | null>(null);
+  /** 选框，按画面现在的大小算：下面多出一排按钮，画面就会变小。 */
+  const [frame, setFrame] = useState<React.CSSProperties | null>(null);
+  useEffect(() => {
+    const shown = image.current;
+    if (!picked || !shown) return;
+    const measure = () => {
+      const drawn = drawnIn(shown);
+      const [x, y, w, h] = picked.element.box;
+      const [left, top] = [Math.max(0, x), Math.max(0, y)];
+      setFrame({
+        left: drawn.left + left * drawn.width,
+        top: top * drawn.height,
+        width: (Math.min(1, x + w) - left) * drawn.width,
+        height: (Math.min(1, y + h) - top) * drawn.height,
+      });
+    };
+    // Calls back once when it starts observing, too.
+    const watcher = new ResizeObserver(measure);
+    watcher.observe(shown);
+    return () => watcher.disconnect();
+  }, [picked]);
+  const [taken, setTaken] = useState(false);
+
+  async function look(at: [number, number], up: number) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const element = await more.elementAt(againId ?? id, at[0], at[1], up);
+      setPicked({ at, up, element });
+    } catch (failure) {
+      setActionError(t("没能选中：{message}", { message: failure instanceof Error ? failure.message : String(failure) }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function attach(element: PickedElement) {
+    setBusy(true);
+    let picture: string | null = null;
+    try {
+      const cut = image.current ? cutOut(image.current, element.box) : null;
+      if (cut) picture = await more.keepPicture(taskId, cut);
+    } catch {
+      // 截图只是帮它认，存不下就不带。
+    } finally {
+      setBusy(false);
+    }
+    const { selector, tag, role, label, text, link, url, title } = element;
+    onAttach({ kind: "element", selector, tag, role, label, text, link, url, title, picture });
+    stopPicking();
+  }
+
+  function stopPicking() {
+    setPicked(null);
+    setPicking(false);
+    setAgain(null);
+  }
+
+  async function startPicking() {
+    setActionError(null);
+    if (!live) {
+      setBusy(true);
+      try {
+        setAgain(await more.reopenTab(taskId, id));
+      } catch (failure) {
+        setActionError(t("没能重新打开这一页：{message}", { message: failure instanceof Error ? failure.message : String(failure) }));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setPicking(true);
+  }
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   return (
@@ -353,8 +467,23 @@ function BrowserView({ id, live, loadTab, onShowTab }: ComputerPanelProps & { id
           <LoaderCircle size={15} className="spin" aria-hidden="true" /> {t("正在读取")}
         </p>
       ) : value.image ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img className="computer-shot" src={value.image} alt={t("智能体看到的网页")} />
+        <div className={`computer-shot-frame${picking ? " is-picking" : ""}`}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={image}
+            className="computer-shot"
+            src={value.image}
+            alt={t("智能体看到的网页")}
+            onClick={(event) => {
+              if (!picking || busy) return;
+              const drawn = drawnIn(event.currentTarget);
+              const x = (event.clientX - drawn.box.left - drawn.left) / drawn.width;
+              const y = (event.clientY - drawn.box.top) / drawn.height;
+              if (x >= 0 && x <= 1 && y >= 0 && y <= 1) void look([x, y], 0);
+            }}
+          />
+          {picking && picked && frame && <i className="computer-pick" style={frame} aria-hidden="true" />}
+        </div>
       ) : (
         <p className="computer-empty">{t("这个网页没有截到图。")}</p>
       )}
@@ -373,8 +502,70 @@ function BrowserView({ id, live, loadTab, onShowTab }: ComputerPanelProps & { id
           <ExternalLink size={14} aria-hidden="true" />
           {t("在浏览器里打开")}
         </button>
-        <small>{t("要登录、过验证码或自己点几下，就在浏览器里接手。")}</small>
+        {value?.image && (
+          <button
+            type="button"
+            className={picking ? "is-on" : ""}
+            aria-pressed={picking}
+            disabled={busy}
+            title={live ? undefined : t("会在它的浏览器身份里重新打开这一页")}
+            onClick={() => (picking ? stopPicking() : void startPicking())}
+          >
+            <SquareMousePointer size={14} aria-hidden="true" />
+            {t("选一块")}
+          </button>
+        )}
+        {live && (
+          <button
+            type="button"
+            disabled={busy || taken}
+            title={t("这一轮里它不能再用浏览器，其余的照常做")}
+            onClick={() => {
+              setBusy(true);
+              setActionError(null);
+              more
+                .takeBrowserBack(taskId)
+                .then(setTaken)
+                .catch((failure: unknown) => setActionError(explainRuntime(failure instanceof Error ? failure.message : String(failure))))
+                .finally(() => setBusy(false));
+            }}
+          >
+            <HandGrab size={14} aria-hidden="true" />
+            {taken ? t("已收回浏览器") : t("收回浏览器")}
+          </button>
+        )}
+        <small>
+          {picking ? t("在上面的画面里点一下你说的那一块。") : t("要登录、过验证码或自己点几下，就在浏览器里接手。")}
+        </small>
       </footer>
+      {picking && picked && (
+        <div className="computer-picked">
+          <strong>{describeAttached({ kind: "element", ...picked.element })}</strong>
+          <div>
+            <button type="button" className="primary" disabled={busy} onClick={() => void attach(picked.element)}>
+              {t("放进要说的话里")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const { url, selector, label, text, tag } = picked.element;
+                onWatchPart({ url, selector, part: (label || text || tag).slice(0, 60) });
+                stopPicking();
+              }}
+            >
+              <Eye size={13} aria-hidden="true" />
+              {t("盯着这一块")}
+            </button>
+            {picked.element.more && (
+              <button type="button" disabled={busy} onClick={() => void look(picked.at, picked.up + 1)}>
+                <Maximize2 size={13} aria-hidden="true" />
+                {t("选大一圈")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {actionError && <p className="computer-error">{actionError}</p>}
     </div>
   );

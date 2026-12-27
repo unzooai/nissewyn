@@ -43,6 +43,12 @@ pub enum Watch {
         url: String,
         #[serde(default = "default_every")]
         every_minutes: u32,
+        /// Only this part of the page: a CSS selector the person picked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        /// What that part is called, for the console to show.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
     },
     Folder {
         path: String,
@@ -135,7 +141,10 @@ impl Watch {
     /// the first look.
     pub fn check(&self) -> Result<()> {
         match self {
-            Watch::Web { url, every_minutes } => {
+            Watch::Web { url, every_minutes, selector, .. } => {
+                if let Some(selector) = selector {
+                    super::page_pick::check_selector(selector)?;
+                }
                 let url = url.trim();
                 if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2000 {
                     bail!("a watched page is an http(s) address: {url}");
@@ -197,6 +206,94 @@ struct Seen {
     upcoming: Vec<Upcoming>,
     #[serde(default)]
     fired: Vec<(String, DateTime<Utc>)>,
+    /// A change no run has taken up yet: kept until one has, over a restart
+    /// or a day's limit, so it is not lost.
+    #[serde(default)]
+    pending: Option<Pending>,
+    /// Changes a first look found nothing in, newest last.
+    #[serde(default)]
+    skipped: Vec<Skipped>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub what: String,
+    pub at: DateTime<Utc>,
+    /// Looked at already, and it is worth a run.
+    #[serde(default)]
+    pub judged: bool,
+    #[serde(default)]
+    pub tries: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub at: DateTime<Utc>,
+    pub what: String,
+    pub why: String,
+}
+
+const MAX_SKIPPED: usize = 20;
+/// A run that does not start is tried this often.
+const MAX_TRIES: u32 = 5;
+
+fn found(seen: &mut Seen, told: &Option<String>, now: DateTime<Utc>) {
+    if let Some(what) = told {
+        seen.pending = Some(Pending { what: what.clone(), at: now, judged: false, tries: 0 });
+    }
+}
+
+pub fn pending(task: &str, watch: &Watch) -> Option<Pending> {
+    load(task, watch).pending
+}
+
+/// A run took the change up.
+pub fn settled(task: &str, watch: &Watch) {
+    let mut seen = load(task, watch);
+    if seen.pending.take().is_some() {
+        keep(task, &seen);
+    }
+}
+
+/// It is worth a run.
+pub fn judged(task: &str, watch: &Watch) {
+    let mut seen = load(task, watch);
+    if let Some(pending) = &mut seen.pending {
+        pending.judged = true;
+        keep(task, &seen);
+    }
+}
+
+/// It is not: put aside where the person can see it.
+pub fn skip(task: &str, watch: &Watch, why: &str) {
+    let mut seen = load(task, watch);
+    if let Some(pending) = seen.pending.take() {
+        seen.skipped.push(Skipped { at: pending.at, what: pending.what, why: why.to_string() });
+        let over = seen.skipped.len().saturating_sub(MAX_SKIPPED);
+        seen.skipped.drain(..over);
+        keep(task, &seen);
+    }
+}
+
+/// The run for it did not start.
+pub fn not_started(task: &str, watch: &Watch, why: &str) {
+    let mut seen = load(task, watch);
+    let Some(pending) = &mut seen.pending else { return };
+    pending.tries += 1;
+    if pending.tries >= MAX_TRIES {
+        seen.pending = None;
+        seen.error = Some(format!("the run for a change did not start: {why}"));
+    }
+    keep(task, &seen);
+}
+
+/// A skipped change, taken back to be run after all.
+pub fn unskip(task: &str, watch: &Watch, at: DateTime<Utc>) -> Option<Skipped> {
+    let mut seen = load(task, watch);
+    let place = seen.skipped.iter().position(|s| s.at == at)?;
+    let skipped = seen.skipped.remove(place);
+    keep(task, &seen);
+    Some(skipped)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -248,7 +345,7 @@ pub fn forget(task: &str) {
 /// When the watch last looked and what went wrong, for the console.
 pub fn status(task: &str, watch: &Watch) -> Value {
     let seen = load(task, watch);
-    json!({"checked_at": seen.checked_at, "error": seen.error})
+    json!({"checked_at": seen.checked_at, "error": seen.error, "skipped": seen.skipped})
 }
 
 /// Look, if it is time to. What changed, in words for the agent, when it
@@ -257,12 +354,12 @@ pub fn status(task: &str, watch: &Watch) -> Value {
 pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<String> {
     let mut seen = load(task, watch);
     match watch {
-        Watch::Web { url, every_minutes } => {
+        Watch::Web { url, every_minutes, selector, .. } => {
             if seen.checked_at.is_some_and(|at| now < at + chrono::Duration::minutes(i64::from(*every_minutes))) {
                 return None;
             }
             seen.checked_at = Some(now);
-            let text = super::browser::watch_profile(profile).and_then(|profile| super::browser::page_text(&profile, url.trim()));
+            let text = super::browser::watch_profile(profile).and_then(|profile| super::browser::page_text(&profile, url.trim(), selector.as_deref()));
             let told = match text {
                 Err(error) => {
                     seen.error = Some(format!("{error:#}"));
@@ -281,6 +378,7 @@ pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<
                     told
                 }
             };
+            found(&mut seen, &told, now);
             keep(task, &seen);
             told
         }
@@ -293,16 +391,16 @@ pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<
             };
             let base = last_run_ended.map_or(since, |ended| ended.max(since));
             let root = Path::new(path.trim());
-            let mut found = Vec::new();
+            let mut files = Vec::new();
             let mut visited = 0;
-            changed_files(root, root, base, 0, &mut visited, &mut found);
+            changed_files(root, root, base, 0, &mut visited, &mut files);
             if !root.is_dir() {
                 seen.error = Some(format!("not a folder: {path}"));
                 seen.checked_at = Some(now);
                 keep(task, &seen);
                 return None;
             }
-            let Some(newest) = found.iter().map(|(_, at)| *at).max() else {
+            let Some(newest) = files.iter().map(|(_, at)| *at).max() else {
                 if seen.error.take().is_some() {
                     keep(task, &seen);
                 }
@@ -311,12 +409,14 @@ pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<
             if newest > now - chrono::Duration::seconds(SETTLE_SECS) {
                 return None;
             }
-            found.sort_by(|a, b| b.1.cmp(&a.1));
+            files.sort_by(|a, b| b.1.cmp(&a.1));
             seen.since = Some(newest);
             seen.checked_at = Some(now);
             seen.error = None;
+            let told = Some(folder_changed(path.trim(), &files));
+            found(&mut seen, &told, now);
             keep(task, &seen);
-            Some(folder_changed(path.trim(), &found))
+            told
         }
         Watch::Mail { address, host, port, filter } => {
             if seen.checked_at.is_some_and(|at| now < at + chrono::Duration::minutes(MAIL_EVERY_MINUTES)) {
@@ -341,6 +441,7 @@ pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<
                     (!first && !wanted.is_empty()).then(|| mail_arrived(address.trim(), &wanted))
                 }
             };
+            found(&mut seen, &told, now);
             keep(task, &seen);
             told
         }
@@ -378,10 +479,12 @@ pub fn changed(task: &str, watch: &Watch, profile: &str, last_run_ended: Option<
             for event in &due {
                 seen.fired.push((event.key.clone(), event.start));
             }
-            if stale || !due.is_empty() {
+            let told = (!due.is_empty()).then(|| events_soon(&due, now));
+            found(&mut seen, &told, now);
+            if stale || told.is_some() {
                 keep(task, &seen);
             }
-            (!due.is_empty()).then(|| events_soon(&due, now))
+            told
         }
     }
 }
@@ -534,6 +637,10 @@ fn changed_files(root: &Path, dir: &Path, after: DateTime<Utc>, depth: usize, vi
 mod tests {
     use super::*;
 
+    fn web(url: &str, every_minutes: u32, selector: Option<&str>) -> Watch {
+        Watch::Web { url: url.into(), every_minutes, selector: selector.map(str::to_string), part: None }
+    }
+
     #[test]
     fn a_page_changes_by_its_lines_not_its_spacing() {
         let before = page_lines("Price: 10\n\n  In   stock \nFooter");
@@ -585,12 +692,15 @@ mod tests {
 
     #[test]
     fn a_watch_that_cannot_work_is_refused_when_set() {
-        assert!(Watch::Web { url: "file:///c:/x".into(), every_minutes: 30 }.check().is_err());
-        assert!(Watch::Web { url: "https://example.com".into(), every_minutes: 1 }.check().is_err());
-        assert!(Watch::Web { url: "https://example.com".into(), every_minutes: 30 }.check().is_ok());
+        assert!(web("file:///c:/x", 30, None).check().is_err());
+        assert!(web("https://example.com", 1, None).check().is_err());
+        assert!(web("https://example.com", 30, None).check().is_ok());
+        assert!(web("https://example.com", 30, Some("#price")).check().is_ok());
+        assert!(web("https://example.com", 30, Some(" ")).check().is_err());
+        assert!(!web("https://example.com", 30, None).key().contains("selector"), "an earlier watch keeps what it has seen");
         assert!(Watch::Folder { path: "Z:\\no\\such\\folder\\here".into() }.check().is_err());
         let parsed: Watch = serde_json::from_value(json!({"kind": "web", "url": "https://example.com"})).unwrap();
-        assert_eq!(parsed, Watch::Web { url: "https://example.com".into(), every_minutes: 30 });
+        assert_eq!(parsed, web("https://example.com", 30, None));
     }
 
     #[test]
@@ -611,6 +721,15 @@ mod tests {
         let later = Utc::now() + chrono::Duration::seconds(SETTLE_SECS + 1);
         let told = changed(&task, &watch, "", None, later).expect("a new file starts a run");
         assert!(told.contains("invoice.pdf"), "{told}");
+        // Kept until a run has taken it up, or it was looked at and put aside.
+        assert_eq!(pending(&task, &watch).unwrap().what, told);
+        judged(&task, &watch);
+        assert!(pending(&task, &watch).unwrap().judged);
+        skip(&task, &watch, "an advert");
+        assert_eq!(pending(&task, &watch), None);
+        assert_eq!(status(&task, &watch)["skipped"][0]["why"], "an advert");
+        assert_eq!(unskip(&task, &watch, later).unwrap().what, told);
+        assert!(unskip(&task, &watch, later).is_none());
         // Told once.
         assert_eq!(changed(&task, &watch, "", None, later), None);
         // What a run writes there does not start the next.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { explainRuntime } from "../.test-build/runtime-more.mjs";
 import {
   mergeRuntimeArtifacts,
   mergeRuntimeTasks,
@@ -41,6 +42,23 @@ test("推给运行时的：提示词、计划、暂停；运行记录不推", ()
   assert.equal(toRuntimePut({ ...task, status: "已暂停" }).paused, true);
   assert.deepEqual(scheduleOf({ ...task, schedule: "每天", scheduleTime: undefined }), { kind: "daily", time: "09:00" });
   assert.equal(scheduleOf({ ...task, schedule: "仅运行一次" }), null);
+});
+
+test("只看网页的一块、先看一眼、自己的副本、工作区：两边对得上", () => {
+  const plan = { watch: { kind: "web", url: "https://example.com/", everyMinutes: 30, selector: "#price", part: "价格" }, triage: true, isolate: true, space: "work" };
+  const put = toRuntimePut({ ...task, ...plan });
+  assert.deepEqual(put.watch, { kind: "web", url: "https://example.com/", every_minutes: 30, selector: "#price", part: "价格" });
+  assert.deepEqual([put.triage, put.isolate, put.space], [true, true, "work"]);
+  const back = planFromRuntime(put);
+  assert.deepEqual([back.watch, back.triage, back.isolate, back.space], [plan.watch, true, true, "work"]);
+  const plain = toRuntimePut(task);
+  assert.deepEqual([plain.triage, plain.isolate, plain.space], [false, false, ""], "leaving a space is said, not left out");
+});
+
+test("运行时用代号说的原因换成人话，别的原样", () => {
+  assert.match(explainRuntime("[daily_limit] tokens"), /token limit/);
+  assert.match(explainRuntime("the run was refused: [space_not_trusted] Work"), /“Work”/);
+  assert.equal(explainRuntime("disk full"), "disk full");
 });
 
 test("工作日、每隔、定时一次；有变化就运行；长期负责的帮手", () => {
