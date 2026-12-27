@@ -1,6 +1,6 @@
 [package]
 name = "nissewyn"
-version = "0.1.17"
+version = "0.1.18"
 description = "Nissewyn — the desktop client"
 edition = "2021"
 license = "BUSL-1.1"
@@ -52,3 +52,5 @@ lto = true
 [target."cfg(windows)".dependencies]
 # The Run key for start-at-sign-in, through the registry API.
 winreg = "0.10"
+# The taskbar shortcut's icon (src/pinned.rs); the version Tauri uses.
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }

@@ -28174,11 +28174,14 @@ body {
 .dev-talk > .link-button { align-self: flex-start; font-size: 12px; }
 .dev-talk .dev-row { flex-wrap: nowrap; align-items: flex-end; }
 .dev-talk textarea { flex: 1; min-width: 0; padding: 9px 11px; border: 1px solid var(--clarity-line); border-radius: 10px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 14px; }
-.dev-talk-lines { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+.dev-talk-lines { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
 .dev-said { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; max-width: 88%; font-size: 13px; line-height: 1.55; }
 .dev-said.is-mine { align-self: flex-end; }
 .dev-said p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dev-said.is-mine > p:first-child { padding: 7px 11px; border-radius: 12px; background: var(--clarity-blue-soft); }
+.dev-talk-state { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--clarity-line); }
+.dev-talk .dev-talk-state .dev-row { flex-wrap: wrap; align-items: center; }
+.dev-talk-state .dev-item-status { margin-right: auto; }
 .dev-did { color: var(--clarity-soft); }
 .dev-did.is-asking { color: var(--clarity-ink); }
 .dev-did.is-refused { color: var(--clarity-red); }

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 mod org;
+#[cfg(windows)]
+mod pinned;
 mod release;
 mod service;
 
@@ -672,6 +674,8 @@ fn main() {
         .manage(Connection(Mutex::new(None)))
         .manage(org_state())
         .setup(|_| {
+            #[cfg(windows)]
+            pinned::mend();
             // Start the Core while the window is still painting.
             std::thread::spawn(|| {
                 if let Err(error) = ensure_core() {

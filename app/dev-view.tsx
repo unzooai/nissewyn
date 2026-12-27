@@ -15,11 +15,13 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DevFindings } from "./dev-findings";
 import { locale, t } from "./i18n";
 import { inDesktopApp, pickFolder } from "./lib/core-connection";
 import {
+  checkText,
+  currentTalk,
   devErrorText,
   devNoteText,
   didText,
@@ -65,6 +67,8 @@ function statusLabel(item: DevItem): string {
       return item.waiting ? t("等你确认") : t("智能体正在处理");
     case "checking":
       return t("正在检查和提交");
+    case "talking":
+      return item.changed > 0 ? t("改了 {count} 个文件，等你说下一步", { count: item.changed }) : t("等你说下一步");
     case "held":
       return t("要你看一眼");
     case "failed":
@@ -74,11 +78,13 @@ function statusLabel(item: DevItem): string {
     case "pr":
       return t("草稿 PR #{number}", { number: item.pr ?? "" });
     case "done":
+      if (item.ended === "closed") return t("Issue 已经关闭");
+      if (item.ended === "found") return t("代码里已经有了");
       return item.pr ? t("已合并") : t("做完了");
     case "dismissed":
       return t("不做");
     default:
-      return t("待选");
+      return checkText(item.check) || t("待选");
   }
 }
 
@@ -91,10 +97,12 @@ function when(at: string | null | undefined): string {
 /**
  * 开发维护：替你看着几个代码项目。
  *
- * 按时间表收集 GitHub 上的 Issue，加上你粘贴进来的群聊反馈，整理成清单；你勾选要做的，智能体
- * 在单独的工作副本里改，测试通过后开草稿 PR。合并永远由你来点。
+ * 最上面是和开发智能体的对话：它在单独的副本里读代码、改代码，记得前面说过的，改动由你决定
+ * 什么时候开 PR。
  *
- * 也可以直接对项目说要做什么；到了设定的时间，它会自己开始做你点过头的那些。
+ * 下面是清单：按时间表收集 GitHub 上的 Issue，加上你粘贴进来的群聊反馈，整理好，再对照代码把
+ * 已经做完的挑出来；你勾选要做的，或者到了设定的时间，智能体各自去做，测试通过后开草稿 PR。
+ * 合并永远由你来点。
  */
 export function DevView({
   runtime,
@@ -155,6 +163,7 @@ export function DevView({
   const projects = board?.projects ?? [];
   const project = projects.find((p) => p.id === selected) ?? projects[0] ?? null;
   const items = useMemo(() => (board?.items ?? []).filter((i) => i.project === project?.id), [board, project?.id]);
+  const talking = currentTalk(items);
   const showAdd = adding || (board !== null && projects.length === 0);
 
   return (
@@ -279,6 +288,7 @@ export function DevView({
                   runtime={runtime}
                   busy={busy}
                   act={act}
+                  onOpenTask={onOpenTask}
                 />
                 <DevFindings
                   key={`findings-${project.id}`}
@@ -288,7 +298,16 @@ export function DevView({
                   busy={busy}
                   act={act}
                 />
-                <ItemList key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} onOpenTask={onOpenTask} />
+                <ItemList
+                  key={project.id}
+                  project={project}
+                  // 正在对话里做的，上面已经有了。
+                  items={items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status))}
+                  runtime={runtime}
+                  busy={busy}
+                  act={act}
+                  onOpenTask={onOpenTask}
+                />
               </>
             ) : (
               <ProjectSettings key={project.id} project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
@@ -480,6 +499,7 @@ function Talk({
   runtime,
   busy,
   act,
+  onOpenTask,
 }: {
   project: DevProject;
   talk: DevSaid[];
@@ -487,11 +507,21 @@ function Talk({
   runtime: Port;
   busy: boolean;
   act: Act;
+  onOpenTask: (taskId: string) => void;
 }) {
   const [text, setText] = useState("");
   const [all, setAll] = useState(false);
-  const shown = all ? talk : talk.slice(-4);
+  const lines = useRef<HTMLDivElement>(null);
+  const shown = all ? talk : talk.slice(-6);
+  const last = talk.at(-1)?.id;
+  const current = currentTalk(items);
   const decide = (id: string, yes: boolean) => void act(() => runtime.devPost("say/decide", { id, yes }));
+
+  // 来了新的一句，就看着它。
+  useEffect(() => {
+    const box = lines.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [last]);
 
   async function send() {
     const words = text.trim();
@@ -500,17 +530,18 @@ function Talk({
   }
 
   return (
-    <section className="dev-talk" aria-label={t("对项目说")}>
-      {talk.length > 4 ? (
+    <section className="dev-talk" aria-label={t("一起开发")}>
+      {talk.length > 6 ? (
         <button type="button" className="link-button" onClick={() => setAll(!all)}>
-          {all ? t("只看最近的") : t("更早的 {count} 条", { count: talk.length - 4 })}
+          {all ? t("只看最近的") : t("更早的 {count} 条", { count: talk.length - 6 })}
         </button>
       ) : null}
       {shown.length > 0 ? (
-        <div className="dev-talk-lines" aria-live="polite">
+        <div className="dev-talk-lines" aria-live="polite" ref={lines}>
           {shown.map((said) => (
             <div key={said.id} className={`dev-said${said.mine ? " is-mine" : ""}`}>
-              {said.text ? <p>{said.text}</p> : null}
+              {said.text ? said.item ? <MarkdownView text={said.text} /> : <p>{said.text}</p> : null}
+              {said.item && said.error ? <p className="dev-did is-refused">{devNoteText(said.error)}</p> : null}
               {said.did.map((did, index) => {
                 const now = items.find((item) => item.id === did.item);
                 return (
@@ -536,7 +567,7 @@ function Talk({
                   {said.error ? <p className="dev-did is-refused">{devNoteText(said.error)}</p> : null}
                   <span className="dev-row">
                     <button type="button" className="dev-button" disabled={busy} onClick={() => decide(said.id, true)}>
-                      {t("直接当成一项工作开始做")}
+                      {t("交给开发智能体")}
                     </button>
                     <button type="button" className="dev-button" disabled={busy} onClick={() => decide(said.id, false)}>
                       {t("算了")}
@@ -547,6 +578,9 @@ function Talk({
             </div>
           ))}
         </div>
+      ) : null}
+      {current ? (
+        <TalkState key={current.id} project={project} item={current} runtime={runtime} busy={busy} act={act} onOpenTask={onOpenTask} />
       ) : null}
       <form
         className="dev-row"
@@ -567,16 +601,158 @@ function Talk({
               void send();
             }
           }}
-          placeholder={t("直接说要做什么，比如「修一下导出乱码」「现在进展怎样」「先做登录那个」")}
-          aria-label={t("对项目说")}
+          placeholder={
+            current?.status === "working"
+              ? t("它在做，也可以接着说，做完手上这一轮就看")
+              : t("一起开发：问代码、说想法、让它改，比如「导出为什么乱码？先说说打算怎么修」")
+          }
+          aria-label={t("一起开发")}
         />
         <button type="submit" className="dev-button is-primary" disabled={busy || project.preparing || !text.trim()}>
           <Send size={13} aria-hidden="true" />
           {t("发送")}
         </button>
       </form>
-      <span className="plugins-hint">{t("要做的事马上排队开始。你的原话会写进 PR，仓库公开的话谁都能看到。")}</span>
+      <span className="plugins-hint">
+        {t("它在单独的副本里读代码、改代码，记得前面说过的；改动由你决定什么时候交出去。也可以问「现在进展怎样」，或者说「先做登录那个」。")}
+      </span>
     </section>
+  );
+}
+
+/** 对话做到哪了，和改动怎么交出去。 */
+function TalkState({
+  project,
+  item,
+  runtime,
+  busy,
+  act,
+  onOpenTask,
+}: {
+  project: DevProject;
+  item: DevItem;
+  runtime: Port;
+  busy: boolean;
+  act: Act;
+  onOpenTask: (taskId: string) => void;
+}) {
+  const [diff, setDiff] = useState<Diff | null>(null);
+  const [handing, setHanding] = useState<{ title: string; brief: string } | null>(null);
+  const send = (action: DevAction, more: Record<string, unknown> = {}, done?: string) =>
+    act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
+  const resting = item.status === "talking";
+  const changed = resting && item.changed > 0;
+  const handOver = item.pr ? t("更新 PR") : project.repo ? t("开草稿 PR…") : t("提交到分支…");
+
+  async function toggleDiff() {
+    if (diff) {
+      setDiff(null);
+      return;
+    }
+    await act(async () => setDiff(diffOf(await runtime.devPost("diff", { id: item.id }))));
+  }
+
+  return (
+    <div className="dev-talk-state">
+      <div className="dev-row">
+        <span className="dev-item-status">{statusLabel(item)}</span>
+        {item.more ? <span className="plugins-hint">{t("你后来说的，它做完这一轮就看")}</span> : null}
+        {item.status === "working" ? (
+          <>
+            <button type="button" className={`dev-button${item.waiting ? " is-primary" : ""}`} onClick={() => onOpenTask(item.task)}>
+              <MessageSquare size={13} aria-hidden="true" />
+              {item.waiting ? t("去看它要做什么") : t("看它在做什么")}
+            </button>
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("stop")}>
+              {t("停下")}
+            </button>
+          </>
+        ) : null}
+        {changed ? (
+          <>
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void toggleDiff()}>
+              {diff ? t("收起改动") : t("看改动")}
+            </button>
+            {handing ? null : (
+              <button
+                type="button"
+                className="dev-button is-primary"
+                disabled={busy}
+                onClick={() => (item.pr ? void send("check", {}, t("正在检查和提交")) : setHanding({ title: item.title, brief: item.brief }))}
+              >
+                <GitPullRequest size={13} aria-hidden="true" />
+                {handOver}
+              </button>
+            )}
+          </>
+        ) : null}
+        {item.url ? (
+          <a className="dev-button" href={item.url} target="_blank" rel="noreferrer">
+            <ExternalLink size={13} aria-hidden="true" />
+            {item.pr ? t("打开 PR") : t("去 GitHub 开 PR")}
+          </a>
+        ) : null}
+        {item.status === "working" || item.status === "queued" ? null : (
+          <button
+            type="button"
+            className="dev-button"
+            disabled={busy}
+            title={t("下一句开始一段新的对话。这一段有改动的会留在下面的清单里。")}
+            onClick={() => void act(() => runtime.devPost("topic", { project: project.id }), t("好，说新的吧"))}
+          >
+            {t("换个话题")}
+          </button>
+        )}
+      </div>
+      {handing ? (
+        <form
+          className="dev-item-body"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const ok = await act(async () => {
+              await runtime.devPost("item", { id: item.id, action: "save", ...handing });
+              await runtime.devPost("item", { id: item.id, action: "check" });
+            }, t("正在检查和提交"));
+            if (ok) setHanding(null);
+          }}
+        >
+          <span className="plugins-hint">{t("标题和说明会写进 PR，仓库公开的话谁都能看到。")}</span>
+          <input value={handing.title} onChange={(e) => setHanding({ ...handing, title: e.target.value })} aria-label={t("标题")} />
+          <textarea rows={4} value={handing.brief} onChange={(e) => setHanding({ ...handing, brief: e.target.value })} aria-label={t("说明")} />
+          <div className="dev-row">
+            <button type="submit" className="dev-button is-primary" disabled={busy || !handing.title.trim()}>
+              {t("检查并提交")}
+            </button>
+            <button type="button" className="dev-button" onClick={() => setHanding(null)}>
+              {t("取消")}
+            </button>
+          </div>
+        </form>
+      ) : null}
+      {diff && changed ? <DiffView diff={diff} /> : null}
+    </div>
+  );
+}
+
+type Diff = { text: string; truncated: boolean };
+
+function diffOf(got: Record<string, unknown>): Diff {
+  return { text: String(got.diff ?? ""), truncated: got.truncated === true };
+}
+
+function DiffView({ diff }: { diff: Diff }) {
+  return (
+    <>
+      <pre className="dev-diff">
+        {diff.text.split("\n").map((line, index) => (
+          <span key={index} className={line.startsWith("+") ? "is-added" : line.startsWith("-") ? "is-removed" : undefined}>
+            {line}
+            {"\n"}
+          </span>
+        ))}
+      </pre>
+      {diff.truncated ? <p className="plugins-hint">{t("改动太长，只显示前面一部分。")}</p> : null}
+    </>
   );
 }
 
@@ -754,7 +930,7 @@ function ItemCard({
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<{ title: string; brief: string } | null>(null);
   const [revising, setRevising] = useState<string | null>(null);
-  const [diff, setDiff] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [diff, setDiff] = useState<Diff | null>(null);
   const actions = itemActions(item);
   const can = (action: DevAction) => actions.includes(action);
   const answered = item.status === "held" && Boolean(item.reply) && item.holds.some((hold) => hold.code === "no_change");
@@ -767,8 +943,7 @@ function ItemCard({
       return;
     }
     await act(async () => {
-      const got = await runtime.devPost("diff", { id: item.id });
-      setDiff({ text: String(got.diff ?? ""), truncated: got.truncated === true });
+      setDiff(diffOf(await runtime.devPost("diff", { id: item.id })));
     });
   }
 
@@ -793,6 +968,8 @@ function ItemCard({
           {devNoteText(hold)}
         </p>
       ))}
+
+      {item.more ? <p className="dev-item-why">{t("你插的话，它做完这一轮就看：{words}", { words: item.more })}</p> : null}
 
       {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
       {answered ? <MarkdownView className="dev-answer" text={item.reply} /> : null}
@@ -858,7 +1035,7 @@ function ItemCard({
           className="dev-item-body"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (await send("revise", { say: revising }, t("交回给智能体了"))) setRevising(null);
+            if (await send("revise", { say: revising }, item.status === "working" ? t("它做完手上这一轮就看") : t("交回给智能体了"))) setRevising(null);
           }}
         >
           <textarea
@@ -880,19 +1057,7 @@ function ItemCard({
         </form>
       ) : null}
 
-      {diff ? (
-        <>
-          <pre className="dev-diff">
-            {diff.text.split("\n").map((line, index) => (
-              <span key={index} className={line.startsWith("+") ? "is-added" : line.startsWith("-") ? "is-removed" : undefined}>
-                {line}
-                {"\n"}
-              </span>
-            ))}
-          </pre>
-          {diff.truncated ? <p className="plugins-hint">{t("改动太长，只显示前面一部分。")}</p> : null}
-        </>
-      ) : null}
+      {diff ? <DiffView diff={diff} /> : null}
 
       {!editing && revising === null ? (
         <div className="dev-row dev-item-actions">
@@ -925,7 +1090,7 @@ function ItemCard({
           ) : null}
           {can("revise") ? (
             <button type="button" className="dev-button" onClick={() => setRevising("")}>
-              {t("再改一下…")}
+              {item.status === "working" ? t("插一句…") : t("再改一下…")}
             </button>
           ) : null}
           {can("push") ? (
@@ -942,7 +1107,7 @@ function ItemCard({
           ) : null}
           {can("check") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("check")}>
-              {t("重新检查并提交")}
+              {item.status === "talking" ? t("检查并提交") : t("重新检查并提交")}
             </button>
           ) : null}
           {can("save") ? (
@@ -1050,7 +1215,7 @@ function ProjectSettings({
   const [reader, setReader] = useState(project.reader);
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
-  const [tidy, setTidy] = useState<DevTidy>(project.tidy);
+  const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
 
   useEffect(() => {
     if (!project.repo || !connected) return;
@@ -1104,20 +1269,18 @@ function ProjectSettings({
               <span className="plugins-hint">{t("只收集和整理，不会自己开始改代码。")}</span>
             </div>
           ) : null}
-          {project.repo ? (
-            <label className="plugins-setting">
-              <span className="plugins-setting-label">{t("做完的 Issue")}</span>
+          <label className="plugins-setting">
+              <span className="plugins-setting-label">{t("已经做完的")}</span>
               <select value={tidy} onChange={(e) => setTidy(e.target.value as DevTidy)}>
-                <option value="">{t("不自动检查，我自己点")}</option>
                 <option value="tell">{t("自动检查，列出来等我定")}</option>
-                <option value="mark">{t("自动检查，做完的打上标签")}</option>
-                <option value="close">{t("自动检查，我写的直接关闭，别人写的打标签")}</option>
+                {project.repo ? <option value="mark">{t("自动检查，做完的打上标签")}</option> : null}
+                {project.repo ? <option value="close">{t("自动检查，我写的直接关闭，别人写的打标签")}</option> : null}
+                <option value="off">{t("不自动检查，我自己点")}</option>
               </select>
               <span className="plugins-hint">
-                {t("跟着自动收集或自动开工一起检查。每一点都在代码里对到了才算做完，关闭时会留言说明在哪。标签是 implemented。PR 从不自动关闭。")}
+                {t("每次收集后，拿清单和开着的 Issue 对照最新代码。每一点都在代码里对到了才算做完；关闭 Issue 时会留言说明在哪，标签是 implemented。PR 从不自动关闭。")}
               </span>
             </label>
-          ) : null}
           <div className="plugins-setting">
             <span className="plugins-setting-label">{t("自动开工")}</span>
             <WhenPicker label={t("自动开工")} off={t("不自动，我自己点")} plan={auto} onChange={setAuto} />

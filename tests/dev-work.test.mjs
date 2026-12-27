@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, needsYou } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
 test("每一项只在一组里出现一次", () => {
-  const statuses = ["listed", "queued", "working", "checking", "held", "branch", "pr", "failed", "dismissed", "done"];
+  const statuses = ["listed", "queued", "working", "checking", "talking", "held", "branch", "pr", "failed", "dismissed", "done"];
   const items = statuses.map((status) => item(status, status));
   items.push(item("asks", "working", { waiting: true }), item("urgent", "listed", { urgent: true }));
   const groups = groupItems(items);
@@ -55,4 +55,20 @@ test("做完的和没用的 PR 等人定，其余收着；定过的不再问", (
   assert.match(findingText(f(1, "issue", "partly", { points: [{ met: true }, { met: false }] })), /1\/2/);
   assert.match(devErrorText(new Error("note:changed_since:#5")), /#5/);
   assert.match(didText({ what: "check", state: "refused", why: "W" }), /W/);
+});
+
+test("代码里已经有了的不留在待选里；没做完的写明做到哪", () => {
+  const check = (verdict, more = {}) => ({ state: "", verdict, met: 1, all: 3, ...more });
+  const groups = groupItems([item("a", "listed", { check: check("done") }), item("b", "listed", { check: check("partly") }), item("c", "listed")]);
+  assert.deepEqual(groups.listed.map((i) => i.id), ["b", "c"]);
+  assert.match(checkText(check("partly")), /1\/3/);
+  assert.ok(checkText(check("", { state: "waiting" })) && !checkText(null) && !checkText(check("")));
+});
+
+test("说的话交给还没说完的那一段；做着的也能插话", () => {
+  const talk = (id, more) => item(id, "talking", { talk: true, topic_over: false, ...more });
+  assert.equal(currentTalk([talk("a"), talk("b"), talk("c", { topic_over: true }), item("d", "listed")]).id, "b");
+  assert.equal(currentTalk([talk("a", { status: "done" })]), null);
+  assert.ok(itemActions(item("x", "working")).includes("revise"));
+  assert.ok(itemActions(talk("x", { worktree: "w" })).includes("check"));
 });
