@@ -256,11 +256,17 @@ export const enPage20: Record<string, string> = {
   "代码项目": "Projects",
   "除了界面还要能怎么用": "Ways to use it besides the interface",
   "命令行（CLI）": "Command line (CLI)",
-  "勾上后，加新功能时要同时补上这些接口，审查也看这一条。游戏、展示网页一般不需要。": "When ticked, a new feature has to be reachable there too, and the review looks for it. Games and simple web pages rarely need it.",
+  "勾上后，加新功能时要同时能从这里用，审查也看这一条。项目里还没有的接口，先单独加一个目标把它做出来。游戏、展示网页一般不需要。": "When ticked, a new feature has to be reachable there too, and the review looks for it. If the project does not have one yet, add a goal of its own to build it. Games and simple web pages rarely need it.",
   "删除文件": "delete a file",
   "建议有": "Recommended",
   "有测试命令": "Has a test command",
   "测试通过": "Tests pass",
   "改动要你看一眼": "A change needs your look",
   "这条命令在这台电脑上跑不起来。装好它，或者在设置里改掉：{detail}": "This command cannot run on this computer. Install it, or change it in Settings: {detail}",
+  "你的 Unzoo 套餐里 {max} 个身份已经用满，建不了智能体的专用身份。可以选一个现有身份给它用（它会用里面已登录的账号），或者升级 Unzoo。不用浏览器的事照样能做。":
+    "All {max} profiles of your Unzoo plan are in use, so the agent's own profile can't be created. Choose an existing profile for it (it will use the accounts signed in there), or upgrade Unzoo. Work that doesn't need a browser still runs.",
+  "Unzoo 身份用了 {used}/{max} 个。": "{used} of {max} Unzoo profiles in use. ",
+  "已备份 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。": "Backed up {length} tasks, {length2} results and {length4} activity records.",
+  "已从“{fileName}”恢复 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。":
+    "Restored {length} tasks, {length2} results and {length4} activity records from “{fileName}”.",
 };

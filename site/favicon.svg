@@ -1,11 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <title>Nissewyn</title>
   <!-- For 48 px and below: no star, no shading, a bigger nose. -->
-  <rect width="1024" height="1024" rx="228" fill="#1B2B4B"/>
-  <g transform="translate(512 512) scale(1.13) translate(-512 -532)">
-    <path d="M272 606 C258 770 416 822 512 930 C608 822 766 770 752 606 Z" fill="#F8F3E9"/>
-    <path d="M256 600 C292 470 356 322 452 232 C532 157 650 128 730 170 C778 196 772 258 720 264 C672 270 650 300 656 352 C664 424 716 508 768 600 Z" fill="#E5483B"/>
-    <path d="M254 622 Q512 548 770 622" fill="none" stroke="#C7362B" stroke-width="92" stroke-linecap="round"/>
-    <circle cx="512" cy="664" r="80" fill="#F4AE8E"/>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2A4170"/><stop offset="1" stop-color="#15223F"/></linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#night)"/>
+  <g transform="translate(512 512) scale(1.16) translate(-512 -540)">
+    <path d="M280 600 C262 716 300 800 380 858 C432 896 484 906 526 946 C532 908 566 890 612 862 C712 802 764 716 744 600 Z" fill="#FBF6EC"/>
+    <path d="M286 588 C312 456 372 318 470 226 C552 150 668 128 744 180 C792 214 786 282 732 292 C684 300 664 332 672 386 C682 456 716 520 744 588 Z" fill="#E84A3C"/>
+    <path d="M238 604 C238 566 262 548 300 540 C440 512 584 512 724 540 C762 548 786 566 786 604 C786 642 756 656 720 648 C582 620 442 620 304 648 C268 656 238 642 238 604 Z" fill="#FF7F6E"/>
+    <ellipse cx="512" cy="676" rx="88" ry="80" fill="#F3A987"/>
   </g>
 </svg>

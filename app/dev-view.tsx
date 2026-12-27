@@ -388,6 +388,7 @@ export function DevView({
                 />
                 <MoreSettings key={`more-${project.id}`} project={project} agents={board.agents ?? []} runtime={runtime} busy={busy} act={act} />
                 <ProfileSettings key={`profile-${project.id}`} project={project} platforms={board.platforms ?? []} runtime={runtime} busy={busy} act={act} />
+                <RemoveProject project={project} runtime={runtime} busy={busy} act={act} />
               </>
             )}
           </>
@@ -1449,25 +1450,31 @@ function ProjectSettings({
           </button>
         </div>
       </section>
-      <section className="plugins-card">
-        <p className="plugins-about">
-          <span>{t("位置")}</span>
-          <code>{project.path}</code>
-        </p>
-        <button
-          type="button"
-          className="dev-button dev-cancel"
-          disabled={busy}
-          onClick={() => {
-            if (window.confirm(t("从 Nissewyn 移除 {name}？它的清单和工作副本会删掉，你的文件夹和 GitHub 上的都不动。", { name: project.name }))) {
-              void act(() => runtime.devPost("project/remove", { id: project.id }), t("{name} 已移除", { name: project.name }));
-            }
-          }}
-        >
-          <Trash2 size={14} aria-hidden="true" />
-          {t("移除")}
-        </button>
-      </section>
     </form>
+  );
+}
+
+/** Last on the page: what comes before it is set far more often. */
+function RemoveProject({ project, runtime, busy, act }: { project: DevProject; runtime: Port; busy: boolean; act: Act }) {
+  return (
+    <section className="plugins-card">
+      <p className="plugins-about">
+        <span>{t("位置")}</span>
+        <code>{project.path}</code>
+      </p>
+      <button
+        type="button"
+        className="dev-button dev-cancel"
+        disabled={busy}
+        onClick={() => {
+          if (window.confirm(t("从 Nissewyn 移除 {name}？它的清单和工作副本会删掉，你的文件夹和 GitHub 上的都不动。", { name: project.name }))) {
+            void act(() => runtime.devPost("project/remove", { id: project.id }), t("{name} 已移除", { name: project.name }));
+          }
+        }}
+      >
+        <Trash2 size={14} aria-hidden="true" />
+        {t("移除")}
+      </button>
+    </section>
   );
 }

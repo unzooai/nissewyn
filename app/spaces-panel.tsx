@@ -121,12 +121,14 @@ export function SpacesPanel({
       <div className="skills-heading">
         <span>{t("工作区")}</span>
         <h2>{t("把工作和私事分开")}</h2>
-        <button type="button" onClick={() => setDraft(empty)}>
-          {t("新建")}
-        </button>
-        <button type="button" disabled={busy} onClick={() => file?.click()}>
-          {t("导入")}
-        </button>
+        <div className="skills-heading-actions">
+          <button type="button" onClick={() => setDraft(empty)}>
+            {t("新建")}
+          </button>
+          <button type="button" disabled={busy} onClick={() => file?.click()}>
+            {t("导入")}
+          </button>
+        </div>
         <input
           ref={setFile}
           type="file"

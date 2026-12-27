@@ -1007,7 +1007,7 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
               </label>
             ))}
           </div>
-          <span className="plugins-hint">{t("勾上后，加新功能时要同时补上这些接口，审查也看这一条。游戏、展示网页一般不需要。")}</span>
+          <span className="plugins-hint">{t("勾上后，加新功能时要同时能从这里用，审查也看这一条。项目里还没有的接口，先单独加一个目标把它做出来。游戏、展示网页一般不需要。")}</span>
         </div>
         <label className="plugins-setting">
           <span className="plugins-setting-label">{t("除了测试还要过的检查")}</span>
