@@ -18,10 +18,10 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Nissewyn | Your AI helper, on your own computer",
   description:
-    "The little helper that lives in your computer: your AI gets a terminal, a browser and a place to work. It works while you sleep, and nothing leaves home.",
+    "The little helper that lives in your computer: your AI gets a terminal, a browser and a place to work. It works while you sleep, and nothing passes through our servers.",
   openGraph: {
     title: "Nissewyn | Your AI helper, on your own computer",
-    description: "The little helper that lives in your computer. It works while you sleep, and nothing leaves home.",
+    description: "The little helper that lives in your computer. It works while you sleep, and nothing passes through our servers.",
     images: [
       {
         url: "/og.png",
@@ -34,7 +34,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Nissewyn | Your AI helper, on your own computer",
-    description: "The little helper that lives in your computer. It works while you sleep, and nothing leaves home.",
+    description: "The little helper that lives in your computer. It works while you sleep, and nothing passes through our servers.",
     images: ["/og.png"],
   },
   icons: {

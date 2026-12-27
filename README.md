@@ -1,6 +1,6 @@
 # Nissewyn
 
-**The little helper that lives in your computer.** It works while you sleep, and nothing leaves home.
+**The little helper that lives in your computer.** It works while you sleep, and nothing passes through our servers.
 
 [中文](README.zh-CN.md)
 
