@@ -1160,7 +1160,9 @@ mod engine_neutral_handler_tests {
         pattern: &str,
     ) -> Result<Value> {
         let mut search = json!({});
-        for _ in 0..20 {
+        // A shell can take seconds to start on a busy computer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
             search = handler.handle(
                 ctx,
                 "screen.search",
