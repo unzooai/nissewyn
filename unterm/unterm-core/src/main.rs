@@ -222,6 +222,9 @@ fn main() -> Result<()> {
         })
         .ok();
 
+    // Uninstalled by being put in the trash, with nobody told.
+    unterm_settings::watch_program(server.running_flag());
+
     if mode == CoreMode::GuiOwned {
         let running = server.running_flag();
         let draining_to_exit = server.exit_when_idle_flag();

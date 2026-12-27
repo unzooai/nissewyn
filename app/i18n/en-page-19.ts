@@ -35,7 +35,7 @@ export const enPage19: Record<string, string> = {
   "还有 {folder}，只有后台服务的运行记录，可以一起删。": "There is also {folder}, which only holds the background service's run records. You can delete it too.",
   "{names} 的登录存在系统的凭据库里，不在这个文件夹。卸载前先在 设置 › 能力 › 连接器 里断开，就会一起删掉。": "The sign-ins for {names} are in your system's credential store, not in this folder. Disconnect them in Settings › Capabilities › Connectors before uninstalling and they are deleted.",
   "连接器的登录存在系统的凭据库里，不在这个文件夹。你现在没有连接任何服务。": "Connector sign-ins are kept in your system's credential store, not in this folder. You have no service connected now.",
-  "打开过“登录系统后在后台运行”的，卸载前先关掉。你自己的文件夹、智能体程序和 Unzoo 浏览器都不会动。": "If you turned on running in the background after sign-in, turn it off before uninstalling. Your own folders, your agent programs and Unzoo Browser are not touched.",
+  "后台服务会停下，“登录系统后在后台运行”和手机在外面用的地址也会一起撤掉。你自己的文件夹、智能体程序和 Unzoo 浏览器都不会动。": "The background service stops, and the entry that runs it after sign-in and your phone's address from away are taken back. Your own folders, your agent programs and Unzoo Browser are not touched.",
   "回到升级之前": "Go back to before an upgrade",
   "每次换版本，后台服务启动前都会先把任务和设置留一份，保留最近 5 份。新版本有问题时，可以把数据退回去；退回之前也会把现在的留一份。任务做出来的文件不受影响。": "Each time the version changes, the background service first copies your tasks and settings before it starts, and keeps the last 5 copies. If a new version causes trouble you can put the data back; what you have now is copied first. Files your tasks made are not affected.",
   "还没有留底。下次升级时会留第一份。": "No copies yet. The first is made at the next upgrade.",

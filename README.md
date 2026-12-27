@@ -83,18 +83,19 @@ Uninstalling removes the program only. What stays:
   the background service's run records. Safe to delete.
 - Connector sign-ins, in your system's credential store. Disconnect them in
   Settings › Capabilities › Connectors first and they are deleted.
-- The "run in the background after sign-in" entry, if you turned it on. Turn it
-  off before uninstalling.
 
-- The Tailscale address for your phone, if you turned on access from away. Turn
-  it off in Settings › Capabilities › Phone before uninstalling.
+Uninstalling stops the background service and takes back the "run in the
+background after sign-in" entry and the Tailscale address for your phone. On
+macOS, where uninstalling means putting the app in the trash, the service
+notices within a minute and does the same if it is running.
 
 Your own folders, your agent programs and Unzoo Browser are not touched.
 Settings › Data lists all of this with sizes.
 
 Each time the version changes, the service copies your tasks and settings aside
 before it starts (the last 5 are kept). Settings › Data can put one back. An
-older version installed over a newer one finds its own copy by itself.
+older version installed over a newer one finds its own copy by itself; on a Mac,
+restart the computer after putting an older version in place.
 
 ## Repository layout
 

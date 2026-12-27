@@ -19,6 +19,8 @@ use serde::Serialize;
 
 mod org;
 #[cfg(windows)]
+mod leaving;
+#[cfg(windows)]
 mod pinned;
 mod release;
 mod service;
@@ -92,6 +94,12 @@ fn start_core(program: &PathBuf) -> std::io::Result<()> {
     // Its folders and messages are Nissewyn's: tasks work in
     // Documents\Nissewyn\<task>, not in a folder named after the runtime.
     command.env("UNTERM_PRODUCT_NAME", "Nissewyn");
+    // macOS and Linux have no uninstaller to ask us (`leaving`): the service
+    // notices that the program is gone, and takes this along when it goes.
+    #[cfg(not(windows))]
+    if let Ok(file) = autostart_file() {
+        command.env("UNTERM_LOGIN_ITEM", file);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -662,6 +670,11 @@ fn main() {
     // from a standalone Unterm's -- in a development build too, which has
     // no product file beside it.
     std::env::set_var("UNTERM_PRODUCT_NAME", "Nissewyn");
+    // Asked by the installer, on the way out.
+    #[cfg(windows)]
+    if leaving::asked() {
+        return;
+    }
     // Started at sign-in: bring the background service up and leave, no window.
     if std::env::args().any(|arg| arg == "--background") {
         if let Err(error) = ensure_core() {
@@ -683,6 +696,16 @@ fn main() {
                 }
             });
             Ok(())
+        })
+        // The window is gone, and everything it showed is with the service. The
+        // process has been seen to linger, holding the program's file.
+        .on_window_event(|_, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    std::process::exit(0);
+                });
+            }
         })
         .invoke_handler(tauri::generate_handler![
             core_connection,

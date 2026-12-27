@@ -1,0 +1,88 @@
+# Install, upgrade, go back, crash and uninstall, on a real Windows and a real
+# Mac: tools/installer/e2e.py. When something about installing changes, and by hand.
+name: installer-e2e
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/installer-e2e.yml"
+      - "tools/installer/**"
+      - "apps/nissewyn/build-*"
+      - "apps/nissewyn/src-tauri/**"
+      - "unterm/unterm-core/**"
+      - "unterm/unterm-services/src/upgrade.rs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            unterm -> target
+            apps/nissewyn/src-tauri -> target
+      - run: npm ci
+      - name: Build this version, and the same as the next one
+        shell: pwsh
+        run: |
+          & apps\nissewyn\build-installer.ps1
+          python tools/installer/next_version.py
+          & apps\nissewyn\build-installer.ps1 -SkipRuntimeBuild -SkipInterfaceBuild
+      - name: Get the last release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.1.7 --repo ${{ github.repository }} --pattern "*x64_en-US.msi" --dir released
+      - name: Install, upgrade, go back, uninstall
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem apps\nissewyn\src-tauri\target\release\bundle\msi\Nissewyn_*_en-US.msi | Sort-Object LastWriteTime
+          python tools/installer/e2e.py --older $msi[-2] --newer $msi[-1] --released (Get-ChildItem released\*.msi)[0]
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            unterm -> target
+            apps/nissewyn/src-tauri -> target
+      - run: npm ci
+      - name: Build this version, and the same as the next one
+        run: |
+          mkdir images
+          bash apps/nissewyn/build-macos.sh
+          cp apps/nissewyn/src-tauri/target/*/release/bundle/dmg/*.dmg images/
+          python3 tools/installer/next_version.py
+          bash apps/nissewyn/build-macos.sh --skip-runtime-build --skip-interface-build
+          cp apps/nissewyn/src-tauri/target/*/release/bundle/dmg/*.dmg images/
+          ls -l images
+      - name: Install, upgrade, go back, uninstall
+        run: |
+          python3 tools/installer/e2e.py --older "$(ls images/*.dmg | sort -V | head -1)" --newer "$(ls images/*.dmg | sort -V | tail -1)"
