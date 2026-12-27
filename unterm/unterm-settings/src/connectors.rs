@@ -985,7 +985,10 @@ pub fn mcp_servers(cli: &str, only: Option<&[String]>) -> Vec<super::plugins::Mc
         .map(|e| super::plugins::McpMount {
             name: server_name(&e.id),
             command: cli.to_string(),
-            args: vec!["connector-stdio".to_string(), e.id.clone()],
+            // Each call under the session's lease on this service.
+            args: ["mcp-trim", "--provider", &format!("connector:{}", server_name(&e.id).trim_start_matches("conn_")), "--", cli, "connector-stdio", &e.id]
+                .map(str::to_string)
+                .to_vec(),
             env: Vec::new(),
         })
         .collect()

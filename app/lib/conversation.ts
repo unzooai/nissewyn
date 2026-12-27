@@ -280,6 +280,13 @@ export function lostStepText(view: InboxItem["view"]): string {
   return [view.provider, view.method].filter(Boolean).join(" · ");
 }
 
+/** 这一步碰到了工作区以外的什么。 */
+export function reachText(reach: NonNullable<RuntimeActivity["reaches_out"]>): string {
+  if (reach.kind === "identity") return t("它要用另一个浏览器身份：{target}", { target: reach.target });
+  if (reach.kind === "other_space") return t("它要动别的工作区的文件：{target}", { target: reach.target });
+  return t("这在工作区的文件夹以外：{target}", { target: reach.target });
+}
+
 export function decisionLabel(item: RuntimeActivity, live = true): string | null {
   // 智能体自带的“问用户”工具这里没有界面，运行时让它改成在回复里直接问。
   if (item.tool === "AskUserQuestion" && item.decided_by === "unterm") return t("改在回复里问你");

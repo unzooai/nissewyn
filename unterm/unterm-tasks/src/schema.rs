@@ -304,14 +304,29 @@ pub fn apply_pragmas(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Whether a file was written by a build newer than this one, which could
+/// not open it.
+pub fn is_newer_than_this_build(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    Ok(user_version(&connection)? > latest_version())
+}
+
 /// Copy the file aside before it is changed.
 ///
 /// Named for the version it is a backup *of*, so the file on disk says what
 /// it can be restored into rather than only when it was taken.
-fn back_up(path: &Path, from_version: i64) -> Result<Option<std::path::PathBuf>> {
+fn back_up(connection: &Connection, path: &Path, from_version: i64) -> Result<Option<std::path::PathBuf>> {
     if !path.exists() {
         return Ok(None);
     }
+    // The latest writes are in the write-ahead log until they are moved into
+    // the file: copied without this, the backup is of some earlier day.
+    connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .context("bring the file up to date before backing it up")?;
     let backup = path.with_file_name(format!(
         "{}.v{from_version}.backup",
         path.file_name().unwrap_or_default().to_string_lossy()
@@ -342,7 +357,7 @@ pub fn migrate(connection: &mut Connection, path: Option<&Path>) -> Result<Optio
     }
 
     let backup = match path {
-        Some(path) if current > 0 => back_up(path, current)?,
+        Some(path) if current > 0 => back_up(connection, path, current)?,
         _ => None,
     };
 
@@ -427,7 +442,7 @@ mod tests {
 
         // Now pretend a v2 exists and re-run: an established file must be
         // copied before it is touched.
-        let taken = back_up(&path, latest_version()).unwrap().expect("backup");
+        let taken = back_up(&connection, &path, latest_version()).unwrap().expect("backup");
         assert!(taken.exists(), "the backup file was not written");
         let restored = Connection::open(&taken).unwrap();
         let note: String = restored

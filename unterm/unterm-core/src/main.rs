@@ -63,6 +63,14 @@ fn main() -> Result<()> {
         eprintln!("unterm-core already running for this user; exiting");
         return Ok(());
     };
+    // The files are nobody's until something below opens them.
+    let prepared = unterm_services::upgrade::prepare_start(&unterm_protocol::host_version());
+    for problem in &prepared.problems {
+        eprintln!("unterm-core: {problem}");
+    }
+    if let Some(id) = prepared.snapshot.as_ref().or(prepared.restored.as_ref()) {
+        eprintln!("unterm-core: data snapshot {id} ({})", if prepared.restored.is_some() { "put back" } else { "taken" });
+    }
     // Whose Core this is decides when it ends; see `lifetime`. A window
     // that started us passes its pid, and we hold a handle on it so a
     // recycled pid cannot keep us alive.

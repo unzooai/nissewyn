@@ -109,6 +109,8 @@ async function desktop<T>(command: string, args?: Record<string, unknown>): Prom
 export const serviceStatus = () => desktop<ServiceStatus>("service_status");
 /** 换上新版的后台服务。有任务在跑时不换；返回换完（或没换）之后的状态。 */
 export const replaceService = (closeTerminals: boolean) => desktop<ServiceStatus>("service_replace", { closeTerminals });
+/** 重启后台服务。有任务在跑，或开着终端又没说可以关时不动，返回 false。 */
+export const restartService = (closeTerminals: boolean) => desktop<boolean>("service_restart", { closeTerminals });
 export const appVersion = () => desktop<string>("app_version");
 export const checkRelease = () => desktop<ReleaseCheck>("release_check");
 export const openRelease = (version: string) => desktop<void>("release_open", { version });

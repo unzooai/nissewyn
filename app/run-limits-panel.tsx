@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { dateLocale, t } from "./i18n";
 import type { BrainAgent } from "./lib/provider";
+import { dollars } from "./lib/runtime-tasks";
 import { explainRuntime, type RunExtras, type RunLimits, type RuntimeMore, type UsageToday } from "./lib/runtime-more";
 
 /** 设置 › 用量：一天最多用多少，和智能体用不了时谁接手。 */
@@ -17,7 +18,7 @@ export function RunLimitsPanel({
 }) {
   const [usage, setUsage] = useState<UsageToday | null>(null);
   const [extras, setExtras] = useState<RunExtras | null>(null);
-  const [draft, setDraft] = useState<Record<keyof RunLimits, string>>({ runs_per_day: "", tokens_per_day: "", at_once: "" });
+  const [draft, setDraft] = useState<Record<keyof RunLimits, string>>({ runs_per_day: "", tokens_per_day: "", cost_per_day: "", at_once: "" });
 
   const load = useCallback(async () => {
     try {
@@ -28,6 +29,7 @@ export function RunLimitsPanel({
       setDraft({
         runs_per_day: text(today.limits.runs_per_day),
         tokens_per_day: text(today.limits.tokens_per_day),
+        cost_per_day: text(today.limits.cost_per_day),
         at_once: text(today.limits.at_once),
       });
     } catch {
@@ -54,6 +56,7 @@ export function RunLimitsPanel({
   const fields: [keyof RunLimits, string][] = [
     ["runs_per_day", t("一天最多运行几次")],
     ["tokens_per_day", t("一天最多用多少 token")],
+    ["cost_per_day", t("一天最多花多少美元")],
     ["at_once", t("自动任务最多同时跑几个")],
   ];
   return (
@@ -73,6 +76,7 @@ export function RunLimitsPanel({
               limits: {
                 runs_per_day: value(draft.runs_per_day),
                 tokens_per_day: value(draft.tokens_per_day),
+                cost_per_day: Math.max(0, Number(draft.cost_per_day) || 0),
                 at_once: value(draft.at_once),
               },
             },
@@ -86,6 +90,7 @@ export function RunLimitsPanel({
             <input
               type="number"
               min={0}
+              step={key === "cost_per_day" ? "any" : 1}
               value={draft[key]}
               placeholder={t("不限")}
               onChange={(event) => setDraft((now) => ({ ...now, [key]: event.target.value }))}
@@ -96,6 +101,11 @@ export function RunLimitsPanel({
       </form>
       <p className="skills-intro">
         {t("到了上限，自动任务等到第二天，期间的变化不会丢；你自己发起的会告诉你原因，不会悄悄接着用。token 按智能体每次运行结束时报的算，所以正在跑的那次可能会超一点。")}
+      </p>
+      <p className="skills-intro">
+        {t("花费按智能体自己报的算：Claude Code 报的是按 API 价折算的估计，用订阅的不会真的扣这笔钱；Codex 等不报花费的，只受次数和 token 的上限管。")}
+        {usage.today.cost > 0 && ` ${t("今天报了 {cost}。", { cost: dollars(usage.today.cost) })}`}
+        {usage.today.cost_unknown > 0 && ` ${t("今天有 {count} 次没报花费。", { count: usage.today.cost_unknown })}`}
       </p>
       <label className="setting-row">
         <span>

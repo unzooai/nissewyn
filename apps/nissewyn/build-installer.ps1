@@ -119,8 +119,10 @@ foreach ($font in "SymbolsNerdFontMono-Regular.ttf", "NotoColorEmoji.ttf", "JetB
 }
 # Names the install for the runtime's programs nobody hands UNTERM_PRODUCT_NAME
 # to (the bridge an AI client starts): Nissewyn's state, Core and port, apart
-# from a standalone Unterm's.
-[System.IO.File]::WriteAllText((Join-Path $payload "unterm-product.txt"), "Nissewyn")
+# from a standalone Unterm's. The second line is the product's version: the
+# service copies the data aside when it changes.
+$productVersion = (Get-Content (Join-Path $PSScriptRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+[System.IO.File]::WriteAllText((Join-Path $payload "unterm-product.txt"), "Nissewyn`n$productVersion`n")
 # The licences travel with the programs: Nissewyn's own, and the MIT notice
 # of Unterm, which the terminal, service and CLI are built from.
 $licences = Join-Path $payload "licenses"

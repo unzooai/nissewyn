@@ -34,7 +34,7 @@ import { ComputerPanel } from "./computer-panel";
 import { AttachedChips, OwnCopyBar, ProposedMemories, QueuedMessages, SkippedChanges, StopEverything } from "./conversation-more";
 import type { Attached, RuntimeMore, Space } from "./lib/runtime-more";
 import { MarkdownView } from "./markdown-view";
-import { guessMailHost, type RuntimeActivity, type RuntimeHandover, type RuntimeHelper, type RuntimeThread, type RuntimeTurn } from "./lib/runtime-tasks";
+import { dollars, guessMailHost, runFacts, type RuntimeActivity, type RuntimeHandover, type RuntimeHelper, type RuntimeThread, type RuntimeTurn } from "./lib/runtime-tasks";
 import {
   activityLine,
   activitySummary,
@@ -54,6 +54,7 @@ import {
   riskTone,
   sortConversations,
   turnLive,
+  reachText,
 } from "./lib/conversation";
 
 const weekdays: Weekday[] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -1127,7 +1128,7 @@ function Turn({
   // 有变化时那一轮，交给智能体的是需求加上变了什么（写给智能体的）；对话里只显示需求。
   const prompt = savingSkill
     ? t("把这个任务存为技能")
-    : askingAgain
+    : askingAgain || turn.purpose === "browser_back"
       ? ""
       : watched
       ? task.description || task.title
@@ -1154,8 +1155,12 @@ function Turn({
             why: whyTakenOver(turn.taken_over.why),
             to: helperName(turn.agent ?? ""),
           })}
+          {turn.taken_over.spent?.cost_micros
+            ? ` ${t("换之前花了约 {cost}。", { cost: dollars(turn.taken_over.spent.cost_micros / 1e6) })}`
+            : ""}
         </p>
       )}
+      {turn.purpose === "browser_back" && <p className="conversation-quiet">{t("Unzoo 浏览器打开了，接着做刚才停下的事。")}</p>}
       {turn.continued === false && !turn.taken_over && (
         <p className="conversation-quiet">{t("上一段对话接不上了，这一句开始了新的对话。")}</p>
       )}
@@ -1229,6 +1234,13 @@ function Turn({
           <span>{t("没能存成技能：{message}", { message: turn.skill_error })}</span>
         </div>
       )}
+
+      {!live && turn.waiting_for === "browser" && (
+        <p className="conversation-quiet" role="status">
+          {t("Unzoo 浏览器没有打开，这件事先停在这里。打开它，任务会自己接着做。")}
+        </p>
+      )}
+      {!live && runFacts(turn) && <p className="conversation-facts">{runFacts(turn)}</p>}
 
       {live && !reply && questions.length === 0 && !handingOver && (
         <p className="conversation-working">
@@ -1427,6 +1439,8 @@ function turnError(turn: RuntimeTurn): string {
       return t("十分钟没有任何进展，已经停下。");
     case "session_lost":
       return t("智能体的进程不见了。");
+    case "agent_exited":
+      return t("智能体的程序意外退出了，这一轮没做完。");
     case "service_restarted":
       return t("后台服务重启过，这一轮没做完。");
     case "start_failed":
@@ -1473,6 +1487,7 @@ function Question({ item, onDecide }: { item: RuntimeActivity; onDecide: (decisi
       </header>
       {item.commit ? <p className="conversation-commit">{commitLine(item.commit)}</p> : item.target && <code>{item.target}</code>}
       {item.repeat && <p className="conversation-review is-warn">{t("同样的提交这次已经做过一次，可能已经发出去了。")}</p>}
+      {item.reaches_out && <p className="conversation-review is-warn">{reachText(item.reaches_out)}</p>}
       {item.review?.state === "running" && <p className="conversation-review">{t("审核员正在核对这是不是你要它做的……")}</p>}
       {item.review?.state === "ask" && item.review.reason && (
         <p className="conversation-review">{t("审核员：{reason}", { reason: item.review.reason })}</p>

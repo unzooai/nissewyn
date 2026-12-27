@@ -23,6 +23,9 @@ pub struct Limits {
     pub runs_per_day: u64,
     #[serde(default)]
     pub tokens_per_day: u64,
+    /// US dollars, as the agents price their own runs.
+    #[serde(default)]
+    pub cost_per_day: f64,
     /// Of the tasks that start on their own.
     #[serde(default)]
     pub at_once: u64,
@@ -32,6 +35,10 @@ pub struct Limits {
 pub struct Spent {
     pub runs: u64,
     pub tokens: u64,
+    /// US dollars, for the runs whose agent said.
+    pub cost: f64,
+    /// Finished runs whose agent did not say what they cost.
+    pub cost_unknown: u64,
     /// Running now.
     pub running: u64,
 }
@@ -41,6 +48,7 @@ pub struct Spent {
 pub enum Reached {
     Runs,
     Tokens,
+    Cost,
 }
 
 impl Limits {
@@ -48,7 +56,10 @@ impl Limits {
         if self.runs_per_day > 0 && spent.runs >= self.runs_per_day {
             return Some(Reached::Runs);
         }
-        (self.tokens_per_day > 0 && spent.tokens >= self.tokens_per_day).then_some(Reached::Tokens)
+        if self.tokens_per_day > 0 && spent.tokens >= self.tokens_per_day {
+            return Some(Reached::Tokens);
+        }
+        (self.cost_per_day > 0.0 && spent.cost >= self.cost_per_day).then_some(Reached::Cost)
     }
 
     /// Room for one more that starts on its own.
@@ -62,6 +73,11 @@ impl Limits {
 pub fn tokens_of(detail: &Value) -> u64 {
     let usage = &detail["usage"];
     ["input_tokens", "output_tokens"].iter().filter_map(|key| usage[*key].as_u64()).sum()
+}
+
+/// What an agent said a run cost, in US dollars. `None`: it did not say.
+pub fn cost_of(detail: &Value) -> Option<f64> {
+    detail["usage"]["cost_micros"].as_u64().map(|micros| micros as f64 / 1e6)
 }
 
 pub fn on_day(started_at: &str, day: NaiveDate) -> bool {
@@ -144,11 +160,13 @@ mod tests {
 
     #[test]
     fn a_limit_stops_at_the_limit_and_none_never_does() {
-        let spent = Spent { runs: 3, tokens: 1000, running: 2 };
+        let spent = Spent { runs: 3, tokens: 1000, running: 2, cost: 1.5, cost_unknown: 1 };
         assert_eq!(Limits::default().reached(&spent), None);
         assert!(Limits::default().has_room(&spent));
         assert_eq!(Limits { runs_per_day: 3, ..Limits::default() }.reached(&spent), Some(Reached::Runs));
-        assert_eq!(Limits { runs_per_day: 4, tokens_per_day: 1000, at_once: 2 }.reached(&spent), Some(Reached::Tokens));
+        assert_eq!(Limits { runs_per_day: 4, tokens_per_day: 1000, at_once: 2, ..Limits::default() }.reached(&spent), Some(Reached::Tokens));
+        assert_eq!(Limits { cost_per_day: 1.5, ..Limits::default() }.reached(&spent), Some(Reached::Cost));
+        assert_eq!(Limits { cost_per_day: 1.6, ..Limits::default() }.reached(&spent), None);
         assert!(!Limits { at_once: 2, ..Limits::default() }.has_room(&spent));
     }
 
@@ -177,5 +195,7 @@ mod tests {
     fn tokens_are_what_the_agent_reported() {
         assert_eq!(tokens_of(&json!({"usage": {"input_tokens": 5, "output_tokens": 7, "cached_input_tokens": 900}})), 12);
         assert_eq!(tokens_of(&json!({})), 0);
+        assert_eq!(cost_of(&json!({"usage": {"cost_micros": 250_000}})), Some(0.25));
+        assert_eq!(cost_of(&json!({"usage": {"input_tokens": 5}})), None);
     }
 }

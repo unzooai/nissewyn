@@ -158,6 +158,10 @@ pub struct TaskContext {
     /// The autonomy level itself is not raised by it. Set like `person_words`, never by an agent.
     #[serde(skip)]
     pub unattended: bool,
+    /// The browser identity and folders it is kept to. Set like
+    /// `person_words`, never by an agent.
+    #[serde(skip)]
+    pub confines: Option<crate::confine::Confines>,
 }
 
 /// What an unattended session's agent is told when a step is skipped.
@@ -505,6 +509,9 @@ pub struct ResumeRecord {
     /// reviewer of a later turn sees the request and not only "ok, send it".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub person: Vec<String>,
+    /// What it was kept to: a conversation picked up again stays inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confines: Option<crate::confine::Confines>,
 }
 
 fn resume_path(session_id: &str) -> Result<std::path::PathBuf> {
@@ -576,12 +583,16 @@ pub fn resume(
             if given.task_id.is_none() {
                 given.task_id = record.task_id.clone();
             }
+            if given.confines.is_none() {
+                given.confines = record.confines.clone();
+            }
             given
         }
         None => TaskContext {
             task_id: record.task_id.clone(),
             run_id: record.run_id.clone(),
             step_id: record.step_id.clone(),
+            confines: record.confines.clone(),
             ..TaskContext::default()
         },
     };
@@ -780,6 +791,7 @@ fn start_with(
                 step_id: context.step_id.clone(),
                 written_at: String::new(),
                 person: person.lock().unwrap().clone(),
+                confines: context.confines.clone(),
             });
             move || {
                 for event in stream {
@@ -819,6 +831,7 @@ fn start_with(
                     let mut judged = None;
                     let mut redirected = None;
                     let mut turned_away = None;
+                    let mut reaches_out = None;
                     let mut asked_risk = None;
                     let mut left_to_terminal = None;
                     let mut skipped = None;
@@ -835,6 +848,18 @@ fn start_with(
                             commits.asked.insert(request_id.clone(), found.fingerprint.clone());
                         }
                         asked_risk = risk;
+                        let bounds = context.confines.as_ref().and_then(|c| crate::confine::judge(c, tool, input, cwd.as_deref()));
+                        let out_of_reach = match bounds {
+                            Some(crate::confine::Verdict::Refuse(why)) => {
+                                note_out_of_reach(tool, &routed(&context, &id, request_id));
+                                Some(why)
+                            }
+                            Some(crate::confine::Verdict::Ask(why)) => {
+                                reaches_out = Some(why);
+                                None
+                            }
+                            None => None,
+                        };
                         // The CLI's own "ask the user" tool has no screen
                         // here: put to a person it is a permission card with
                         // nothing to answer, and the turn stays open so the
@@ -847,7 +872,10 @@ fn start_with(
                             &host,
                             // Before any rule or level: a yes to "run this
                             // command" is not a yes to a second browser.
-                            crate::routing::judge_tool(tool, input, cwd.as_deref(), &routed(&context, &id, request_id)),
+                            // Nor is it one to another space's things.
+                            out_of_reach.or_else(|| {
+                                crate::routing::judge_tool(tool, input, cwd.as_deref(), &routed(&context, &id, request_id))
+                            }),
                         ) {
                             turned_away = Some((request_id.clone(), host.clone(), why, input.clone()));
                         } else if let (Some(host), true, true) =
@@ -871,13 +899,14 @@ fn start_with(
                         } else if let (Some(host), Some(level), Some(risk)) = (&host, autonomy, risk) {
                             // The same send again is never answered unasked:
                             // the first one may already have gone out.
-                            if level.allows(risk) && !repeat {
+                            if level.allows(risk) && !repeat && reaches_out.is_none() {
                                 judged = Some((request_id.clone(), host.clone(), risk, input.clone()));
                             } else if context.unattended {
                                 // Money and secrets are nobody's to decide
                                 // but the person's; a send or a deletion
                                 // they asked for in so many words may go.
                                 let reviewable = !repeat
+                                    && reaches_out.is_none()
                                     && matches!(risk, unterm_gateway::Risk::ExternalSideEffect | unterm_gateway::Risk::Destructive)
                                     && reviewer_on()
                                     && crate::reviewer::command_for(&review_base, adapter_id).is_some()
@@ -892,7 +921,7 @@ fn start_with(
                             } else {
                                 pending.lock().unwrap().insert(request_id.clone(), input.clone());
                                 let reviewable = commit.as_ref().is_some_and(|c| c.risk == unterm_gateway::Risk::ExternalSideEffect);
-                                if reviewable && !repeat && governed && reviewer_on() && !person.lock().unwrap().is_empty() {
+                                if reviewable && !repeat && reaches_out.is_none() && governed && reviewer_on() && !person.lock().unwrap().is_empty() {
                                     review_job = Some((request_id.clone(), json!({"tool": tool, "input": input}).to_string()));
                                 }
                             }
@@ -911,6 +940,11 @@ fn start_with(
                         (asked_risk, described.get_mut("approval").and_then(Value::as_object_mut))
                     {
                         approval.insert("risk".into(), json!(risk.as_str()));
+                    }
+                    if let (Some(why), Some(approval)) =
+                        (&reaches_out, described.get_mut("approval").and_then(Value::as_object_mut))
+                    {
+                        approval.insert("reaches_out".into(), json!(why));
                     }
                     if let (Some(found), Some(approval)) =
                         (&commit, described.get_mut("approval").and_then(Value::as_object_mut))
@@ -1398,6 +1432,14 @@ fn routed(context: &TaskContext, session: &str, request_id: &str) -> crate::audi
         call_id: Some(request_id.to_string()).filter(|id| !id.is_empty()),
         ..context.correlation()
     }
+}
+
+/// A call refused because it belongs to another space or identity.
+fn note_out_of_reach(tool: &str, who: &crate::audit_store::Correlation) {
+    crate::audit_store::append_correlated(
+        &json!({"at": chrono::Utc::now().to_rfc3339(), "event": "space.refused", "tool": tool}),
+        &crate::audit_store::Correlation { state: Some("denied".into()), ..who.clone() },
+    );
 }
 
 /// What an agent is told when it reaches for its CLI's question tool.
@@ -2492,6 +2534,65 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"i
         assert_eq!(refused["session_id"], id.as_str(), "and leads back to who asked");
     }
 
+    /// The fake agent, kept to space `a`, about to write to `target`.
+    fn in_a_space(target: &str) -> (tempfile::TempDir, String) {
+        let spaces = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = spaces.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.display().to_string().replace('\\', "/")
+        };
+        let (a, b) = (folder("a"), folder("b"));
+        let root = spaces.path().display().to_string().replace('\\', "/");
+        let script = HOSTED_CLAUDE.replace("echo hi > out.txt", &format!("echo hi > {root}/{target}"));
+        assert_ne!(script, HOSTED_CLAUDE);
+        let confines = crate::confine::Confines { space: true, folder: a.clone(), others: vec![b], ..Default::default() };
+        let id = start_with_autonomy(
+            &a_codex_like_agent(&script),
+            Some(&a),
+            &[],
+            Some("write it"),
+            Some("claude"),
+            TaskContext { task_id: Some("tsk_space".into()), confines: Some(confines), ..TaskContext::default() },
+            false,
+            // At the level that asks least.
+            crate::tool_risk::Autonomy::Autonomous,
+        )
+        .unwrap();
+        (spaces, id)
+    }
+
+    #[test]
+    fn another_spaces_folder_is_refused_and_the_trail_says_so() {
+        let _dir = isolate();
+        let (_spaces, id) = in_a_space("b/out.txt");
+        let events = wait_for(&id, |e| said(e, "denied"));
+        let resolved = events.iter().find(|e| e["event"] == "approval.resolved").expect("resolved");
+        assert!(resolved["approval"]["message"].as_str().unwrap().starts_with("outside_this_space"), "{resolved}");
+        // Picked up again, it is still kept to the same space.
+        assert!(resume_record(&id).unwrap().expect("a record").confines.is_some_and(|c| c.space));
+        close(&id).unwrap();
+        let trail = crate::audit_store::recent(100);
+        assert_eq!(trail.iter().find(|e| e["event"] == "space.refused").expect("in the trail")["task_id"], "tsk_space");
+    }
+
+    #[test]
+    fn outside_the_spaces_folder_is_asked_about_at_every_level_and_inside_is_not() {
+        let _dir = isolate();
+        let (_spaces, id) = in_a_space("elsewhere.txt");
+        let events = wait_for(&id, |e| e.iter().any(|e| e["event"] == "approval.requested"));
+        let asked = events.iter().find(|e| e["event"] == "approval.requested").unwrap();
+        assert_eq!(asked["approval"]["reaches_out"]["kind"], "outside", "{asked}");
+        assert_eq!(pending_approvals(&id).unwrap(), ["r1"]);
+        close(&id).unwrap();
+
+        let (_spaces, id) = in_a_space("a/out.txt");
+        let events = wait_for(&id, |e| said(e, "allowed"));
+        let resolved = events.iter().find(|e| e["event"] == "approval.resolved").expect("resolved");
+        assert_eq!(resolved["approval"]["decided_by"], "autonomy", "{resolved}");
+        close(&id).unwrap();
+    }
+
     #[test]
     fn a_denied_tool_is_not_run_and_the_model_is_told() {
         let _dir = isolate();
@@ -3106,6 +3207,7 @@ read -r rest || exit 0
             lease_id: Some("lse_1".into()),
             person_words: None,
             unattended: false,
+            confines: None,
         };
         let id = start(&a_codex_like_agent(A_TURN), None, &[], None, Some("codex"), context).unwrap();
         close(&id).unwrap();

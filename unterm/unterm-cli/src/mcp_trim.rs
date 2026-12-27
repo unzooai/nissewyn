@@ -26,9 +26,15 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, clap::Args, Clone)]
 pub struct McpTrimCommand {
-    /// The tools to list (comma-separated names as the server spells them).
-    #[arg(long, value_delimiter = ',', required = true)]
+    /// The tools to list (comma-separated names as the server spells them);
+    /// all of them when left out.
+    #[arg(long, value_delimiter = ',')]
     pub keep: Vec<String>,
+
+    /// What the calls are made to, when it is not the browser:
+    /// `connector:<id>`.
+    #[arg(long)]
+    pub provider: Option<String>,
 
     /// The MCP stdio server to run, after `--`.
     #[arg(last = true, required = true)]
@@ -56,7 +62,7 @@ pub fn run(cmd: McpTrimCommand) -> Result<()> {
     let keep: HashSet<String> = cmd.keep.into_iter().collect();
     let asked: Arc<Mutex<HashSet<String>>> = Arc::default();
     let hosted = std::env::var("UNTERM_HOSTED_GRANT").is_ok_and(|grant| !grant.trim().is_empty());
-    let lease = hosted.then(|| Arc::new(Lease::new(Box::new(Service::default()))));
+    let lease = hosted.then(|| Arc::new(Lease::new(Box::new(Service::default()), cmd.provider)));
 
     let replies = {
         let asked = asked.clone();
@@ -134,11 +140,13 @@ struct Lease {
     service: Mutex<Box<dyn Asks>>,
     /// Request ids still out, with the record each one closes.
     out: Mutex<HashMap<String, String>>,
+    /// Not the browser but this.
+    provider: Option<String>,
 }
 
 impl Lease {
-    fn new(service: Box<dyn Asks>) -> Self {
-        Self { service: Mutex::new(service), out: Mutex::default() }
+    fn new(service: Box<dyn Asks>, provider: Option<String>) -> Self {
+        Self { service: Mutex::new(service), out: Mutex::default(), provider }
     }
 
     fn ask(&self, method: &str, params: Value) -> Result<Value> {
@@ -153,7 +161,10 @@ impl Lease {
             return None;
         }
         let id = message.get("id")?;
-        let params = json!({"tool": message["params"]["name"], "arguments": message["params"]["arguments"]});
+        let mut params = json!({"tool": message["params"]["name"], "arguments": message["params"]["arguments"]});
+        if let Some(provider) = &self.provider {
+            params["provider"] = json!(provider);
+        }
         let why = match self.ask("provider.begin_use", params) {
             Ok(answer) if answer["allowed"] == true => {
                 if let Some(call) = answer["call"].as_str() {
@@ -161,8 +172,8 @@ impl Lease {
                 }
                 return None;
             }
-            Ok(answer) => answer["reason"].as_str().unwrap_or("The browser is not available to this session.").to_string(),
-            Err(error) => format!("The browser could not be used: the app's background service did not confirm this call ({error:#}). Nothing was done."),
+            Ok(answer) => answer["reason"].as_str().unwrap_or("This is not available to this session.").to_string(),
+            Err(error) => format!("This could not be used: the app's background service did not confirm this call ({error:#}). Nothing was done."),
         };
         Some(
             json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": why}], "isError": true}})
@@ -207,6 +218,9 @@ fn trim_reply(line: &str, asked: &Mutex<HashSet<String>>, keep: &HashSet<String>
     let Some(id) = message.get("id").map(Value::to_string) else { return line.to_string() };
     // A request from the server to the client shares the id space with ours.
     if message.get("method").is_some() || !asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+        return line.to_string();
+    }
+    if keep.is_empty() {
         return line.to_string();
     }
     if let Some(tools) = message.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
@@ -264,7 +278,7 @@ mod tests {
                 Err(anyhow!("no service")),
             ],
             told.clone(),
-        )));
+        )), None);
         let call = |id: u64, tool: &str| {
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": {"a": 1}}}).to_string()
         };

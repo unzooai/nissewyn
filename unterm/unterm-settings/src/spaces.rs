@@ -124,6 +124,10 @@ fn change<T>(f: impl FnOnce(&mut Vec<Space>) -> Result<T>) -> Result<T> {
     Ok(done)
 }
 
+pub fn all() -> Result<Vec<Space>> {
+    load()
+}
+
 pub fn get(id: &str) -> Result<Space> {
     load()?.into_iter().find(|s| s.id == id).ok_or_else(|| anyhow!("that space is gone"))
 }

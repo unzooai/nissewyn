@@ -262,7 +262,7 @@ pub fn command_of(input: &Value) -> Option<String> {
 
 /// Every file an edit names: Claude's `file_path`/`notebook_path`, the
 /// ACP agents' `path`/`TargetFile`, Codex's patch entries.
-fn edited_paths(input: &Value) -> Vec<String> {
+pub(crate) fn edited_paths(input: &Value) -> Vec<String> {
     fn take(value: &Value, out: &mut Vec<String>) {
         // `filepath`: OpenCode's write and edit.
         for key in ["file_path", "filepath", "notebook_path", "path", "TargetFile", "target_file", "destination"] {

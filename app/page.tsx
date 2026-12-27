@@ -246,6 +246,7 @@ import {
 import { AgentRunPanel } from "./agent-run-panel";
 import { RuntimeFocusCard } from "./runtime-focus";
 import { Conversations, type ConversationPlan } from "./conversations";
+import { OwnDataPanel } from "./own-data-panel";
 import { RecordsPanel } from "./records-panel";
 import { SkillsPanel } from "./skills-panel";
 import { ClientsPanel } from "./clients-panel";
@@ -14183,6 +14184,8 @@ export default function HomePage() {
             {runtimeMode && <SkillsPanel runtime={workspaceProvider.runtime} notify={setNotice} />}
 
             {runtimeMode && <RecordsPanel runtime={workspaceProvider.runtime} tasks={tasks} notify={setNotice} />}
+
+            {runtimeMode && <OwnDataPanel more={workspaceProvider.runtime.more} notify={setNotice} />}
 
             <section className="settings-data-center" id="settings-data">
               <header className="settings-data-heading">

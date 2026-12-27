@@ -375,6 +375,9 @@ fn record(snapshot: &Arc<Mutex<Snapshot>>, event: &BrainEvent, external_id: Opti
             snapshot.usage.input_tokens += usage.input_tokens;
             snapshot.usage.output_tokens += usage.output_tokens;
             snapshot.usage.cached_input_tokens += usage.cached_input_tokens;
+            if let Some(cost) = usage.cost_micros {
+                *snapshot.usage.cost_micros.get_or_insert(0) += cost;
+            }
         }
         BrainEvent::TurnEnded { reason } => snapshot.last_stop = Some(*reason),
         _ => {}
@@ -833,6 +836,7 @@ sleep 30"#;
                 input_tokens: 1,
                 output_tokens: 2,
                 cached_input_tokens: 3,
+                ..Usage::default()
             },
             usage_reported: true,
             turns: 2,

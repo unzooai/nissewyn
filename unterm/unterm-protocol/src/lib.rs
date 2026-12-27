@@ -160,6 +160,22 @@ pub fn self_updating() -> bool {
 /// bridge an AI client starts, the terminal opened from a shortcut.
 pub const PRODUCT_FILE: &str = "unterm-product.txt";
 
+/// The version of the product shipping this program: the second line of
+/// [`PRODUCT_FILE`], else this program's own. The two move apart: a product
+/// release may carry the same terminal.
+pub fn host_version() -> String {
+    bundled_resource(PRODUCT_FILE)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| host_version_in(&text))
+        .unwrap_or_else(|| PRODUCT_VERSION.to_string())
+}
+
+fn host_version_in(text: &str) -> Option<String> {
+    let version = text.lines().nth(1)?.trim();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+    (!version.is_empty() && version.len() <= 40 && version.chars().all(plain)).then(|| version.to_string())
+}
+
 fn valid_product_name(name: &str) -> Option<String> {
     let name = name.trim();
     (!name.is_empty() && name.len() <= 64 && !name.chars().any(char::is_control)).then(|| name.to_string())
@@ -333,6 +349,13 @@ pub fn state_path(name: impl AsRef<std::path::Path>) -> Option<std::path::PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_says_its_version_on_the_second_line() {
+        assert_eq!(host_version_in("Nissewyn\n0.1.16\n").as_deref(), Some("0.1.16"));
+        assert_eq!(host_version_in("Nissewyn"), None, "as installed before");
+        assert_eq!(host_version_in("Nissewyn\n../x"), None);
+    }
 
     #[test]
     fn a_host_can_name_the_windows_after_itself() {

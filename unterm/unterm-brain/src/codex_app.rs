@@ -227,6 +227,7 @@ impl CodexAppAdapter {
                 input_tokens: input.saturating_sub(cached),
                 output_tokens: now.output.saturating_sub(before.output),
                 cached_input_tokens: cached,
+                ..Usage::default()
             }));
             let _ = now.cache_write;
         }
@@ -674,7 +675,8 @@ mod tests {
                 BrainEvent::Usage(Usage {
                     input_tokens: 2655,
                     output_tokens: 52,
-                    cached_input_tokens: 27648
+                    cached_input_tokens: 27648,
+                    ..Usage::default()
                 }),
                 BrainEvent::TurnEnded {
                     reason: StopReason::Completed
@@ -703,6 +705,7 @@ mod tests {
             input_tokens: (46542 - 30303) - (42624 - 27648),
             output_tokens: 47,
             cached_input_tokens: 42624 - 27648,
+            ..Usage::default()
         })));
         assert_eq!(
             second.last(),

@@ -23,6 +23,7 @@ pub mod approval;
 pub mod lease;
 pub mod model;
 mod schema;
+pub use schema::is_newer_than_this_build;
 pub mod workspace;
 
 use anyhow::{Context, Result};
