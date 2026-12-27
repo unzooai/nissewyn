@@ -1,0 +1,246 @@
+/**
+ * 开发维护里清单以外的几样：目标、体检、发版、增长、用量、什么时候开工。
+ * 数据的样子照运行时（unterm-settings 的 dev_work/），这里只有纯函数。
+ */
+
+import { t } from "../i18n";
+import type { DevNote } from "./dev-work";
+
+export type DevGoal = {
+  state: "planning" | "proposed" | "going" | "done";
+  steps: { title: string; what: string; proof: string; check: string; done: boolean }[];
+  at: number;
+  most_rounds: number;
+  rounds: number;
+  summary: string;
+};
+
+export type DevReview = { fine: boolean; summary: string; problems: { level: string; where: string; what: string }[]; by: string };
+
+export type DevCheck = {
+  id: string;
+  level: "must" | "warn";
+  state: "ok" | "failed" | "unknown" | "exempt";
+  detail: string;
+  fix: "" | "export" | "settings" | "open";
+  why: string;
+};
+
+export type DevHealth = { at: string; checks: DevCheck[]; error?: string } | null;
+
+export type DevPart = { id: string; kind: "package" | "sums" | "publish" | "after"; state: "waiting" | "running" | "ok" | "failed" | "skipped"; detail: string; tries: number };
+
+export type DevRelease = {
+  version: string;
+  state: "raising" | "gate" | "blocked" | "ready" | "making" | "draft" | "public" | "done";
+  item: string;
+  checks: DevCheck[];
+  parts: DevPart[];
+  notes: string;
+  url: string;
+  answers: { issue: number; text: string; sent: boolean }[];
+  error: DevNote | null;
+} | null;
+
+export type DevPullReview = { state: "running" | "done" | "failed"; at: string; error?: string; holds?: DevNote[]; verdict?: DevReview; files?: number; all_files?: number };
+
+export type DevAgent = { id: string; usable: boolean; resting: boolean; allowed: boolean };
+
+export type DevWorker = { power_only: boolean; idle_minutes: number; paused_until: string | null; digest_at: string; disk_gb: number };
+
+export type DevPlatform = { id: string; enabled: boolean; paused: boolean; build: string; workflow: string; files: string[]; secrets: string[]; publish: string; checksum: boolean; queue_check: string };
+
+/** 页面只改认得的几样，其余原样交回去。 */
+export type DevProfile = Record<string, unknown> & {
+  kinds: string[];
+  components: { name: string; path: string; kind: string }[];
+  versions: { file: string }[];
+  platforms: DevPlatform[];
+  i18n: { source: string; targets: string[]; missing: string };
+  gates: { name: string; command: string; stage: string; required: boolean }[];
+  expiries: { name: string; on: string }[];
+  growth: { links: string[]; watch: string[]; about: string; store: string };
+  not_used: string[];
+};
+
+export type DevGrowth = {
+  found: { kind: "link" | "store"; ok: boolean; what: string; detail: string }[];
+  looked_at: string;
+  drafts: { id: string; kind: string; at: string; text: string }[];
+  error: string;
+};
+
+const AGENT_NAMES: Record<string, string> = {
+  "claude-code": "Claude Code",
+  "codex-cli": "Codex",
+  opencode: "OpenCode",
+  agy: "Google Antigravity",
+  api: "API Model (BYOK)",
+};
+
+export function agentName(id: string): string {
+  return AGENT_NAMES[id] ?? id;
+}
+
+/** 下拉里的一个智能体：名字，和它现在为什么用不了。 */
+export function agentText(agent: DevAgent): string {
+  const name = agentName(agent.id);
+  if (!agent.usable) return t("{name}（没装或没登录）", { name });
+  if (!agent.allowed) return t("{name}（要先看过说明）", { name });
+  if (agent.resting) return t("{name}（额度用完，稍后再用）", { name });
+  return name;
+}
+
+export function waitsText(why: string | null | undefined): string {
+  switch (why) {
+    case "paused":
+      return t("你让它歇一会儿，到点自己接着做");
+    case "disk":
+      return t("磁盘快满了，先不自动开工");
+    case "battery":
+      return t("在用电池，插上电再自动开工");
+    case "in_use":
+      return t("你正在用电脑，闲下来再自动开工");
+    default:
+      return "";
+  }
+}
+
+export function checkName(id: string): string {
+  const [kind, ...rest] = id.split(":");
+  const name = rest.join(":");
+  switch (kind) {
+    case "secret_files":
+      return t("没有提交密钥文件");
+    case "tests":
+      return t("有测试命令，并且通过");
+    case "words":
+      return t("各种语言的文字齐全");
+    case "instructions":
+      return t("有给智能体看的说明（AGENTS.md）");
+    case "ci":
+      return t("有自动构建");
+    case "gate":
+      return name ? t("检查：{name}", { name }) : t("有发版前的检查");
+    case "gitignore":
+      return t("有 .gitignore");
+    case "key_store":
+      return t("签名密钥有备份");
+    case "expiry":
+      return t("没有快到期：{name}", { name });
+    case "draft_releases":
+      return t("没有忘了发布的草稿版本");
+    case "old_pulls":
+      return t("没有搁置很久的 PR");
+    case "platforms":
+    case "platform":
+      return name ? t("平台 {name} 准备好了", { name }) : t("每个平台都知道怎么打包");
+    case "versions":
+      return t("各处的版本号一致");
+    case "version_is":
+      return t("版本号已经改成要发的");
+    case "open_urgent":
+      return t("没有没解决的紧急问题");
+    case "host":
+      return t("在 {name} 上验证通过", { name });
+    case "any_platform":
+      return t("至少有一个平台要发");
+    case "on_github":
+      return t("项目在 GitHub 上");
+    default:
+      return id;
+  }
+}
+
+/** 没过的在前，必须的在前。 */
+export function sortChecks(checks: DevCheck[]): DevCheck[] {
+  const rank = (c: DevCheck) => (c.state === "failed" ? 0 : c.state === "unknown" ? 1 : c.state === "ok" ? 2 : 3) + (c.level === "must" ? 0 : 0.5);
+  return [...checks].sort((a, b) => rank(a) - rank(b));
+}
+
+export function releaseText(state: NonNullable<DevRelease>["state"]): string {
+  switch (state) {
+    case "raising":
+      return t("正在改版本号。改好会开一个草稿 PR，你合并之后接着检查");
+    case "gate":
+      return t("正在做发版前的检查");
+    case "blocked":
+      return t("有必须的检查没过，先不能发");
+    case "ready":
+      return t("检查都过了，等你开始");
+    case "making":
+      return t("正在做安装包，放进 GitHub 的草稿版本里");
+    case "draft":
+      return t("都齐了，等你公开");
+    case "public":
+      return t("已公开，还有后面的几步");
+    default:
+      return t("发完了");
+  }
+}
+
+export function partName(part: Pick<DevPart, "id" | "kind">): string {
+  if (part.kind === "sums") return t("校验和");
+  if (part.kind === "publish") return t("送到商店或仓库：{name}", { name: part.id });
+  if (part.kind === "after") return part.id;
+  return t("安装包：{name}", { name: part.id });
+}
+
+export function partState(state: DevPart["state"]): string {
+  switch (state) {
+    case "running":
+      return t("正在做");
+    case "ok":
+      return t("好了");
+    case "failed":
+      return t("没有做成");
+    case "skipped":
+      return t("这次不做");
+    default:
+      return t("还没做");
+  }
+}
+
+export function eventText(event: string, ok: boolean | undefined): string {
+  switch (event) {
+    case "asked":
+      return t("交给智能体");
+    case "answered":
+      return ok === false ? t("智能体没做完") : t("智能体说完了");
+    case "test":
+      return ok ? t("测试通过了") : t("测试没通过");
+    case "gate":
+      return ok ? t("检查通过") : t("检查没通过");
+    case "review":
+      return ok ? t("另一个智能体看过，没有大问题") : t("另一个智能体看出了问题");
+    case "verify":
+      return ok ? t("在别的电脑上验证通过") : t("在别的电脑上没通过");
+    case "held":
+      return t("停下来了");
+    case "pushed":
+      return t("已推送");
+    default:
+      return t("出错了");
+  }
+}
+
+export function sizeText(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+/** 一行一个。 */
+export function linesOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** “名字 = 内容”，一行一个；没写名字的拿内容当名字。 */
+export function pairsOf(text: string): [string, string][] {
+  return linesOf(text).map((line) => {
+    const at = line.indexOf(" = ");
+    return at < 0 ? [line, line] : [line.slice(0, at).trim(), line.slice(at + 3).trim()];
+  });
+}

@@ -81,6 +81,7 @@ fn task_context(params: &Value) -> unterm_services::agent_session::TaskContext {
         person_words: field("person_words"),
         unattended: params.get("unattended").and_then(Value::as_bool).unwrap_or(false),
         confines: params.get("confines").and_then(|c| serde_json::from_value(c.clone()).ok()),
+        no_tools: params.get("no_tools").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 

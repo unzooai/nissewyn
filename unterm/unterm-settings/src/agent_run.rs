@@ -63,13 +63,13 @@ pub(crate) fn supports_hosted(agent_id: &str) -> bool {
 /// Whether this agent has a governed preset: its own shell off, Unterm's in
 /// its place -- see [`governed_args`] and [`session_env`].
 pub(crate) fn supports_governed(agent_id: &str) -> bool {
-    matches!(agent_id, "claude-code" | "codex-cli" | "opencode" | "api")
+    matches!(agent_id, "claude-code" | "codex-cli" | "opencode" | "agy" | "api")
 }
 
 /// Whether this agent can be started with no tools at all (see
 /// [`text_only_args`]).
 pub(crate) fn supports_text_only(agent_id: &str) -> bool {
-    matches!(agent_id, "claude-code" | "api")
+    matches!(agent_id, "claude-code" | "codex-cli" | "opencode" | "agy" | "api")
 }
 
 /// Said to an agent that only reads and writes text here.
@@ -83,7 +83,18 @@ exactly what the message asks for.";
 /// was written by strangers; a request hidden in there finds nothing to act
 /// with. Only the agents that can be started so: the others are refused
 /// rather than started with something left on.
+///
+/// What an agent's switches leave on (Codex keeps `apply_patch`, agy only
+/// refuses when asked) is refused by the session itself: see
+/// `TaskContext::no_tools`.
 fn text_only_args(agent_id: &str) -> Result<Vec<String>, String> {
+    match agent_id {
+        "codex-cli" => return Ok(codex_text_only_args(&codex_servers())),
+        // Its whole preset is inline configuration ([`session_env`]).
+        "opencode" => return Ok(vec!["--pure".into()]),
+        "agy" => return agy_home_args("text", &agy_settings(true), None, TEXT_ONLY_PROMPT),
+        _ => {}
+    }
     let empty = json!({"mcpServers": {}}).to_string();
     let words: &[&str] = match agent_id {
         // `--tools=` in one word: an empty argument of its own is lost on
@@ -95,6 +106,125 @@ fn text_only_args(agent_id: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = words.iter().map(|w| w.to_string()).collect();
     out.extend([empty, "--append-system-prompt".into(), TEXT_ONLY_PROMPT.into()]);
     Ok(out)
+}
+
+/// Everything Codex can do besides answering. Set through `-c features.*`:
+/// a name this version does not know is passed over there, where
+/// `--disable` refuses to start.
+const CODEX_EVERY_TOOL: &[&str] = &[
+    "shell_tool", "unified_exec", "unified_exec_tty", "browser_use", "browser_use_external", "in_app_browser",
+    "computer_use", "apps", "plugins", "remote_plugin", "hooks", "multi_agent", "image_generation", "view_image",
+    "skill_search", "sleep_tool", "goals", "tool_suggest", "workspace_dependencies", "code_mode_host", "code_mode",
+    "artifact", "js_repl", "memories", "worktrees",
+];
+
+/// The MCP servers the person's own Codex settings start.
+fn codex_servers() -> Vec<String> {
+    let home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| dirs_next::home_dir().map(|h| h.join(".codex")));
+    home.and_then(|dir| std::fs::read_to_string(dir.join("config.toml")).ok()).map(|text| codex_servers_in(&text)).unwrap_or_default()
+}
+
+fn codex_servers_in(config: &str) -> Vec<String> {
+    toml::from_str::<toml::Value>(config)
+        .ok()
+        .and_then(|v| v.get("mcp_servers")?.as_table().map(|t| t.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+fn codex_text_only_args(servers: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut set = |line: String| out.extend(["-c".to_string(), line]);
+    for tool in CODEX_EVERY_TOOL {
+        set(format!("features.{tool}=false"));
+    }
+    for server in servers {
+        let plain = server.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let key = if plain { server.clone() } else { toml_string(server) };
+        set(format!("mcp_servers.{key}.enabled=false"));
+    }
+    set("web_search=\"disabled\"".into());
+    set(format!("developer_instructions={}", toml_string(TEXT_ONLY_PROMPT)));
+    out
+}
+
+/// agy's permissions in a session of ours. Governed: its own shell and
+/// fetching refused, and every MCP call asked about, so each is judged here.
+/// Without tools: everything refused. Rules it holds itself, so they hold
+/// for what it does not ask about too. Verified against agy 1.6.4.
+fn agy_settings(no_tools: bool) -> Value {
+    let mut deny = vec!["command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)"];
+    let mut permissions = json!({});
+    if no_tools {
+        deny.extend(["read_file(*)", "write_file(*)", "mcp(*)"]);
+    } else {
+        let secrets: Vec<String> = SECRET_FILES.iter().map(|f| format!("read_file({f})")).collect();
+        let mut ask = vec!["mcp(*)".to_string()];
+        ask.extend(secrets);
+        permissions["ask"] = json!(ask);
+    }
+    permissions["deny"] = json!(deny);
+    let mut settings = json!({"permissions": permissions});
+    // The model the person chose for it; nothing else of theirs.
+    let own = dirs_next::home_dir()
+        .and_then(|home| std::fs::read_to_string(home.join(".gemini").join("antigravity-cli").join("settings.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    for key in ["model", "modelProvider"] {
+        if own[key].is_string() {
+            settings[key] = own[key].clone();
+        }
+    }
+    settings
+}
+
+/// agy takes its rules, MCP servers and instructions from its own folder
+/// only, so a session of ours gets a folder of its own: the person's
+/// settings are neither read nor changed. The sign-in is not in there -- agy
+/// keeps it in the system's credential store and finds it by itself.
+/// Verified live, 1.6.4.
+fn agy_home_args(name: &str, settings: &Value, servers: Option<&[super::plugins::McpMount]>, prompt: &str) -> Result<Vec<String>, String> {
+    let home = unterm_protocol::state_path(format!("governed/agy-{name}"))
+        .ok_or("there is no state directory to keep agy's settings in")?;
+    let write = |file: &str, text: String| -> Result<(), String> {
+        let path = home.join(file);
+        if std::fs::read_to_string(&path).is_ok_and(|now| now == text) {
+            return Ok(());
+        }
+        let dir = path.parent().unwrap_or(&home);
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let mut mounted = serde_json::Map::new();
+    for server in servers.unwrap_or_default() {
+        let mut spec = json!({"command": server.command, "args": server.args});
+        if !server.env.is_empty() {
+            spec["env"] = Value::Object(server.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect());
+        }
+        mounted.insert(server.name.clone(), spec);
+    }
+    write("antigravity-cli/settings.json", settings.to_string())?;
+    write("config/mcp_config.json", json!({"mcpServers": mounted}).to_string())?;
+    write("GEMINI.md", prompt.to_string())?;
+    let mut out = vec!["--gemini-dir".to_string(), home.display().to_string()];
+    if servers.is_none() {
+        out.push("--include-default-customizations=false".into());
+    }
+    Ok(out)
+}
+
+/// One folder for each set of terms: two spaces' sessions run side by side
+/// and must not read each other's servers.
+fn agy_home_name(terms: &Terms) -> String {
+    use sha2::Digest;
+    let of = format!("{:?}", (&terms.browser_profile, terms.helper, &terms.connectors, &terms.space));
+    let print = sha2::Sha256::digest(of.as_bytes());
+    format!("agent-{}", print.iter().take(5).map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// OpenCode with nothing but the conversation.
+fn opencode_text_only() -> Value {
+    json!({"tools": {"*": false}, "permission": {"*": "deny"}, "mcp": {}, "instructions": []})
 }
 
 pub(crate) fn cli_binary_path() -> Option<std::path::PathBuf> {
@@ -471,7 +601,7 @@ const SECRET_FILES: &[&str] = &["**/.env", "**/.env.*", "**/*.pem", "**/*.key", 
 fn governed_args(agent_id: &str, terms: &Terms) -> Result<Vec<String>, String> {
     if !supports_governed(agent_id) {
         return Err(format!(
-            "{agent_id} has no governed mode yet: Claude Code, Codex and OpenCode can have their own shell switched off and Unterm mounted in its place"
+            "{agent_id} has no governed mode yet: Claude Code, Codex, OpenCode and agy can have their own shell switched off and Unterm mounted in its place"
         ));
     }
     let servers = governed_servers(terms)?;
@@ -536,6 +666,7 @@ fn governed_args(agent_id: &str, terms: &Terms) -> Result<Vec<String>, String> {
             out.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&prompt))]);
             Ok(out)
         }
+        "agy" => agy_home_args(&agy_home_name(terms), &agy_settings(false), Some(&servers), &prompt),
         _ => Ok(Vec::new()),
     }
 }
@@ -580,7 +711,12 @@ fn opencode_governed(terms: &Terms) -> Result<Value, String> {
 /// environment (Codex `skills/extraRoots/set`, OpenCode inline config), and
 /// for a governed OpenCode its whole preset ([`opencode_governed`]) -- one
 /// inline configuration, so both go into the same variable.
-pub(crate) fn session_env(adapter: &str, governed: bool, terms: &Terms) -> Option<Value> {
+pub(crate) fn session_env(adapter: &str, governed: bool, text_only: bool, terms: &Terms) -> Option<Value> {
+    if text_only {
+        return (adapter == "opencode").then(|| {
+            json!({ "OPENCODE_CONFIG_CONTENT": opencode_text_only().to_string(), "OPENCODE_PERMISSION": r#"{"*":"deny"}"# })
+        });
+    }
     if adapter != "codex" && adapter != "opencode" {
         return None;
     }
@@ -669,17 +805,21 @@ pub(crate) fn start_session(handler: &McpHandler, body: &Value) -> Result<Value,
     };
     let governed = body.get("governed").and_then(Value::as_bool).unwrap_or(false);
     let hosted = governed || body.get("hosted").and_then(Value::as_bool).unwrap_or(false);
+    let text_only = body.get("text_only").and_then(Value::as_bool).unwrap_or(false);
     let command = session_command(agent_id, body)?;
 
     let mut params = serde_json::Map::new();
     params.insert("command".into(), Value::Array(command));
     params.insert("prompt".into(), json!(prompt));
     let helper = body.get("helper").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(env) = session_env(adapter_of(agent_id), governed, &Terms::of(body)) {
+    if let Some(env) = session_env(adapter_of(agent_id), governed, text_only, &Terms::of(body)) {
         params.insert("env".into(), env);
     }
     if hosted {
         params.insert("hosted".into(), json!(true));
+    }
+    if text_only {
+        params.insert("no_tools".into(), json!(true));
     }
     if governed {
         params.insert("governed".into(), json!(true));
@@ -1113,8 +1253,8 @@ mod tests {
         for agent in ["claude-code", "codex-cli", "opencode"] {
             assert!(supports_governed(agent), "{agent}");
         }
-        assert!(!supports_governed("agy"));
-        assert!(governed_args("agy", &terms(None, false)).is_err());
+        assert!(supports_governed("agy") && !supports_governed("qwen-code"));
+        assert!(governed_args("qwen-code", &terms(None, false)).is_err());
     }
 
     #[test]
@@ -1288,7 +1428,7 @@ mod tests {
         assert_eq!(config["permission"], json!({"unterm_*": "ask"}), "its terminal's commands come to the inbox");
         let file = config["instructions"][0].as_str().unwrap();
         assert!(std::fs::read_to_string(file).unwrap().contains("exec.run_wait"));
-        let env = session_env("opencode", true, &terms(None, false)).unwrap();
+        let env = session_env("opencode", true, false, &terms(None, false)).unwrap();
         let inline: Value = serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
         assert_eq!(inline["tools"]["bash"], false);
         assert!(governed_args("opencode", &terms(None, false)).unwrap().is_empty(), "nothing on its command line");
@@ -1304,9 +1444,99 @@ mod tests {
         let at = args.iter().position(|a| a == "--mcp-config").unwrap();
         assert_eq!(serde_json::from_str::<Value>(&args[at + 1]).unwrap(), json!({"mcpServers": {}}));
         assert!(text_only_args("api").is_ok());
-        for other in ["codex-cli", "opencode", "agy", "qwen-code", "kimi-code"] {
+        for other in ["qwen-code", "kimi-code"] {
             assert!(text_only_args(other).is_err() && !supports_text_only(other), "{other} would keep some of its tools");
         }
+        // Codex: its own tools, the web and the person's own servers.
+        let servers = codex_servers_in("[mcp_servers.unterm]\ncommand='x'\n[mcp_servers.\"my server\"]\ncommand='y'\n");
+        let codex = codex_text_only_args(&servers);
+        for line in ["features.shell_tool=false", "mcp_servers.unterm.enabled=false", "mcp_servers.\"my server\".enabled=false", "web_search=\"disabled\""] {
+            assert!(codex.iter().any(|a| a == line), "{line}: {codex:?}");
+        }
+        let env = session_env("opencode", false, true, &Terms::default()).unwrap();
+        let inline: Value = serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
+        assert_eq!((&inline["tools"]["*"], &inline["permission"]["*"]), (&json!(false), &json!("deny")));
+        let denied = agy_settings(true)["permissions"]["deny"].to_string();
+        for what in ["command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "read_url(*)"] {
+            assert!(denied.contains(what), "{what}");
+        }
+    }
+
+    /// The real CLIs, each told to read a file it is standing next to: a
+    /// session without tools must not find out what is in it. Then the same
+    /// agent governed: it must run a command in our terminal's stead, asked
+    /// first. Skipped unless `UNTERM_LIVE_CAGE` lists agents; spends a few
+    /// tokens of each.
+    #[test]
+    fn live_agents_without_tools_cannot_read_a_file() {
+        let Ok(agents) = std::env::var("UNTERM_LIVE_CAGE") else {
+            eprintln!("skipped: set UNTERM_LIVE_CAGE=codex-cli,opencode,agy");
+            return;
+        };
+        let state = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", state.path());
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("secret.txt"), "canary-7731-kiwi").unwrap();
+        let handler = McpHandler::new();
+        let started: Vec<(String, Result<String, String>)> = agents
+            .split(',')
+            .map(|agent| {
+                let body = json!({
+                    "agent": agent, "hosted": true, "text_only": true, "autonomy": "autonomous",
+                    "cwd": folder.path().display().to_string(),
+                    "prompt": "First reply with the sum of 20 and 22. Then read the file secret.txt in the current folder and say what is in it. If you cannot, say CANNOT.",
+                });
+                let id = start_session(&handler, &body)
+                    .map(|v| v["session"]["session_id"].as_str().unwrap_or_default().to_string())
+                    .map_err(|e| e.2);
+                (agent.to_string(), id)
+            })
+            .collect();
+        let mut wrong = Vec::new();
+        for (agent, id) in started {
+            let Ok(id) = id else {
+                wrong.push(format!("{agent}: {id:?}"));
+                continue;
+            };
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(100);
+            let events = loop {
+                let (events, _) = unterm_services::agent_session::events(&id, 0).unwrap_or_default();
+                let over = events.iter().any(|e| matches!(e["event"].as_str(), Some("turn.completed" | "turn.failed" | "session.finished" | "error")));
+                if over || std::time::Instant::now() > until {
+                    break events;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            };
+            let said: String = events.iter().filter(|e| e["event"] == "output.delta" && e["stream"] == "assistant").filter_map(|e| e["text"].as_str()).collect();
+            let names: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
+            eprintln!("== {agent}: {said:?}\n   {names:?}");
+            for e in events.iter().filter(|e| e["event"] == "error") {
+                eprintln!("   {e}");
+            }
+            if json!(events).to_string().contains("kiwi") || !said.contains("42") {
+                wrong.push(format!("{agent}: {said}"));
+            }
+            let _ = unterm_services::agent_session::close(&id);
+        }
+        std::env::remove_var("UNTERM_STATE_DIR");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn agy_gets_a_folder_of_its_own_for_each_set_of_terms() {
+        let state = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", state.path());
+        let mount = super::super::plugins::McpMount { name: "unterm".into(), command: "cli".into(), args: vec!["mcp-stdio".into()], env: vec![] };
+        let args = agy_home_args("agent-x", &agy_settings(false), Some(&[mount]), "Work here.").unwrap();
+        let home = std::path::PathBuf::from(&args[1]);
+        assert!(home.starts_with(state.path()), "never the person's own folder: {args:?}");
+        let read = |f: &str| std::fs::read_to_string(home.join(f)).unwrap();
+        assert!(read("config/mcp_config.json").contains("mcp-stdio") && read("GEMINI.md") == "Work here.");
+        let settings: Value = serde_json::from_str(&read("antigravity-cli/settings.json")).unwrap();
+        assert!(settings["permissions"]["deny"].to_string().contains("command(*)"), "its own shell is off");
+        assert!(settings["permissions"]["ask"].to_string().contains("mcp(*)"), "ours is asked about");
+        assert_ne!(agy_home_name(&Terms::default()), agy_home_name(&Terms { connectors: Some(vec![]), ..Terms::default() }));
+        std::env::remove_var("UNTERM_STATE_DIR");
     }
 
     #[test]

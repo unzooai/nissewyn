@@ -2096,7 +2096,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                     connectors: connectors.clone(),
                     space: space.clone(),
                 };
-                super::agent_run::session_env(&record.adapter, record.governed, &terms)
+                super::agent_run::session_env(&record.adapter, record.governed, text_only, &terms)
             });
             // Today's command line for the same agent: the conversation is
             // continued, the instructions (its own browser profile, handing
@@ -2125,6 +2125,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                         "env": skills,
                         "command": command,
                         "session_id": session,
+                        "no_tools": text_only,
                         "prompt": if text_only || record.as_ref().is_some_and(|r| r.governed) {
                             agent_prompt.clone()
                         } else {
@@ -2851,6 +2852,7 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
         }
     };
     finish(&store, &task, &run, &step, detail.clone(), state);
+    super::dev_work::spent(task.as_str(), &detail, state == State::Succeeded);
     // It ran on its own: a phone that asked for it is told, unless the person
     // wants to hear of such things later or not at all.
     let on_its_own = matches!(detail["trigger"].as_str(), Some("schedule" | "watch")) && detail["fold"].is_null();
@@ -4630,10 +4632,10 @@ mod tests {
         };
 
         // An agent with a shell of its own is chosen knowingly.
-        assert!(format!("{:#}", put(task(None, Some("agy"))).unwrap_err()).starts_with("[needs_acceptance]"));
-        assert!(set_run_settings(RunSettings { fallback_agent: "agy".into(), ..run_settings() }).is_err());
-        set_run_settings(RunSettings { accepted_agents: Some(vec!["agy".into()]), ..run_settings() }).unwrap();
-        put(task(None, Some("agy"))).unwrap();
+        assert!(format!("{:#}", put(task(None, Some("qwen-code"))).unwrap_err()).starts_with("[needs_acceptance]"));
+        assert!(set_run_settings(RunSettings { fallback_agent: "qwen-code".into(), ..run_settings() }).is_err());
+        set_run_settings(RunSettings { accepted_agents: Some(vec!["qwen-code".into()]), ..run_settings() }).unwrap();
+        put(task(None, Some("qwen-code"))).unwrap();
 
         // A space's folder is worked in once it is trusted.
         let folder = dir.path().join("shop");

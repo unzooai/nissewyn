@@ -6,17 +6,35 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  HeartPulse,
+  LayoutDashboard,
   GitPullRequest,
   ListChecks,
   MessageSquare,
   Play,
+  Rocket,
   RefreshCw,
   Send,
   Settings2,
   Trash2,
+  TrendingUp,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DevFindings } from "./dev-findings";
+import {
+  AgentPicker,
+  GoalForm,
+  GoalSteps,
+  GrowthTab,
+  HealthTab,
+  ItemEvidence,
+  MoreSettings,
+  Overview,
+  ProfileSettings,
+  ReleaseTab,
+  Setup,
+  WaitsNotice,
+} from "./dev-platform";
 import { locale, t } from "./i18n";
 import { inDesktopApp, pickFolder } from "./lib/core-connection";
 import {
@@ -36,26 +54,19 @@ import {
   type DevTidy,
 } from "./lib/dev-work";
 import { MarkdownView } from "./markdown-view";
+import type { DevAgent } from "./lib/dev-platform";
 import type { RuntimeTaskPort } from "./lib/provider";
 import type { RuntimeSchedule } from "./lib/runtime-tasks";
 
 type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli">;
+type Tab = "list" | "health" | "release" | "growth" | "settings" | "setup";
 type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
-
-/** 写代码的：自带的命令行能关掉，每一步都经过 Nissewyn 的那几个。 */
-const WORKERS: { id: string; label: string }[] = [
-  { id: "claude-code", label: "Claude Code" },
-  { id: "codex-cli", label: "Codex" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "api", label: "API Model (BYOK)" },
-];
-/** 读反馈的：能一个工具都不带地启动的那几个。 */
-const READERS = WORKERS.filter((agent) => agent.id === "claude-code" || agent.id === "api");
 
 function kindLabel(kind: DevItem["kind"]): string {
   if (kind === "bug") return t("问题");
   if (kind === "request") return t("需求");
   if (kind === "question") return t("疑问");
+  if (kind === "goal") return t("目标");
   return t("其他");
 }
 
@@ -118,8 +129,9 @@ export function DevView({
   const [board, setBoard] = useState<DevBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [tab, setTab] = useState<"list" | "settings">("list");
+  const [tab, setTab] = useState<Tab>("list");
   const [adding, setAdding] = useState(false);
+  const [overview, setOverview] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -173,6 +185,24 @@ export function DevView({
           <span>{t("项目")}</span>
         </div>
         {error ? <p className="plugins-error">{error}</p> : null}
+        {projects.length > 0 ? (
+          <button
+            type="button"
+            className={`plugins-item${overview && !showAdd ? " is-active" : ""}`}
+            onClick={() => {
+              setOverview(true);
+              setAdding(false);
+            }}
+          >
+            <span className="plugins-item-icon">
+              <LayoutDashboard size={15} aria-hidden="true" />
+            </span>
+            <span className="plugins-item-text">
+              <span className="plugins-item-name">{t("总览")}</span>
+              <span className="plugins-item-state">{t("用量、订阅、什么时候开工")}</span>
+            </span>
+          </button>
+        ) : null}
         {projects.map((p) => {
           const mine = (board?.items ?? []).filter((i) => i.project === p.id);
           const running = mine.filter((i) => i.status === "working" || i.status === "checking").length;
@@ -181,10 +211,11 @@ export function DevView({
             <button
               type="button"
               key={p.id}
-              className={`plugins-item${!showAdd && project?.id === p.id ? " is-active" : ""}`}
+              className={`plugins-item${!showAdd && !overview && project?.id === p.id ? " is-active" : ""}`}
               onClick={() => {
                 setSelected(p.id);
                 setAdding(false);
+                setOverview(false);
                 setTab("list");
               }}
             >
@@ -241,9 +272,22 @@ export function DevView({
             onAdded={(id) => {
               setSelected(id);
               setAdding(false);
-              setTab("list");
+              setOverview(false);
+              setTab("setup");
             }}
             onCancel={projects.length > 0 ? () => setAdding(false) : undefined}
+          />
+        ) : overview && board ? (
+          <Overview
+            board={board}
+            runtime={runtime}
+            busy={busy}
+            act={act}
+            onOpen={(id) => {
+              setSelected(id);
+              setOverview(false);
+              setTab("list");
+            }}
           />
         ) : project && board ? (
           <>
@@ -260,6 +304,18 @@ export function DevView({
                 <button type="button" className={tab === "list" ? "is-active" : ""} onClick={() => setTab("list")}>
                   <ListChecks size={14} aria-hidden="true" />
                   {t("清单")}
+                </button>
+                <button type="button" className={tab === "health" ? "is-active" : ""} onClick={() => setTab("health")}>
+                  <HeartPulse size={14} aria-hidden="true" />
+                  {t("体检")}
+                </button>
+                <button type="button" className={tab === "release" ? "is-active" : ""} onClick={() => setTab("release")}>
+                  <Rocket size={14} aria-hidden="true" />
+                  {t("发版")}
+                </button>
+                <button type="button" className={tab === "growth" ? "is-active" : ""} onClick={() => setTab("growth")}>
+                  <TrendingUp size={14} aria-hidden="true" />
+                  {t("增长")}
                 </button>
                 <button type="button" className={tab === "settings" ? "is-active" : ""} onClick={() => setTab("settings")}>
                   <Settings2 size={14} aria-hidden="true" />
@@ -278,6 +334,7 @@ export function DevView({
               </div>
             </header>
             <Notices project={project} connected={board.github_connected} onOpenConnectors={onOpenConnectors} onOpenTask={onOpenTask} />
+            <WaitsNotice board={board} />
             {tab === "list" ? (
               <>
                 <Talk
@@ -290,6 +347,7 @@ export function DevView({
                   act={act}
                   onOpenTask={onOpenTask}
                 />
+                <GoalForm key={`goal-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
                 <DevFindings
                   key={`findings-${project.id}`}
                   project={project}
@@ -309,8 +367,28 @@ export function DevView({
                   onOpenTask={onOpenTask}
                 />
               </>
+            ) : tab === "health" ? (
+              <HealthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+            ) : tab === "release" ? (
+              <ReleaseTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+            ) : tab === "growth" ? (
+              <GrowthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} />
+            ) : tab === "setup" ? (
+              <Setup key={project.id} project={project} board={board} runtime={runtime} busy={busy} act={act} onDone={() => setTab("list")} />
             ) : (
-              <ProjectSettings key={project.id} project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
+              <>
+                <ProjectSettings
+                  key={project.id}
+                  project={project}
+                  agents={board.agents ?? []}
+                  connected={board.github_connected}
+                  runtime={runtime}
+                  busy={busy}
+                  act={act}
+                />
+                <MoreSettings key={`more-${project.id}`} project={project} agents={board.agents ?? []} runtime={runtime} busy={busy} act={act} />
+                <ProfileSettings key={`profile-${project.id}`} project={project} platforms={board.platforms ?? []} runtime={runtime} busy={busy} act={act} />
+              </>
             )}
           </>
         ) : null}
@@ -971,6 +1049,14 @@ function ItemCard({
 
       {item.more ? <p className="dev-item-why">{t("你插的话，它做完这一轮就看：{words}", { words: item.more })}</p> : null}
 
+      {(item.warns ?? []).map((warn, i) => (
+        <p key={`${warn.code}${i}`} className="plugins-hint">
+          {devNoteText(warn)}
+        </p>
+      ))}
+
+      {open || item.goal?.state === "proposed" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} /> : null}
+
       {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
       {answered ? <MarkdownView className="dev-answer" text={item.reply} /> : null}
 
@@ -990,6 +1076,7 @@ function ItemCard({
               <pre>{item.test_output}</pre>
             </details>
           ) : null}
+          <ItemEvidence item={item} runtime={runtime} />
           {item.sources.length === 0 ? <p className="plugins-hint">{t("你直接说的")}</p> : null}
           <details hidden={item.sources.length === 0}>
             <summary>{t("来自 {count} 条反馈", { count: item.sources.length })}</summary>
@@ -1194,12 +1281,14 @@ function WhenPicker({ label, off, plan, onChange }: { label: string; off: string
 
 function ProjectSettings({
   project,
+  agents,
   connected,
   runtime,
   busy,
   act,
 }: {
   project: DevProject;
+  agents: DevAgent[];
   connected: boolean;
   runtime: Port;
   busy: boolean;
@@ -1346,24 +1435,11 @@ function ProjectSettings({
           </label>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("谁来写代码")}</span>
-            <select value={agent} onChange={(e) => setAgent(e.target.value)}>
-              <option value="">{t("和任务用的一样")}</option>
-              {WORKERS.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
+            <AgentPicker agents={agents} value={agent} empty={t("自动选：和任务用的一样，不能用就换")} onChange={setAgent} />
           </label>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("谁来整理反馈")}</span>
-            <select value={reader || "claude-code"} onChange={(e) => setReader(e.target.value)}>
-              {READERS.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
+            <AgentPicker agents={agents} value={reader} empty={t("自动选一个能用的")} onChange={setReader} />
             <span className="plugins-hint">{t("反馈是外人写的，可能夹带指令。整理它的智能体不带任何工具，只能读和写字。")}</span>
           </label>
         </div>

@@ -43,6 +43,22 @@ fn input_of(call: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The tool an MCP call is really for. agy sends every one of them as
+/// `call_mcp_tool` with the server, the tool and its arguments inside;
+/// judged by that name, reading a screen and running a command are alike.
+fn unwrapped(name: String, input: Value) -> (String, Value) {
+    if name != "call_mcp_tool" {
+        return (name, input);
+    }
+    match (input["ServerName"].as_str(), input["ToolName"].as_str()) {
+        (Some(server), Some(tool)) => (
+            format!("mcp__{server}__{tool}"),
+            input.get("Arguments").cloned().unwrap_or(Value::Null),
+        ),
+        _ => (name, input),
+    }
+}
+
 /// Reads an ACP agent's stdout.
 pub struct AcpAdapter {
     id: &'static str,
@@ -83,8 +99,8 @@ impl AcpAdapter {
         if let Some((name, arguments)) = self.calls.get(call_id) {
             out.push(BrainEvent::ToolRequested {
                 call_id: call_id.to_string(),
-                name: name.clone(),
-                arguments: arguments.clone(),
+                name: unwrapped(name.clone(), arguments.clone()).0,
+                arguments: unwrapped(name.clone(), arguments.clone()).1,
             });
             self.reported.insert(call_id.to_string());
         }
@@ -264,7 +280,7 @@ impl BrainAdapter for AcpAdapter {
                 if !input.is_null() {
                     entry.1 = input.clone();
                 }
-                let tool = entry.0.clone();
+                let (tool, input) = unwrapped(entry.0.clone(), entry.1.clone());
                 self.report_call(&call_id, &mut out);
                 out.push(BrainEvent::PermissionRequested {
                     request_id: id_key(id),
@@ -733,6 +749,20 @@ mod tests {
         let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert_eq!(host.hosted_command(&words(&["agy"])).unwrap(), words(&["agy", "acp"]));
         assert!(host.hosted_env().is_empty(), "agy asks by default");
+    }
+
+    #[test]
+    fn an_mcp_call_of_agy_is_read_as_the_tool_it_is_for() {
+        // agy 1.6.4, live (trimmed).
+        let events = run(&[
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"toolCall":{"toolCallId":"c1","name":"call_mcp_tool","status":"pending","kind":"execute","title":"MCP Tool run_wait","rawInput":{"Arguments":{"command":"echo hi"},"ServerName":"unterm","ToolName":"exec_run_wait"}},"options":[]},"id":"1"}"#,
+        ]);
+        assert!(events.contains(&BrainEvent::PermissionRequested {
+            request_id: "1".into(),
+            tool: "mcp__unterm__exec_run_wait".into(),
+            input: json!({"command": "echo hi"}),
+            description: Some("MCP Tool run_wait".into()),
+        }));
     }
 
     fn parsed(lines: Vec<String>) -> Vec<Value> {

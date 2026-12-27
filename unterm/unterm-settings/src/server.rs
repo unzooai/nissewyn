@@ -119,7 +119,7 @@ fn run_server(listener: TcpListener, auth_token: String, handler: Arc<McpHandler
     }
 }
 
-fn handle_client(mut stream: TcpStream, auth_token: &str, handler: &McpHandler) -> Result<()> {
+fn handle_client(mut stream: TcpStream, auth_token: &str, handler: &Arc<McpHandler>) -> Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT)).ok();
     stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
     stream.set_nodelay(true).ok();
@@ -359,7 +359,7 @@ fn write_status_response(
     write_response(stream, &resp)
 }
 
-fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
+fn route(req: &Request, auth_token: &str, handler: &Arc<McpHandler>) -> Response {
     let path = req.path.as_str();
 
     // Public (no auth) endpoints
@@ -479,7 +479,7 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         ("GET", "/api/state") => api_state(handler),
         ("GET", "/api/shells") => api_shells(),
         (method, path) if path == "/api/dev" || path.starts_with("/api/dev/") => {
-            super::dev_work::api(method, path, &parse_json_body(&req.body))
+            super::dev_work::api(handler, method, path, &parse_json_body(&req.body))
         }
         ("GET", "/api/plugins") => super::plugins::api_list(),
         ("GET", "/api/connectors") => super::connectors::api_list(),
@@ -3047,7 +3047,7 @@ mod tests {
 
     #[test]
     fn api_routes_require_the_instance_bearer_token() {
-        let handler = McpHandler::new();
+        let handler = Arc::new(McpHandler::new());
         let response = route(
             &request("GET", "/api/health", None, Vec::new()),
             "secret",
@@ -3083,7 +3083,7 @@ mod tests {
 
     #[test]
     fn bootstrap_remains_public_but_api_reference_is_token_gated() {
-        let handler = McpHandler::new();
+        let handler = Arc::new(McpHandler::new());
         let bootstrap = route(
             &request("GET", "/bootstrap.json", None, Vec::new()),
             "secret",
@@ -3104,7 +3104,7 @@ mod tests {
 
     #[test]
     fn api_reference_uses_the_same_meta_surface_as_mcp() {
-        let handler = McpHandler::new();
+        let handler = Arc::new(McpHandler::new());
         let response = route(
             &request("GET", "/api/reference", Some("secret"), Vec::new()),
             "secret",
@@ -3345,7 +3345,7 @@ mod tests {
         // Every provider route must sit behind the same token as the rest;
         // one that did not would be a way to unbind somebody's browser from
         // any page they happened to visit.
-        let handler = McpHandler::new();
+        let handler = Arc::new(McpHandler::new());
         for (method, path) in [
             ("GET", "/api/providers"),
             ("GET", "/api/providers/leases"),
@@ -3381,7 +3381,7 @@ mod tests {
     fn listing_providers_does_not_go_looking_unless_asked() {
         // Opening the page must not wake the user's browser on every
         // refresh; rediscovery is a button.
-        let handler = McpHandler::new();
+        let handler = Arc::new(McpHandler::new());
         let response = route(
             &request("GET", "/api/providers", Some("secret"), Vec::new()),
             "secret",

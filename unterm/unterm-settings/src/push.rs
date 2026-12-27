@@ -286,6 +286,7 @@ fn needs_you(items: &[Value], zh: bool) -> Value {
         [one] => {
             let title = one["view"]["title"].as_str().filter(|t| !t.is_empty()).map_or(product.clone(), str::to_string);
             let body = match one["kind"].as_str() {
+                Some("question") if one["source"]["type"] == "dev" => say("开发维护有一件事等你看", "Development work is waiting for you"),
                 Some("question") => say("有一步要你亲手做", "A step needs you to do it by hand"),
                 Some("reconcile") => say("有一步断在半路，看一眼做成了没有", "A step was cut off midway: did it happen?"),
                 _ => say("在等你点头", "Waiting for your yes or no"),
@@ -300,7 +301,7 @@ fn needs_you(items: &[Value], zh: bool) -> Value {
 /// The things that have waited long enough and were not told yet. Forgets
 /// what no longer waits.
 fn due(items: &[Value], seen: &mut HashMap<String, Instant>, told: &mut Vec<String>, now: Instant) -> Vec<Value> {
-    let id = |item: &Value| item["id"].as_str().unwrap_or_default().to_string();
+    let id = |item: &Value| item["inbox_item_id"].as_str().unwrap_or_default().to_string();
     let waiting: Vec<String> = items.iter().map(id).collect();
     seen.retain(|key, _| waiting.contains(key));
     told.retain(|key| waiting.contains(key));
@@ -314,6 +315,23 @@ fn due(items: &[Value], seen: &mut HashMap<String, Instant>, told: &mut Vec<Stri
         }
     }
     out
+}
+
+/// What the development work came to in a day.
+pub(crate) fn digest(done: u64, pulls: u64, waiting: u64) {
+    if device_ids().is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("phone-push".into()).spawn(move || {
+        tell(|zh| {
+            let body = if zh {
+                format!("完成 {done} 件，草稿 PR {pulls} 个，等你看 {waiting} 件")
+            } else {
+                format!("{done} done, {pulls} draft pull requests, {waiting} waiting for you")
+            };
+            json!({"title": unterm_protocol::product_name(), "body": body, "tag": "digest"})
+        })
+    });
 }
 
 /// A task that ran on its own has something to say, and did not ask to be
@@ -423,7 +441,7 @@ mod tests {
 
     #[test]
     fn what_waits_is_told_once_and_not_at_once() {
-        let item = |id: &str| json!({"id": id, "kind": "approval", "view": {"title": "Shop"}});
+        let item = |id: &str| json!({"inbox_item_id": id, "kind": "approval", "view": {"title": "Shop"}});
         let (mut seen, mut told, start) = (HashMap::new(), Vec::new(), Instant::now());
         assert!(due(&[item("a")], &mut seen, &mut told, start).is_empty(), "someone at the computer may answer");
         assert_eq!(due(&[item("a")], &mut seen, &mut told, start + GRACE).len(), 1);
@@ -438,7 +456,7 @@ mod tests {
 
     #[test]
     fn a_notification_names_the_task_and_not_the_command() {
-        let item = json!({"id": "a", "kind": "approval", "view": {"title": "Shop", "detail": "curl -H 'key: s3cret'"}});
+        let item = json!({"inbox_item_id": "a", "kind": "approval", "view": {"title": "Shop", "detail": "curl -H 'key: s3cret'"}});
         let said = needs_you(&[item.clone()], false);
         assert_eq!((&said["title"], &said["body"]), (&json!("Shop"), &json!("Waiting for your yes or no")));
         assert!(!said.to_string().contains("s3cret"));

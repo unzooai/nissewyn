@@ -4,6 +4,7 @@
  */
 
 import { t } from "../i18n";
+import type { DevAgent, DevGoal, DevHealth, DevPullReview, DevRelease, DevReview, DevWorker } from "./dev-platform";
 import type { RuntimeSchedule } from "./runtime-tasks";
 
 /** 出了什么事：运行时给原因码和原话，这里按界面语言说出来。 */
@@ -28,7 +29,7 @@ export type DevProject = {
   reading: string[];
   reading_task: string;
   error: DevNote | null;
-  pulls: { number: number; title: string; url: string; draft: boolean }[];
+  pulls: { number: number; title: string; url: string; draft: boolean; outside?: boolean }[];
   /** 还没整理的反馈条数。 */
   unread: number;
   collecting: boolean;
@@ -44,6 +45,26 @@ export type DevProject = {
   tidied_at: string | null;
   /** 正在看 GitHub 上有哪些开着。 */
   tidying: boolean;
+  /** 只看不动；空的是到草稿 PR。 */
+  level?: "" | "look" | "watch";
+  tier?: "" | "high" | "low";
+  review?: "" | "on";
+  reviewer?: string;
+  fallback?: string;
+  hooks?: boolean;
+  repairs?: number | null;
+  most_files?: number | null;
+  skip_labels?: string;
+  tokens_per_day?: number;
+  item_tokens?: number;
+  author?: string;
+  serve?: string;
+  release?: DevRelease;
+  health?: DevHealth;
+  checking_health?: boolean;
+  pull_reviews?: Record<string, DevPullReview>;
+  /** 开发服务所在的终端。 */
+  bench?: string | null;
 };
 
 /** 空的和 tell 一样：以前的项目没有选过。 */
@@ -114,7 +135,7 @@ export type DevItemStatus =
 export type DevItem = {
   id: string;
   project: string;
-  kind: "bug" | "request" | "question" | "other";
+  kind: "bug" | "request" | "question" | "other" | "goal";
   title: string;
   brief: string;
   urgent: boolean;
@@ -151,6 +172,11 @@ export type DevItem = {
   check: { state: "" | "waiting" | "asked"; verdict: DevFinding["verdict"]; met: number; all: number } | null;
   /** 智能体正等人批准一步。 */
   waiting?: boolean;
+  goal?: DevGoal | null;
+  review?: DevReview | null;
+  tokens?: number;
+  /** 值得知道，但不为它停下。 */
+  warns?: DevNote[];
 };
 
 export type DevBoard = {
@@ -161,6 +187,14 @@ export type DevBoard = {
   max_running: number;
   max_per_project: number;
   github_connected: boolean;
+  agents?: DevAgent[];
+  google_accepted?: boolean;
+  worker?: DevWorker;
+  /** 现在为什么不自动开工；null 是没有原因要等。 */
+  waits?: string | null;
+  tokens_per_day?: number;
+  digest?: { done: number; pulls: number; held: number; failed: number };
+  platforms?: string[];
 };
 
 export type DevAction =
@@ -195,6 +229,9 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
     case "held": {
       // 什么都没改的，没有东西可推。
       const empty = item.holds.some((hold) => hold.code === "no_change");
+      // 等你同意计划的，还没有东西可推；用完了限额的，再开始就是。
+      if (item.holds.some((hold) => hold.code === "plan")) return ["revise", "open", "dismiss"];
+      if (item.holds.some((hold) => hold.code === "budget" || hold.code === "rounds")) return ["start", "open", ...copy, "dismiss"];
       return empty ? ["open", "revise", "dismiss"] : ["revise", "push", "open", ...copy, "dismiss"];
     }
     case "failed":
@@ -334,7 +371,7 @@ export function devNoteText(note: DevNote): string {
     case "tidying":
       return t("做完的 Issue 没能自动处理：{detail}", { detail: devErrorText(detail) });
     case "changed_since":
-      return t("{detail} 在检查之后又有变化，再检查一次", { detail });
+      return detail ? t("{detail} 在检查之后又有变化，再检查一次", { detail }) : t("检查之后又有变化，再检查一次");
     case "say":
       return t("没能弄懂这句话：{detail}", { detail });
     case "worktree":
@@ -365,6 +402,38 @@ export function devNoteText(note: DevNote): string {
       return detail ? t("像是包含密钥的文件：{detail}", { detail }) : t("改动里有像密钥的内容");
     case "many_files":
       return t("一次改了 {detail} 个文件", { detail });
+    case "plan":
+      return detail ? t("没列出能用的步骤：{detail}", { detail }) : t("步骤列好了，看看要不要这样做");
+    case "rounds":
+      return t("已经出动 {detail} 次还没做完，先停下。接着做就再点开始", { detail });
+    case "budget":
+      return t("到了这一项的 token 限额（用了 {detail}）。接着做就再点开始", { detail });
+    case "hook":
+      return t("仓库自己的提交检查没过：{detail}", { detail });
+    case "gate":
+      return t("检查没通过：{detail}", { detail });
+    case "step":
+      return t("这一步还没算做完：{detail}", { detail });
+    case "review":
+      return t("另一个智能体看出了问题：{detail}", { detail });
+    case "no_review":
+      return t("没能让另一个智能体看：{detail}", { detail });
+    case "verify":
+      return t("在 {detail} 上没通过", { detail });
+    case "host_away":
+      return t("连不上 {detail}，那边没验证", { detail });
+    case "no_progress":
+      return t("自己改了几次，还是同样的问题，要你看看");
+    case "stray":
+      return t("多出了不该提交的文件：{detail}", { detail });
+    case "ripple":
+      return t("这些地方可能也要跟着改：{detail}", { detail });
+    case "companion":
+      return t("别的项目可能要跟着改：{detail}", { detail });
+    case "one_sided":
+      return t("样式写死了左右，从右往左的语言会反：{detail}", { detail });
+    case "check":
+      return t("没能检查：{why}", { why: detail });
     default:
       return detail || note.code;
   }
@@ -382,6 +451,7 @@ export function devErrorText(failure: unknown): string {
   const exists = /exists:([^（(]+)/.exec(raw);
   if (exists) return t("那里已经有同名的文件夹：{path}", { path: exists[1].trim() });
   if (/not a GitHub repository/.test(raw)) return t("这不是 GitHub 仓库地址");
+  if (/\bno_versions\b/.test(raw)) return t("没认出版本号写在哪，在设置的「看全部」里填 versions");
   if (/not a folder/.test(raw)) return t("没有这个文件夹");
   if (/agent is working on it/.test(raw)) return t("有智能体正在做它，先停下来");
   const long = /too_long:(\d+)/.exec(raw);

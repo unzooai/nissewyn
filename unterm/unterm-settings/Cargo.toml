@@ -44,6 +44,9 @@ unterm-tasks.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+[target."cfg(windows)".dependencies]
+winapi = { workspace = true, features = ["winbase", "winuser", "sysinfoapi", "fileapi", "winnt"] }
+
 [dev-dependencies]
 unterm-brain.workspace = true
 unterm-gateway.workspace = true

@@ -96,6 +96,18 @@ pub fn items() -> Vec<Value> {
         ));
     }
 
+    for item in super::dev_work::waiting() {
+        out.push(pending(
+            Kind::Question,
+            item["id"].as_str().unwrap_or_default(),
+            None,
+            None,
+            item["at"].as_str(),
+            json!({"type": "dev", "project": item["project"], "item": item["item"], "what": item["what"]}),
+            json!({"title": item["title"], "project": item["name"], "holds": item["holds"]}),
+        ));
+    }
+
     out.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
     out
 }

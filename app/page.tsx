@@ -12167,7 +12167,7 @@ export default function HomePage() {
 
         {activeView === "approvals" && (
           <section className="approvals-view">
-            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onDone={refreshNeeds} />
+            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onOpenDev={() => openView("dev")} onDone={refreshNeeds} />
             {approvals.length ? (
               <>
                 <div className="approval-inbox-toolbar">

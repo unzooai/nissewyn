@@ -162,7 +162,19 @@ pub struct TaskContext {
     /// `person_words`, never by an agent.
     #[serde(skip)]
     pub confines: Option<crate::confine::Confines>,
+    /// It only reads the message and answers: every tool it asks for is
+    /// refused, whatever a rule or the level says, and one that ran without
+    /// asking ends the session. The agent was started without its tools
+    /// already; this is for the one its settings left on.
+    #[serde(skip)]
+    pub no_tools: bool,
 }
+
+/// What an agent that was given no tools is told when it reaches for one.
+pub const NO_TOOLS: &str = "This session has no tools. Everything you need is in the message: answer from it.";
+
+/// And what is recorded when one ran all the same.
+pub const NO_TOOLS_BROKEN: &str = "[used_a_tool] The agent used a tool in a session that must not have any, so it was stopped and its answer is not used.";
 
 /// What an unattended session's agent is told when a step is skipped.
 pub const SKIPPED_UNATTENDED: &str = "This step needs the person's own yes and they asked not to be waited for, so it was not done. \
@@ -866,7 +878,9 @@ fn start_with(
                         // reply box is closed too. Sent back at once, the
                         // agent asks in its reply and ends the turn; the
                         // person answers in their next message.
-                        if let (Some(host), true) = (&host, crate::tool_risk::asks_the_person(tool)) {
+                        if let (Some(host), true) = (&host, context.no_tools) {
+                            turned_away = Some((request_id.clone(), host.clone(), NO_TOOLS.to_string(), input.clone()));
+                        } else if let (Some(host), true) = (&host, crate::tool_risk::asks_the_person(tool)) {
                             redirected = Some((request_id.clone(), host.clone(), input.clone()));
                         } else if let (Some(host), Some(why)) = (
                             &host,
@@ -935,6 +949,7 @@ fn start_with(
                             pending.lock().unwrap().insert(request_id.clone(), input.clone());
                         }
                     }
+                    let used_a_tool = context.no_tools && matches!(&event, BrainEvent::ToolResult { ok: true, .. });
                     let mut described = describe(&event);
                     if let (Some(risk), Some(approval)) =
                         (asked_risk, described.get_mut("approval").and_then(Value::as_object_mut))
@@ -1007,6 +1022,16 @@ fn start_with(
                         let mut resolved = resolution(&request_id, &decision, "unterm");
                         turn.stamp_now(&mut resolved);
                         push(&events, &context, &id, resolved);
+                    }
+                    if used_a_tool {
+                        let mut broken = json!({"event": "error", "message": NO_TOOLS_BROKEN});
+                        turn.stamp_now(&mut broken);
+                        push(&events, &context, &id, broken);
+                        // Not from here: ending it waits for this very thread.
+                        let id = id.clone();
+                        std::thread::spawn(move || {
+                            let _ = interrupt(&id, 0);
+                        });
                     }
                     if let Some((request_id, host, why, input)) = turned_away {
                         let decision = Decision::Deny { message: why, interrupt: false };
