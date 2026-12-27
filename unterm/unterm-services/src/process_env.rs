@@ -69,8 +69,6 @@ fn set_by_the_person(_name: &str) -> bool {
 /// makes shell discovery, agent discovery and the shells themselves see one
 /// identical PATH.
 fn apply_path_append(config: &Config) {
-    // Only the Windows block below appends to it; other platforms read as-is.
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut additions: Vec<std::path::PathBuf> = config
         .list_of("path_append")
         .ok()
@@ -99,13 +97,93 @@ fn apply_path_append(config: &Config) {
         }
         additions.extend(standard.into_iter().filter(|path| path.is_dir()));
     }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        additions.extend(usual_places(home.as_deref()).into_iter().filter(|path| path.is_dir()));
+    }
 
     let current = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let current = if is_bare(&current) { from_login_shell().unwrap_or(current) } else { current };
     let paths = merged_path(std::env::split_paths(&current), additions);
     match std::env::join_paths(paths) {
         Ok(path) => std::env::set_var("PATH", path),
         Err(error) => log::warn!("could not extend PATH: {error}"),
     }
+}
+
+/// Where Homebrew, npm and the agents' own installers put programs.
+#[cfg_attr(windows, allow(dead_code))]
+fn usual_places(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut places: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = home {
+        places.extend([".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".cargo/bin", ".opencode/bin"].map(|below| home.join(below)));
+    }
+    places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+    places
+}
+
+/// Whether this is only what macOS gives a program opened from the Finder
+/// or the Dock. The person's own PATH is made by their shell, which such a
+/// program never went through: `claude`, and the `node` it runs on, are not
+/// found.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_bare(path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path)
+        .all(|dir| ["", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().any(|system| dir == std::path::Path::new(system)))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MARK: &str = "__path__";
+
+/// The PATH between the marks: a shell's start-up files may print around it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn marked(said: &str) -> Option<&str> {
+    said.split(MARK).nth(1).map(str::trim).filter(|path| path.contains('/'))
+}
+
+/// The PATH the person's own shell has. A shell that takes too long to say
+/// is left; the usual places are added either way.
+#[cfg(target_os = "macos")]
+fn from_login_shell() -> Option<std::ffi::OsString> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Read apart from the wait: something a start-up file left running may
+    // keep the pipe open.
+    std::thread::spawn(move || {
+        let (mut said, mut some) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n) = out.read(&mut some) {
+            if n == 0 {
+                break;
+            }
+            said.extend_from_slice(&some[..n]);
+            let text = String::from_utf8_lossy(&said).into_owned();
+            if text.matches(MARK).count() >= 2 {
+                let _ = tx.send(text);
+                return;
+            }
+        }
+    });
+    let said = rx.recv_timeout(std::time::Duration::from_secs(5)).ok();
+    if said.is_none() {
+        log::warn!("the login shell did not say its PATH");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    marked(&said?).map(std::ffi::OsString::from)
 }
 
 fn merged_path(
@@ -155,6 +233,18 @@ fn apply_session_env(config: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_opened_from_the_finder_is_known_by_its_path() {
+        let joined = |dirs: &[&str]| std::env::join_paths(dirs).unwrap();
+        assert!(is_bare(&joined(&["/usr/bin", "/bin", "/usr/sbin", "/sbin"])));
+        assert!(!is_bare(&joined(&["/opt/homebrew/bin", "/usr/bin"])));
+        assert_eq!(marked("Welcome!\n__path__/opt/homebrew/bin:/usr/bin__path__bye"), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(marked("nothing"), None);
+        let places = usual_places(Some(std::path::Path::new("/Users/me")));
+        assert!(places.contains(&"/Users/me/.local/bin".into()) && places.contains(&"/opt/homebrew/bin".into()));
+    }
+
 
     #[test]
     fn path_extensions_keep_order_and_do_not_duplicate_entries() {

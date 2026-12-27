@@ -33,7 +33,36 @@ powershell -File apps\nissewyn\build-installer.ps1
 `nissewyn.exe`、`nissewyn-service.exe`、`nissewyn-cli.exe` 和后台服务的辅助文件，
 各自都在同一目录里找彼此。
 
-### 签名
+### macOS
+
+在 Mac 上，仓库根目录：
+
+```bash
+xcode-select --install          # 没装过命令行工具时
+npm ci                          # Node 22.13 或更新
+bash apps/nissewyn/build-macos.sh
+```
+
+产物在 `apps/nissewyn/src-tauri/target/<架构>/release/bundle/` 的 `macos/` 和 `dmg/` 下，
+架构跟着这台 Mac 走。要给另一种芯片打包，先 `rustup target add x86_64-apple-darwin`
+（或 `aarch64-apple-darwin`），再加 `--target`。
+
+签名并公证（钥匙串里有 Developer ID 证书，并用 `xcrun notarytool store-credentials unzoo-notary` 存过凭据）：
+
+```bash
+bash apps/nissewyn/build-macos.sh --require-signature --notarize
+```
+
+没有证书也能打包，但别人下载后系统会拦，要在“系统设置 › 隐私与安全性”里点“仍要打开”。
+
+打好后至少试这几样：
+- **从访达打开**（不是从终端运行），看 设置 › 智能体 能不能找到 `claude`、`codex`。从访达打开的程序
+  只有系统最短的 PATH，后台服务会去问你的登录 shell，这一步只有真机能验证。
+- 让智能体跑一条命令、打开一个网页（要先装 Unzoo 浏览器）。
+- 终端页里 Ctrl+C 是中断，⌘C 是复制。
+- 打开“登录系统后在后台运行”，注销再登录，看定时任务照常。
+
+### 签名（Windows）
 
 不签名的安装包，Windows SmartScreen 会拦一道“已保护你的电脑”。发布用的包要用代码签名证书签：
 
@@ -79,4 +108,4 @@ powershell -File apps\nissewyn\build-installer.ps1 -RequireSignature
 | Linux | `$XDG_CONFIG_HOME/autostart/ai.unzoo.nissewyn.desktop`（默认 `~/.config`） |
 
 都只属于当前用户，不需要管理员权限，也都会出现在系统自己的“登录项 / 启动应用”列表里。
-macOS 和 Linux 的安装包还没有做（`build-installer.ps1` 只打 Windows MSI），这部分代码先就位。
+`build-installer.ps1` 打 Windows 的 MSI，`build-macos.sh` 打 macOS 的 app 和 dmg，`build-linux.sh` 打 Linux 的包。

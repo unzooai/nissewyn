@@ -183,7 +183,7 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
     getrandom::fill(&mut out).expect("OS CSPRNG unavailable");
     out
@@ -214,7 +214,7 @@ fn write_private_file(path: &std::path::Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hex::encode(hasher.finalize())
@@ -641,6 +641,17 @@ fn current_bound_port(default_port: u16) -> u16 {
     }
 }
 
+/// Where other devices of the person's reach this computer; none while that
+/// is turned off.
+pub(crate) fn own_addresses() -> Vec<String> {
+    let cfg = load_or_init_config();
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let port = current_bound_port(cfg.port);
+    detect_network_addresses().iter().map(|a| format!("http://{}:{port}", a.ip)).collect()
+}
+
 pub fn status_snapshot() -> Value {
     let cfg = load_or_init_config();
     let hostname = hostname::get()
@@ -986,6 +997,14 @@ fn handle_remote_conn(mut stream: TcpStream, handler: &Arc<McpHandler>) -> Resul
             );
         };
         return handle_websocket(stream, &req, handler, device);
+    }
+
+    // A message for a task that waits for one, by the key in its address.
+    if req.method == "POST" {
+        if let Some(key) = req.path.strip_prefix("/hook/") {
+            let reply = crate::console_tasks::api_hook(key, &req.body);
+            return crate::server::write_response(&mut stream, &reply);
+        }
     }
 
     // Public (LAN/Tailscale-gated) routes

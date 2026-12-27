@@ -57,6 +57,8 @@ textarea { min-height: 44px; max-height: 40vh; resize: vertical; }
 .turn .ask { margin-left: 15%; background: var(--bubble); border-radius: 12px 12px 4px 12px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn .reply { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn .status { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.file { position: fixed; inset: 0; z-index: 4; background: var(--bg); overflow: auto; padding: calc(12px + env(safe-area-inset-top)) 16px 24px; }
+.file pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 ui-monospace, Consolas, monospace; }
 .empty { color: var(--muted); padding: 8px 0; }
 .toast { position: fixed; left: 16px; right: 16px; bottom: 90px; z-index: 3; background: var(--text); color: var(--bg);
   border-radius: 10px; padding: 10px 14px; text-align: center; display: none; }
@@ -98,6 +100,11 @@ textarea { min-height: 44px; max-height: 40vh; resize: vertical; }
     <button class="primary" id="send" data-t="Send">Send</button>
   </div>
 </div>
+<div class="file hidden" id="file" role="dialog" aria-modal="true">
+  <button class="link" id="fileBack" data-t="Back">Back</button>
+  <strong id="fileName"></strong>
+  <pre id="fileText"></pre>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -136,6 +143,9 @@ const ZH = {
   "Everything is stopped. Nothing starts by itself.": "已全部停下，不会再自动开始任何任务。",
   "Let it go on": "恢复",
   "waiting to be sent": "等这一轮做完再发",
+  "Back": "返回",
+  "This file can only be opened on the computer.": "这个文件要在电脑上打开。",
+  "Only the beginning is shown.": "只显示了开头的一部分。",
   "Scheduled": "定时",
   "Working…": "正在做…",
   "Sent": "已发送",
@@ -429,6 +439,15 @@ async function refreshThread() {
     running = running || isRunning;
     const reply = turn.reply || turn.summary || turn.error || (isRunning ? t("Working…") : "");
     if (reply) node.append(el("div", "reply", reply));
+    if ((turn.outputs || []).length) {
+      const files = el("div", "row");
+      for (const output of turn.outputs.slice(0, 12)) {
+        const open = el("button", "", output.path);
+        open.onclick = () => openFile(turn.run_id || turn.id, output.path);
+        files.append(open);
+      }
+      node.append(files);
+    }
     const [label, cls] = stateLabel(turn.state, turn.waiting);
     if (label) node.append(el("div", "status " + cls, label + " · " + when(turn.ended_at || turn.started_at)));
     box.append(node);
@@ -441,6 +460,18 @@ async function refreshThread() {
   $("stop").classList.toggle("hidden", !running || !canAct);
   if (nearBottom) window.scrollTo(0, document.body.scrollHeight);
 }
+async function openFile(run, path) {
+  try {
+    const { output } = await api("POST", "/api/one/output", { task_id: view.task, run_id: run, path });
+    $("fileName").textContent = output.path;
+    $("fileText").textContent = output.binary || typeof output.text !== "string"
+      ? t("This file can only be opened on the computer.")
+      : output.text + (output.truncated ? "\n\n" + t("Only the beginning is shown.") : "");
+    $("file").classList.remove("hidden");
+    $("file").scrollTop = 0;
+  } catch (e) { toast(e.message); }
+}
+$("fileBack").onclick = () => $("file").classList.add("hidden");
 $("back").onclick = () => { view.task = null; show("home"); renderNeeds(); renderList(); };
 $("stop").onclick = async () => {
   try { await api("POST", "/api/one/stop", { task_id: view.task }); await refreshThread(); } catch (e) { toast(e.message); }

@@ -670,7 +670,7 @@ export interface RuntimeTaskPort {
   /** 开着的终端（「终端」页列出的那些）。 */
   terminals(): Promise<RuntimeTerminal[]>;
   /** 给人开一个新终端，默认在用户目录。返回它的 id。 */
-  createTerminal(options?: { cwd?: string; cols?: number; rows?: number }): Promise<string>;
+  createTerminal(options?: { cwd?: string; cols?: number; rows?: number; server?: string }): Promise<string>;
   /** 终端跟着页面的大小走。 */
   resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void>;
   closeTerminal(sessionId: string): Promise<void>;

@@ -8,10 +8,10 @@
 <link rel="canonical" href="https://nissewyn.com/zh/plugins/">
 <meta name="theme-color" content="#13273f">
 <link rel="icon" href="/favicon.png">
-<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate" hreflang="en" href="https://nissewyn.com/plugins/">
 <link rel="alternate" hreflang="zh" href="https://nissewyn.com/zh/plugins/">
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 </head>
 <body>
 
@@ -29,7 +29,6 @@
 
 <header class="doc-hero">
   <div class="wrap">
-    <span class="eyebrow">插件指南 · 开发者文档</span>
     <h1>在 Nissewyn 里使用与开发本地插件。</h1>
     <p class="lede">技能（Skill）教智能体怎么做一件事；插件（Plugin）是运行在 Nissewyn 旁边的本地程序，拥有独立的控制页面、持久化数据、可视化设置表单和受安全规矩约束的 MCP 工具。</p>
     <div class="cta">
@@ -40,7 +39,6 @@
 </header>
 
 <section id="use"><div class="wrap">
-  <div class="kicker">使用插件</div>
   <h2>四步接入任意本地插件。</h2>
   <div class="flow">
     <div><h3>打开插件页</h3><p>进入 Nissewyn 侧栏的 <b>插件</b> 页面，点击左下角 <b>添加插件</b>。</p></div>
@@ -51,7 +49,6 @@
 </div></section>
 
 <section id="quickstart" class="alt"><div class="wrap">
-  <div class="kicker">快速开发</div>
   <h2>一份清单文件，语言不限。</h2>
   <p class="sub">Python、Node.js、Go、Rust 都可以——只要在 <code>UNZOO_PLUGIN_PORT</code> 提供 HTTP 页面，并通过 stdio 实现 MCP JSON-RPC 即可。</p>
   <div class="doc-grid">
@@ -101,7 +98,6 @@
 </div></section>
 
 <section id="spec"><div class="wrap">
-  <div class="kicker">核心能力</div>
   <h2>设置表单、风险治理与多语言开箱即用。</h2>
   <div class="grid3">
     <div class="card">
@@ -120,7 +116,6 @@
 </div></section>
 
 <section class="alt"><div class="wrap">
-  <div class="kicker">让 AI 帮你写插件</div>
   <h2>直接交给智能体生成专属插件。</h2>
   <p class="sub">在 Nissewyn 里把下面这段话发给 Claude Code、Codex、Antigravity CLI 或 OpenCode：</p>
   <pre class="doc-pre">请阅读 docs/plugin-development.md 和 examples/plugins/notes/，

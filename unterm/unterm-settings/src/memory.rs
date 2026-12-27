@@ -187,6 +187,14 @@ pub fn forget_scope(scope: &str) -> Result<usize> {
     remove(|e| e.scope == scope)
 }
 
+/// What is kept for one scope, for a file that leaves this computer: the
+/// words and their last day, and how many private ones were left out.
+pub fn to_carry(scope: &str) -> Result<(Vec<(String, Option<chrono::NaiveDate>)>, usize)> {
+    let _guard = lock();
+    let (private, open): (Vec<Entry>, Vec<Entry>) = load()?.into_iter().filter(|e| e.scope == scope).partition(|e| e.private);
+    Ok((open.into_iter().map(|e| (e.text, e.until)).collect(), private.len()))
+}
+
 pub fn count(scope: &str) -> usize {
     load().map(|all| all.iter().filter(|e| e.scope == scope).count()).unwrap_or(0)
 }

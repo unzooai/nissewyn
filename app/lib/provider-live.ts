@@ -602,6 +602,7 @@ export function createLiveProvider(fallback: WorkspaceProvider): WorkspaceProvid
           ...(options?.cwd ? { cwd: options.cwd } : {}),
           ...(options?.cols ? { cols: options.cols } : {}),
           ...(options?.rows ? { rows: options.rows } : {}),
+          ...(options?.server ? { server: options.server } : {}),
         });
         if (data.session_id === undefined || data.session_id === null) throw new Error(t("没能开出新终端"));
         return String(data.session_id);
