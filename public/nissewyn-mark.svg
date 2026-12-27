@@ -1,25 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <title>Nissewyn</title>
   <!-- Night: it works while you sleep. -->
-  <rect width="1024" height="1024" rx="224" fill="#1E2A47"/>
-  <!-- A small star by the cap's tip. -->
-  <path d="M770 214 l16 40 l40 16 l-40 16 l-16 40 l-16 -40 l-40 -16 l40 -16 z" fill="#FFD36B"/>
-  <!-- Beard: wide, soft, scalloped at the bottom. -->
-  <path d="M268 556
-           C268 556 286 742 362 818
-           C392 848 428 846 452 828
-           C476 872 548 872 572 828
-           C596 846 632 848 662 818
-           C738 742 756 556 756 556 Z" fill="#F6F1E7"/>
-  <!-- Cap: tall, pulled down over the eyes, its tip leaning over. -->
-  <path d="M236 592
-           C236 592 300 470 372 356
-           C430 264 500 186 600 160
-           C660 146 708 168 726 196
-           C690 196 652 214 630 252
-           C600 304 640 420 788 592 Z" fill="#E5483B"/>
-  <!-- Cap brim. -->
-  <rect x="220" y="560" width="584" height="72" rx="36" fill="#C7362B"/>
-  <!-- Nose. -->
-  <circle cx="512" cy="664" r="64" fill="#F2A98A"/>
+  <rect width="1024" height="1024" rx="228" fill="#1B2B4B"/>
+  <!-- One star; the light comes from its side. -->
+  <path d="M250 196 Q264.4 261.6 330 276 Q264.4 290.4 250 356 Q235.6 290.4 170 276 Q235.6 261.6 250 196Z" fill="#FFD36B"/>
+  <g transform="translate(512 512) scale(1.06) translate(-512 -526)">
+    <!-- Beard: one piece, down to a point. -->
+    <path d="M272 606 C258 770 416 822 512 930 C608 822 766 770 752 606 Z" fill="#F8F3E9"/>
+    <path d="M752 606 C766 770 608 822 512 930 C528 836 676 780 672 606 Z" fill="#DDD9D6"/>
+    <!-- Cap: pulled down over the eyes, its round tip folding over. -->
+    <path d="M256 600 C292 470 356 322 452 232 C532 157 650 128 730 170 C778 196 772 258 720 264 C672 270 650 300 656 352 C664 424 716 508 768 600 Z" fill="#E5483B"/>
+    <path d="M730 170 C778 196 772 258 720 264 C672 270 650 300 656 352 C664 424 716 508 768 600 L642 600 C588 500 552 410 560 326 C567 250 636 190 730 170 Z" fill="#C7362B"/>
+    <!-- Brim, bent around the head. -->
+    <path d="M254 622 Q512 548 770 622" fill="none" stroke="#F0604F" stroke-width="84" stroke-linecap="round"/>
+    <!-- Nose. -->
+    <circle cx="512" cy="664" r="70" fill="#F4AE8E"/>
+  </g>
 </svg>

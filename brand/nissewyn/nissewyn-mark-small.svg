@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Nissewyn</title>
+  <!-- For 48 px and below: no star, no shading, a bigger nose. -->
+  <rect width="1024" height="1024" rx="228" fill="#1B2B4B"/>
+  <g transform="translate(512 512) scale(1.13) translate(-512 -532)">
+    <path d="M272 606 C258 770 416 822 512 930 C608 822 766 770 752 606 Z" fill="#F8F3E9"/>
+    <path d="M256 600 C292 470 356 322 452 232 C532 157 650 128 730 170 C778 196 772 258 720 264 C672 270 650 300 656 352 C664 424 716 508 768 600 Z" fill="#E5483B"/>
+    <path d="M254 622 Q512 548 770 622" fill="none" stroke="#C7362B" stroke-width="92" stroke-linecap="round"/>
+    <circle cx="512" cy="664" r="80" fill="#F4AE8E"/>
+  </g>
+</svg>
