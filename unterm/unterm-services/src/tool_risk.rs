@@ -262,7 +262,7 @@ pub fn command_of(input: &Value) -> Option<String> {
 
 /// Every file an edit names: Claude's `file_path`/`notebook_path`, the
 /// ACP agents' `path`/`TargetFile`, Codex's patch entries.
-pub(crate) fn edited_paths(input: &Value) -> Vec<String> {
+pub fn edited_paths(input: &Value) -> Vec<String> {
     fn take(value: &Value, out: &mut Vec<String>) {
         // `filepath`: OpenCode's write and edit.
         for key in ["file_path", "filepath", "notebook_path", "path", "TargetFile", "target_file", "destination"] {
@@ -276,7 +276,8 @@ pub(crate) fn edited_paths(input: &Value) -> Vec<String> {
         Value::Array(entries) => entries.iter().for_each(|entry| take(entry, &mut out)),
         Value::Object(map) => {
             take(input, &mut out);
-            match map.get("changes") {
+            // `input`: a patch's entries, as they arrive in an event.
+            match map.get("changes").or_else(|| map.get("input").filter(|v| v.is_array())) {
                 Some(Value::Object(changes)) => out.extend(changes.keys().cloned()),
                 Some(Value::Array(entries)) => entries.iter().for_each(|entry| take(entry, &mut out)),
                 _ => {}
@@ -295,7 +296,7 @@ fn deletes(input: &Value) -> bool {
         Value::Array(entries) => entries.iter().any(kind_is_delete),
         Value::Object(map) => {
             kind_is_delete(input)
-                || map.get("changes").is_some_and(|changes| match changes {
+                || map.get("changes").or_else(|| map.get("input").filter(|v| v.is_array())).is_some_and(|changes| match changes {
                     Value::Array(entries) => entries.iter().any(kind_is_delete),
                     Value::Object(by_path) => by_path.values().any(|v| v.get("delete").is_some() || kind_is_delete(v)),
                     _ => false,
@@ -770,6 +771,17 @@ mod tests {
             let level = risk(tool, json!({"command": ["claude", "--dangerously-skip-permissions"]})).unwrap();
             assert!(!Autonomy::Autonomous.allows(level), "{tool} ran unasked at {level:?}");
         }
+    }
+
+    #[test]
+    fn a_patch_in_an_event_says_which_file_goes() {
+        let gone = json!({"input": [{"path": "/w/a.txt", "kind": {"type": "delete"}, "diff": "x"}]});
+        assert_eq!(risk("apply_patch", gone.clone()), Some(Risk::Destructive));
+        let (verb, target) = describe_in("apply_patch", &gone, Some("/w"));
+        assert!(matches!(verb, Verb::Delete), "{verb:?}");
+        assert_eq!(target, "a.txt");
+        let (verb, target) = describe_in("apply_patch", &json!({"input": [{"path": "/w/b.txt", "kind": {"type": "update"}}]}), Some("/w"));
+        assert!(matches!(verb, Verb::Edit) && target == "b.txt", "{verb:?} {target}");
     }
 
     #[test]

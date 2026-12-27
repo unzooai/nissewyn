@@ -21,7 +21,6 @@ export const enPage11: Record<string, string> = {
   "发到外部": "Sends outside",
   "只提供工具": "Tools only",
   "启动了但没有响应": "Started but not answering",
-  "在旁边运行的程序": "Programs that run alongside",
   "它还没准备好，页面稍后出现。": "It is not ready yet; the page will appear shortly.",
   "正在打开页面…": "Opening the page…",
   "它正在重启，页面回来后自动打开。": "It is restarting; the page opens again as soon as it is back.",

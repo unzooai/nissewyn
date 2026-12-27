@@ -36,6 +36,7 @@ h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: upp
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
 .card.need { border-color: var(--warn); background: var(--warn-bg); }
 .card .who { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.card .step { font-weight: 600; margin-top: 10px; overflow-wrap: anywhere; }
 .card .what { font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
 .card pre { margin: 6px 0 0; padding: 8px; border-radius: 8px; background: var(--bg); font: 13px/1.4 ui-monospace, Consolas, monospace;
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
@@ -123,6 +124,13 @@ const ZH = {
   "Send": "发送",
   "Stop": "停止",
   "Needs you": "等你处理",
+  "development": "开发维护",
+  "It has a plan and waits for your yes": "步骤列好了，等你同意",
+  "runs out soon": "快到期了",
+  "A release waits for you on the computer": "发版到了要你点头的一步，去电脑上看",
+  "A change to look at on the computer": "有改动要看一眼，去电脑上看",
+  "Pause automatic work for 2 hours": "自动开工歇 2 小时",
+  "Agree and start": "同意，开始做",
   "Allow": "允许",
   "Refuse": "拒绝",
   "Done, continue": "好了，继续",
@@ -351,6 +359,21 @@ function renderNeeds() {
         [t("Done, continue"), "primary", () => answerHandover(h, true)],
         [t("Can't do it"), "", () => answerHandover(h, false)],
       ]));
+    } else if (type === "dev") {
+      const what = item.source.what || "";
+      const plan = what === "plan";
+      card.append(el("div", "who", (view.project || "") + " · " + t("development")));
+      card.append(el("div", "what", view.title || ""));
+      card.append(el("div", "who", plan ? t("It has a plan and waits for your yes") : what === "expiry" ? t("runs out soon") : what.startsWith("release") ? t("A release waits for you on the computer") : t("A change to look at on the computer")));
+      if (plan && view.plan) {
+        if (view.plan.summary) card.append(el("p", "", view.plan.summary));
+        (view.plan.steps || []).forEach((s, i) => {
+          card.append(el("div", "step", (i + 1) + ". " + s.title));
+          if (s.what) card.append(el("div", "who", s.what));
+          if (s.check) card.append(el("pre", "", s.check));
+        });
+      }
+      if (canAct && plan && view.plan) card.append(buttons([[t("Pause automatic work for 2 hours"), "", () => devDo({ do: "pause", for: "2h" })], [t("Agree and start"), "primary", () => devDo({ do: "agree", item: item.source.item })]]));
     } else if (item.kind === "reconcile") {
       card.append(el("div", "who", (view.title ? view.title + " · " : "") + t("cut off midway")));
       const commit = view.commit || {};
@@ -394,6 +417,11 @@ function buttons(specs) {
     row.append(b);
   }
   return row;
+}
+async function devDo(body) {
+  await api("POST", "/api/one/dev", body);
+  toast(t("Answered"));
+  await refreshHome();
 }
 async function decide(answer) {
   await api("POST", "/api/one/decide", answer);

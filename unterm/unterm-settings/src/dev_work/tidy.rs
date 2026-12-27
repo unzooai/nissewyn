@@ -493,7 +493,7 @@ fn pull_comment(project: &Project, f: &Finding) -> String {
 // ---- showing the code ----------------------------------------------------
 
 fn paths(repo: &Path, commit: &str) -> Result<Vec<String>> {
-    Ok(git(repo, &["ls-tree", "-r", "--name-only", commit])?.lines().filter(|p| !secret_file(p)).map(str::to_string).collect())
+    Ok(git(repo, &["ls-tree", "-r", "--name-only", commit])?.lines().filter(|p| !guard::secret_file(p)).map(str::to_string).collect())
 }
 
 /// Every file, or the folders when there are too many to list.
@@ -513,7 +513,7 @@ fn listing(paths: &[String]) -> String {
 }
 
 fn plain(line: &str) -> String {
-    if looks_like_key(line) { "[left out]".into() } else { clip(line.trim_end(), 300) }
+    if guard::looks_like_key(line) { "[left out]".into() } else { clip(line.trim_end(), 300) }
 }
 
 fn text_at(repo: &Path, commit: &str, path: &str) -> Option<String> {
@@ -527,7 +527,7 @@ fn searched(repo: &Path, commit: &str, words: &str) -> String {
     let mut out = String::new();
     let (mut shown, mut all) = (0, 0);
     for hit in hits.lines().map(|l| l.strip_prefix(&start).unwrap_or(l)) {
-        if secret_file(hit.split(':').next().unwrap_or("")) {
+        if guard::secret_file(hit.split(':').next().unwrap_or("")) {
             continue;
         }
         all += 1;
@@ -724,7 +724,7 @@ pub(super) fn weigh(project: &Project, f: &mut Finding, answer: Answer) {
         .map(|p| {
             let file = p.file.unwrap_or_default();
             let quote = p.quote.unwrap_or_default();
-            let line = if !p.met || secret_file(&file) {
+            let line = if !p.met || guard::secret_file(&file) {
                 None
             } else {
                 text_at(repo, &f.commit, &file).and_then(|text| line_of(&text, &quote))
@@ -823,7 +823,7 @@ pub(super) fn step(handler: &McpHandler, id: &str) -> Result<()> {
             prompt,
             workdir: dir.display().to_string(),
             text_only: true,
-            agent: if project.reader.is_empty() { "claude-code".into() } else { project.reader.clone() },
+            agent: who::choose(&read()?, project, who::Role::Reader),
         };
         return match console_tasks::run_dev(handler, task, false) {
             Ok(run) if run["state"] != "failed" => {
@@ -850,6 +850,8 @@ pub(super) fn step(handler: &McpHandler, id: &str) -> Result<()> {
                 Ok(())
             })
         }
+        // Used up or signed out: the next one is asked.
+        _ if who::used_up(&text_of(&turn, "agent"), &text_of(&turn, "error")) => f.state = "waiting".into(),
         _ => return failed(text_of(&turn, "error")),
     }
     keep(f.clone())?;

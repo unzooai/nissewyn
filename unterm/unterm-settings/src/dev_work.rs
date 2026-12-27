@@ -42,8 +42,24 @@ use unterm_mcp::handler::McpHandler;
 use super::console_tasks::{self, DevTask, Schedule};
 use super::server::Response;
 
+mod check;
+mod checklist;
+mod goal;
+mod growth;
+mod guard;
+mod guides;
+mod ledger;
+mod profile;
+mod release;
+mod review;
 mod talk;
 mod tidy;
+mod trace;
+mod verify;
+mod who;
+mod worker;
+
+pub(crate) use ledger::spent;
 
 const FILE: &str = "dev_work.json";
 /// Reports given to one reading.
@@ -139,6 +155,52 @@ pub struct Project {
     /// It is time to start work, once that comparing is over.
     #[serde(default)]
     pub start_after: bool,
+    /// high | (usual) | low: who goes first when several wait.
+    #[serde(default)]
+    pub tier: String,
+    /// look: nothing is started, only told. (usual): draft pull requests.
+    /// watch: and a release is prepared when there is one to make.
+    #[serde(default)]
+    pub level: String,
+    /// The repository's own commit hooks are run.
+    #[serde(default = "yes")]
+    pub hooks: bool,
+    /// `on`: a second agent goes over each change.
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub reviewer: String,
+    /// Goes on when the one before is used up; any other that is signed in
+    /// when none is named.
+    #[serde(default)]
+    pub fallback: String,
+    /// How often a change that did not pass goes back by itself.
+    #[serde(default)]
+    pub repairs: Option<u32>,
+    /// More files changed than this is held.
+    #[serde(default)]
+    pub most_files: Option<usize>,
+    /// Issues with one of these labels are left alone, separated by commas.
+    #[serde(default)]
+    pub skip_labels: String,
+    /// Hours before something that failed is started by itself again.
+    #[serde(default)]
+    pub backoff_hours: Option<u64>,
+    /// Budgets; nought means none.
+    #[serde(default)]
+    pub tokens_per_day: u64,
+    #[serde(default)]
+    pub item_tokens: u64,
+    /// `Name <address>` for the commits; git's own when empty.
+    #[serde(default)]
+    pub author: String,
+    /// Starts the development server in the person's folder.
+    #[serde(default)]
+    pub serve: String,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Starting work at set times, on what the person vouched for.
@@ -166,6 +228,13 @@ pub struct Pull {
     pub url: String,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub by: String,
+    /// Not from somebody of the project: read here, never fetched or run.
+    #[serde(default)]
+    pub outside: bool,
 }
 
 /// One thing somebody wrote: an issue, or a piece of pasted chat.
@@ -272,6 +341,37 @@ pub struct Item {
     /// The pull request, or the page to open one from.
     #[serde(default)]
     pub url: String,
+    /// A mark of what was last looked at in the copy.
+    #[serde(default)]
+    pub seen: String,
+    /// A mark of what went wrong last, and how often it went back for it.
+    #[serde(default)]
+    pub trouble: String,
+    #[serde(default)]
+    pub repairs: u32,
+    /// Started by the schedule.
+    #[serde(default)]
+    pub auto: bool,
+    /// Who is doing it, when that is not the project's usual agent any more.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub tokens: u64,
+    /// The most this one may use; nought: the project's rule.
+    #[serde(default)]
+    pub most_tokens: u64,
+    #[serde(default)]
+    pub review: Value,
+    /// Worth knowing, and no reason to hold it.
+    #[serde(default)]
+    pub warns: Vec<Note>,
+    /// Not started by itself before.
+    #[serde(default)]
+    pub not_before: String,
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default)]
+    pub goal: Option<goal::Goal>,
 }
 
 impl Item {
@@ -282,7 +382,7 @@ impl Item {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Book {
+pub(crate) struct Book {
     #[serde(default = "two")]
     max_running: usize,
     #[serde(default = "one")]
@@ -297,6 +397,14 @@ struct Book {
     talk: Vec<talk::Said>,
     #[serde(default)]
     findings: Vec<tidy::Finding>,
+    #[serde(default)]
+    worker: worker::Rules,
+    /// All projects together, in a day; nought: no limit.
+    #[serde(default)]
+    tokens_per_day: u64,
+    /// The person read what Google's terms say about background work.
+    #[serde(default)]
+    google_accepted: bool,
 }
 
 fn two() -> usize {
@@ -308,7 +416,7 @@ fn one() -> usize {
 
 impl Default for Book {
     fn default() -> Self {
-        Self { max_running: two(), max_per_project: one(), projects: vec![], reports: vec![], items: vec![], talk: vec![], findings: vec![] }
+        Self { max_running: two(), max_per_project: one(), projects: vec![], reports: vec![], items: vec![], talk: vec![], findings: vec![], worker: Default::default(), tokens_per_day: 0, google_accepted: false }
     }
 }
 
@@ -436,6 +544,7 @@ fn is_busy(key: &str) -> bool {
 
 struct Ran {
     ok: bool,
+    code: Option<i32>,
     timed_out: bool,
     out: String,
     err: String,
@@ -443,13 +552,18 @@ struct Ran {
 
 /// Run a program with a time limit. Output goes through files, not pipes: a
 /// process it leaves behind would hold a pipe open and this with it.
-fn exec(mut command: Command, limit: Duration) -> Result<Ran> {
+fn exec(command: Command, limit: Duration) -> Result<Ran> {
+    exec_from(command, None, limit)
+}
+
+/// The same with a file to read from.
+fn exec_from(mut command: Command, input: Option<std::fs::File>, limit: Duration) -> Result<Ran> {
     let dir = state("dev/tmp")?;
     std::fs::create_dir_all(&dir)?;
     let base = uuid::Uuid::new_v4().simple().to_string();
     let (out_path, err_path) = (dir.join(format!("{base}.out")), dir.join(format!("{base}.err")));
     command
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(std::fs::File::create(&out_path)?)
         .stderr(std::fs::File::create(&err_path)?);
     #[cfg(windows)]
@@ -462,9 +576,9 @@ fn exec(mut command: Command, limit: Duration) -> Result<Ran> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let finish = |ok, timed_out| {
+    let finish = |ok, code, timed_out| {
         let text = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned();
-        let ran = Ran { ok, timed_out, out: text(&out_path), err: text(&err_path) };
+        let ran = Ran { ok, code, timed_out, out: text(&out_path), err: text(&err_path) };
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
         ran
@@ -473,20 +587,20 @@ fn exec(mut command: Command, limit: Duration) -> Result<Ran> {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
-            finish(false, false);
+            finish(false, None, false);
             bail!("could not start {program}: {e}");
         }
     };
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(finish(status.success(), false));
+            return Ok(finish(status.success(), status.code(), false));
         }
         if started.elapsed() > limit {
             kill_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(finish(false, true));
+            return Ok(finish(false, None, true));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -577,6 +691,9 @@ fn git_as(dir: Option<&Path>, args: &[&str], limit: Duration, key: Option<&str>)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("LC_ALL", "C");
+    for name in worker::dead_proxies() {
+        command.env_remove(name);
+    }
     let ran = exec(command, limit)?;
     if ran.timed_out {
         bail!("git {} took longer than {} minutes", args[0], limit.as_secs() / 60);
@@ -591,28 +708,21 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_limited(Some(dir), args, GIT_LOCAL).map(|out| out.trim_end().to_string())
 }
 
-/// The person's test command, through the shell as they would type it.
-fn run_tests(dir: &Path, words: &str) -> Result<(bool, String)> {
+/// A command of the person's, through the shell as they would type it.
+fn shell(words: &str) -> Command {
     #[cfg(windows)]
-    let mut command = {
+    {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
         c.raw_arg(format!("/D /S /C \"{words}\""));
         c
-    };
+    }
     #[cfg(not(windows))]
-    let mut command = {
+    {
         let mut c = Command::new("sh");
         c.args(["-c", words]);
         c
-    };
-    command.current_dir(dir).env("CI", "1");
-    let ran = exec(command, TEST_LIMIT)?;
-    let mut said = format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim().to_string();
-    if ran.timed_out {
-        said.push_str(&format!("\n(stopped after {} minutes)", TEST_LIMIT.as_secs() / 60));
     }
-    Ok((ran.ok, tail(&said, 6_000)))
 }
 
 // ---- adding a project ----------------------------------------------------
@@ -726,6 +836,60 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
         }
         project.reader = reader.into();
     }
+    for (key, to) in [("reviewer", &mut project.reviewer), ("fallback", &mut project.fallback)] {
+        if let Some(agent) = text(key) {
+            if !agent.is_empty() && !super::agent_run::supports_text_only(agent) {
+                bail!("{agent} cannot be used for this");
+            }
+            *to = agent.into();
+        }
+    }
+    let one_of = |key: &str, of: &[&str]| -> Result<Option<String>> {
+        match text(key) {
+            Some(v) if !of.contains(&v) => bail!("{key}: {v}?"),
+            v => Ok(v.map(str::to_string)),
+        }
+    };
+    if let Some(v) = one_of("tier", &["", "high", "low"])? {
+        project.tier = v;
+    }
+    if let Some(v) = one_of("level", &["", "look", "watch"])? {
+        project.level = v;
+    }
+    if let Some(v) = one_of("review", &["", "on"])? {
+        project.review = v;
+    }
+    if let Some(on) = body.get("hooks").and_then(Value::as_bool) {
+        project.hooks = on;
+    }
+    if let Some(v) = text("skip_labels") {
+        project.skip_labels = clip(v, 500);
+    }
+    if let Some(v) = text("serve") {
+        project.serve = clip(v, 500);
+    }
+    if let Some(v) = text("author") {
+        if !v.is_empty() && check::author(v).is_none() {
+            bail!("an author is written as: Name <address>");
+        }
+        project.author = v.into();
+    }
+    let number = |key: &str| body.get(key).and_then(Value::as_u64);
+    if let Some(n) = number("repairs") {
+        project.repairs = Some(n.min(10) as u32);
+    }
+    if let Some(n) = number("most_files") {
+        project.most_files = Some(n.clamp(1, 2_000) as usize);
+    }
+    if let Some(n) = number("backoff_hours") {
+        project.backoff_hours = Some(n.min(24 * 30));
+    }
+    if let Some(n) = number("tokens_per_day") {
+        project.tokens_per_day = n;
+    }
+    if let Some(n) = number("item_tokens") {
+        project.item_tokens = n;
+    }
     if let Some(account) = text("account") {
         if !account.is_empty() && !super::connectors::is_login(account) {
             bail!("not a GitHub account: {account}");
@@ -784,7 +948,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 
 fn add_project(body: &Value) -> Result<String> {
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let mut project = Project { id: short_id(), created_at: now(), base: "main".into(), ..Project::default() };
+    let mut project = Project { id: short_id(), created_at: now(), base: "main".into(), hooks: true, review: "on".into(), ..Project::default() };
     let clone = match (text("path"), text("github")) {
         (Some(path), None) => {
             let folder = look_at(path)?;
@@ -820,6 +984,9 @@ fn add_project(body: &Value) -> Result<String> {
         .or_else(|| Path::new(&project.path).file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "project".into());
     apply_choices(&mut project, body)?;
+    if clone.is_none() && project.test.is_empty() {
+        project.test = profile::detect(Path::new(&project.path)).map(|f| f.test).unwrap_or_default();
+    }
     let (id, account) = (project.id.clone(), project.account.clone());
     change(|book| {
         if book.projects.iter().any(|p| same_folder(&p.path, &project.path)) {
@@ -830,6 +997,8 @@ fn add_project(body: &Value) -> Result<String> {
     })?;
     if let Some((repo, dir)) = clone {
         download(id.clone(), repo, dir, account);
+    } else {
+        let _ = checklist::now_for(&id);
     }
     Ok(id)
 }
@@ -845,6 +1014,9 @@ fn download(id: String, repo: String, dir: PathBuf, account: Option<String>) {
             project.preparing = false;
             match got {
                 Ok(folder) => {
+                    if project.test.is_empty() {
+                        project.test = profile::detect(Path::new(&folder.root)).map(|f| f.test).unwrap_or_default();
+                    }
                     project.base = folder.base;
                     project.path = folder.root;
                 }
@@ -869,7 +1041,9 @@ fn remove_project(id: &str) -> Result<()> {
     })?;
     for item in &items {
         clear_worktree(None, item);
+        trace::forget(&item.id);
     }
+    profile::forget(id);
     change(|book| {
         book.items.retain(|i| i.project != id);
         book.talk.retain(|t| t.project != id);
@@ -1032,6 +1206,13 @@ fn take_vouched(book: &mut Book, project: &str, report: Report, mine: bool, kind
     book.items.push(item);
 }
 
+/// Labelled as not wanted, or written by a machine.
+fn set_aside(issue: &Value, labels: &str) -> bool {
+    let bot = issue.pointer("/user/type").and_then(Value::as_str) == Some("Bot");
+    let has = |word: &str| issue["labels"].as_array().into_iter().flatten().any(|l| l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(word)));
+    bot || labels.split([',', '，']).map(str::trim).any(|w| !w.is_empty() && has(w))
+}
+
 /// Read the project's open issues and pull requests, and how its own pull
 /// requests ended.
 fn collect(id: &str) -> Result<()> {
@@ -1087,11 +1268,18 @@ fn collect(id: &str) -> Result<()> {
                     title: clip(&text_of(raw, "title"), 200),
                     url: text_of(raw, "html_url"),
                     draft: raw.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                    at: text_of(raw, "created_at"),
+                    by: raw.pointer("/user/login").and_then(Value::as_str).unwrap_or("").to_string(),
+                    outside: !matches!(raw["author_association"].as_str(), Some("OWNER" | "MEMBER" | "COLLABORATOR")),
                 });
                 continue;
             }
             let key = format!("issue-{number}");
             let new = !known.contains(key.as_str());
+            // Set aside by plain code, before any agent is asked.
+            if new && set_aside(raw, &project.skip_labels) {
+                continue;
+            }
             if let (Some(auto), Some(me)) = (&project.auto, login.as_deref()) {
                 let labels: Vec<&str> =
                     raw.get("labels").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str()).collect();
@@ -1386,6 +1574,11 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
                 b.project_mut(id)?.reading.clear();
                 Ok(())
             }),
+            // Used up or signed out: the next one reads them.
+            _ if turn.as_ref().ok().and_then(Option::as_ref).is_some_and(|t| who::used_up(&text_of(t, "agent"), &why)) => change(|b| {
+                b.project_mut(id)?.reading.clear();
+                Ok(())
+            }),
             _ => failed(note("reading", why)),
         };
     }
@@ -1408,7 +1601,7 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
         prompt,
         workdir: dir.display().to_string(),
         text_only: true,
-        agent: if project.reader.is_empty() { "claude-code".into() } else { project.reader.clone() },
+        agent: who::choose(&book, project, who::Role::Reader),
     };
     match console_tasks::run_dev(handler, task, false) {
         Ok(run) if run["state"] != "failed" => change(|b| {
@@ -1425,7 +1618,7 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
 /// Which queued items start now: under both limits, the project with the
 /// least under way first, then the longest waiting. What the person is
 /// talking about does not wait for other work, nor count against it.
-fn to_start(book: &Book) -> Vec<String> {
+fn to_start(book: &Book, waits: &dyn Fn(&Item) -> bool) -> Vec<String> {
     let under_way = |i: &&Item| !i.talk && matches!(i.status.as_str(), "working" | "checking");
     let mut total = book.items.iter().filter(under_way).count();
     let mut each: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -1435,8 +1628,15 @@ fn to_start(book: &Book) -> Vec<String> {
     let mut waiting: Vec<&Item> = book
         .items
         .iter()
-        .filter(|i| i.status == "queued" && book.projects.iter().any(|p| p.id == i.project && !p.preparing))
+        .filter(|i| i.status == "queued" && book.projects.iter().any(|p| p.id == i.project && !p.preparing) && !waits(i))
         .collect();
+    // Every project gets its turn; among those with as much under way, the
+    // more important one goes first.
+    let tier = |id: &str| match book.projects.iter().find(|p| p.id == id).map(|p| p.tier.as_str()) {
+        Some("high") => 0,
+        Some("low") => 2,
+        _ => 1,
+    };
     let mut out: Vec<String> = waiting.iter().filter(|i| i.talk).map(|i| i.id.clone()).collect();
     waiting.retain(|i| !i.talk);
     waiting.sort_by(|a, b| (a.rank, &a.updated_at).cmp(&(b.rank, &b.updated_at)));
@@ -1445,7 +1645,7 @@ fn to_start(book: &Book) -> Vec<String> {
             .iter()
             .enumerate()
             .filter(|(_, i)| each.get(i.project.as_str()).copied().unwrap_or(0) < book.max_per_project.max(1))
-            .min_by_key(|(at, i)| (each.get(i.project.as_str()).copied().unwrap_or(0), *at))
+            .min_by_key(|(at, i)| (each.get(i.project.as_str()).copied().unwrap_or(0), tier(&i.project), *at))
             .map(|(at, _)| at);
         let Some(at) = next else { break };
         let item = waiting.remove(at);
@@ -1461,7 +1661,7 @@ fn start_ready(book: &mut Book, id: &str) -> Result<usize> {
     let project = book.project_mut(id)?;
     let Some(auto) = &mut project.auto else { return Ok(0) };
     auto.last = Some(now());
-    let most = auto.most;
+    let most = if project.level == "look" { 0 } else { auto.most };
     // Those still waiting from before count, or a short interval piles up.
     let queued = book.items.iter().filter(|i| i.project == id && i.status == "queued").count();
     let findings = &book.findings;
@@ -1469,11 +1669,13 @@ fn start_ready(book: &mut Book, id: &str) -> Result<usize> {
         .items
         .iter_mut()
         .filter(|i| i.project == id && i.status == "listed" && i.ready && !tidy::says_done(findings, i))
+        .filter(|i| time(&i.not_before).is_none_or(|t| t.to_utc() <= chrono::Utc::now()))
         .collect();
     ready.sort_by(|a, b| (!a.urgent, &a.at).cmp(&(!b.urgent, &b.at)));
     let mut started = 0;
     for item in ready.into_iter().take(most.saturating_sub(queued)) {
         queue(item);
+        item.auto = true;
         started += 1;
     }
     Ok(started)
@@ -1600,6 +1802,8 @@ open terminals in it. The person's own copy is elsewhere: leave it alone.\n\
 - Read the project's own instructions first (AGENTS.md, CLAUDE.md, CONTRIBUTING, README) and follow its style.\n\
 - Make the smallest change that settles it, with a test when the project has tests. {test}\n\
 - {from}.\n\
+- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
+If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If you cannot do it without an answer from the person, change nothing and ask in your last reply.\n\n\
@@ -1614,7 +1818,7 @@ In your last reply, say in {language} what you changed, why, and how you checked
 
 /// Give a started item its copy and its agent.
 fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
-    let failed = |code: &'static str| move |e: anyhow::Error| note(code, format!("{e:#}"));
+    let failed = check::trouble;
     let book = read().map_err(failed("start"))?;
     let mut item = book.item(id).map_err(failed("start"))?.clone();
     let project = book.project(&item.project).map_err(failed("start"))?.clone();
@@ -1636,21 +1840,44 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
             log::warn!("dev work: the copy for {id} stays where it was: {e:#}");
         }
     }
-    // One that never got a word in has no conversation to go on with.
-    let follow_up = !fresh && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
-    let first = || if item.talk { talk::develop_prompt(&project, &item) } else { work_prompt(&project, &item) };
+    if !goal::another_round(id).map_err(failed("start"))? {
+        return Ok(());
+    }
+    // The one that began it goes on with it, as long as it can.
+    let chosen = who::choose(&book, &project, who::Role::Coder);
+    let agent = if item.by.is_empty() || item.by != chosen && project.agent.is_empty() && item.reply.is_empty() { chosen.clone() } else { item.by.clone() };
+    let (agent, handed_on) = if agent != chosen && who::choose(&book, &Project { agent: agent.clone(), ..project.clone() }, who::Role::Coder) != agent { (chosen, true) } else { (agent, false) };
+    // One that never got a word in has no conversation to go on with, nor
+    // has one that takes it over.
+    let follow_up = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let profile = profile::load(&project.id);
+    let rules = guides::for_project(&project, &profile);
+    let first = || match &item.goal {
+        Some(goal) if goal.state == "planning" => goal::plan_prompt(&project, &item) + &guides::ways_in(&profile).map(|told| format!("\n- {told}")).unwrap_or_default(),
+        Some(goal) => goal::step_prompt(&project, &item, goal) + &rules,
+        None if item.talk => talk::develop_prompt(&project, &item) + &rules,
+        None => work_prompt(&project, &item) + &rules,
+    };
     let prompt = match (follow_up, item.say.is_empty()) {
         (true, _) => item.say.clone(),
         (false, true) => first(),
         (false, false) => format!("{}\n\nAlso:\n{}", first(), item.say),
     };
+    let prompt = if handed_on {
+        let trouble = trace::last_trouble(id).map(|t| format!("\n\nWhat went wrong last:\n{t}")).unwrap_or_default();
+        format!("{prompt}\n\nAnother agent began this and could not go on. What it did is in your folder: look at it first (`git status`, `git diff`), keep what is right, and finish it.{trouble}")
+    } else {
+        prompt
+    };
+    trace::begin(&item, &agent, &prompt);
+    update_item(id, |i| i.by = agent.clone()).map_err(failed("start"))?;
     let task = DevTask {
         id: item_task(id),
         title: item.title.clone(),
         prompt,
         workdir: item.worktree.clone(),
         text_only: false,
-        agent: if project.agent.is_empty() { console_tasks::run_settings().agent } else { project.agent.clone() },
+        agent,
     };
     let run = console_tasks::run_dev(handler, task, follow_up).map_err(failed("start"))?;
     if run["state"] == "failed" {
@@ -1696,7 +1923,26 @@ fn follow_work(id: &str) -> Result<()> {
         return Ok(());
     }
     let item = read()?.item(id)?.clone();
-    turn_over(&item, &ended, &text_of(&turn, "reply"), text_of(&turn, "error"))
+    let (reply, error) = (text_of(&turn, "reply"), text_of(&turn, "error"));
+    trace::event(id, "answered", json!({"ok": ended == "succeeded", "state": ended, "text": clip(&reply, 6_000), "error": error}));
+    // Used up, signed out or overloaded is not the work's fault: another
+    // goes on, if there is one.
+    if ended == "failed" && item.status == "working" && who::used_up(&item.by, &error) {
+        let book = read()?;
+        let next = who::choose(&book, book.project(&item.project)?, who::Role::Coder);
+        if next != item.by {
+            return update_item(id, |i| {
+                queue(i);
+                if i.say.is_empty() {
+                    i.say = std::mem::take(&mut i.more);
+                }
+            });
+        }
+    }
+    if ended == "succeeded" && item.status == "working" && item.goal.as_ref().is_some_and(|g| g.state == "planning") {
+        return goal::take_plan(id, &reply);
+    }
+    turn_over(&item, &ended, &reply, error)
 }
 
 /// An agent's turn has ended, one way or another.
@@ -1704,6 +1950,7 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
     let reply = clip(reply, 20_000);
     let changed = changed_files(item);
     change(|b| {
+        let back_off = b.project(&item.project).ok().and_then(|p| p.backoff_hours).unwrap_or(6);
         let i = b.item_mut(&item.id)?;
         if i.status != "working" {
             return Ok(());
@@ -1736,6 +1983,14 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
             "cancelled" => (if i.talk { "talking" } else { "failed" }.into(), Some(note("stopped", ""))),
             _ => ("failed".into(), Some(note("agent", error))),
         };
+        if i.status == "failed" && i.auto {
+            // Again by itself, later and later, and not for ever.
+            i.failures += 1;
+            if i.failures < 4 && ended != "cancelled" {
+                let hours = back_off << (i.failures - 1);
+                i.not_before = (chrono::Utc::now() + chrono::Duration::hours(hours as i64)).to_rfc3339();
+            }
+        }
         let said = i.talk.then(|| talk::Said {
             id: short_id(),
             project: i.project.clone(),
@@ -1759,189 +2014,66 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
     })
 }
 
-// ---- after the agent -----------------------------------------------------
-
-/// A word that looks like a key somebody could use.
-fn looks_like_key(line: &str) -> bool {
-    if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
-        return true;
-    }
-    const STARTS: &[(&str, usize)] = &[
-        ("ghp_", 30), ("gho_", 30), ("ghs_", 30), ("github_pat_", 30), ("glpat-", 18), ("sk-ant-", 20), ("sk-proj-", 20),
-        ("AKIA", 16), ("AIza", 30), ("xoxb-", 20), ("xoxp-", 20), ("npm_", 30), ("sk_live_", 16),
-    ];
-    STARTS.iter().any(|(start, length)| {
-        line.match_indices(start).any(|(at, _)| {
-            line[at + start.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').count() >= *length
-        })
-    })
-}
-
-fn secret_file(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    let env = (name == ".env" || name.starts_with(".env."))
-        && !["example", "sample", "template"].iter().any(|w| name.ends_with(w));
-    env || [".pem", ".pfx", ".p12", ".key", ".keystore"].iter().any(|e| name.ends_with(e)) || name.starts_with("id_rsa") || name.starts_with("id_ed25519")
-}
-
-/// What decides how the project is built, released or who may change it.
-fn pipeline_file(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    let name = path.rsplit('/').next().unwrap_or(&path);
-    [".github/", ".gitlab/", ".circleci/", ".husky/", ".buildkite/", ".claude/"].iter().any(|d| path.starts_with(d))
-        || matches!(name, ".gitlab-ci.yml" | "azure-pipelines.yml" | "jenkinsfile" | "codeowners" | ".npmrc" | ".gitmodules" | ".gitattributes")
-}
-
-/// Why this change is one to look at before it leaves the computer.
-fn reasons(files: &[String], added: &str) -> Vec<Note> {
-    let mut out = Vec::new();
-    let few = |list: Vec<&String>| list.iter().take(8).map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
-    let pipeline: Vec<&String> = files.iter().filter(|f| pipeline_file(f)).collect();
-    if !pipeline.is_empty() {
-        out.push(note("pipeline", few(pipeline)));
-    }
-    let secrets: Vec<&String> = files.iter().filter(|f| secret_file(f)).collect();
-    if !secrets.is_empty() {
-        out.push(note("secret", few(secrets)));
-    } else if added.lines().any(|l| l.starts_with('+') && looks_like_key(l)) {
-        out.push(note("secret", ""));
-    }
-    if files.len() > MANY_FILES {
-        out.push(note("many_files", files.len().to_string()));
-    }
-    out
-}
-
-/// Commit what the agent left, check it, and push it as a draft pull
-/// request, or hold it and say why.
-fn check_and_push(id: &str) -> Result<(), Note> {
-    let failed = |code: &'static str| move |e: anyhow::Error| note(code, format!("{e:#}"));
-    let book = read().map_err(failed("check"))?;
-    let item = book.item(id).map_err(failed("check"))?.clone();
-    let project = book.project(&item.project).map_err(failed("check"))?.clone();
-    let dir = PathBuf::from(&item.worktree);
-    if !dir.is_dir() {
-        return Err(note("check", format!("the working copy is gone: {}", item.worktree)));
-    }
-    let numbers: Vec<&str> = item.sources.iter().filter_map(|s| s.strip_prefix("issue-")).collect();
-
-    git(&dir, &["add", "-A"]).map_err(failed("commit"))?;
-    if !git(&dir, &["status", "--porcelain"]).map_err(failed("commit"))?.is_empty() {
-        let refs = numbers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
-        let message = if refs.is_empty() { item.title.clone() } else { format!("{}\n\nRefs {refs}", item.title) };
-        git(&dir, &["commit", "--no-verify", "-m", &message]).map_err(failed("commit"))?;
-    }
-    let head = git(&dir, &["rev-parse", "HEAD"]).map_err(failed("commit"))?;
-    let range = format!("{}..{head}", item.base_commit);
-    let files: Vec<String> = git(&dir, &["diff", "--name-only", "--no-renames", &range])
-        .map_err(failed("commit"))?
-        .lines()
-        .map(str::to_string)
-        .collect();
-    // Nothing new to show: the agent asked something, or found nothing to do.
-    if files.is_empty() || (head == item.head && !item.push_anyway) {
-        return update_item(id, |i| {
-            i.status = "held".into();
-            i.holds = vec![note(if files.is_empty() { "no_change" } else { "nothing_new" }, "")];
-        })
-        .map_err(failed("check"));
-    }
-    if !item.push_anyway {
-        let added = git(&dir, &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", &range]).map_err(failed("commit"))?;
-        let mut holds = reasons(&files, &added);
-        let (mut verdict, mut said) = (String::new(), String::new());
-        if !project.test.is_empty() {
-            let (ok, output) = run_tests(&dir, &project.test).map_err(failed("test"))?;
-            verdict = if ok { "passed".into() } else { "failed".into() };
-            said = output;
-            if !ok {
-                holds.push(note("test", ""));
-            }
-        }
-        let hold = !holds.is_empty();
-        update_item(id, |i| {
-            i.test = verdict.clone();
-            i.test_output = said;
-            i.holds = holds;
-            i.head = head.clone();
-            if hold {
-                i.status = "held".into();
-            }
-        })
-        .map_err(failed("check"))?;
-        if hold {
-            return Ok(());
-        }
-    }
-    let tested = read().ok().and_then(|b| b.item(id).ok().map(|i| i.test.clone())).unwrap_or_default();
-
-    if !project.has_remote {
-        return update_item(id, |i| {
-            i.status = "branch".into();
-            i.push_anyway = false;
-            i.error = None;
-        })
-        .map_err(failed("check"));
-    }
-    let account = project.account.as_deref();
-    git_remote(Some(&dir), project.repo.as_deref(), account, &["push", "origin", &format!("{head}:refs/heads/{}", item.branch)], GIT_NETWORK)
-        .map_err(failed("push"))?;
-    update_item(id, |i| i.pushed = true).map_err(failed("push"))?;
-
-    let pushed = |url: String, problem: Option<Note>| {
-        update_item(id, |i| {
-            i.status = "branch".into();
-            i.push_anyway = false;
-            i.url = url;
-            i.error = problem;
-        })
-        .map_err(failed("push"))
-    };
-    let Some(repo) = &project.repo else { return pushed(String::new(), None) };
-    let over = |n: u64| {
-        github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls/{n}"), None).is_ok_and(|p| text_of(&p, "state") == "closed")
-    };
-    if item.pr.is_some_and(|n| !over(n)) {
-        // The new commits are on it already.
-        return update_item(id, |i| {
-            i.status = "pr".into();
-            i.push_anyway = false;
-            i.error = None;
-        })
-        .map_err(failed("push"));
-    }
-    // Where the person opens it themselves, if it cannot be done for them.
-    let page = format!("https://github.com/{repo}/compare/{}...{}?expand=1", project.base, item.branch);
-    let mut body = item.brief.clone();
-    if !numbers.is_empty() {
-        body.push_str("\n\n");
-        body.push_str(&numbers.iter().map(|n| format!("Closes #{n}")).collect::<Vec<_>>().join("\n"));
-    }
-    if !project.test.is_empty() {
-        body.push_str(&format!("\n\nTests: {}", if tested == "passed" { "passed" } else { "failed" }));
-    }
-    let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
-    match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
-        Ok(made) => update_item(id, |i| {
-            i.status = "pr".into();
-            i.push_anyway = false;
-            i.error = None;
-            i.pr = made.get("number").and_then(Value::as_u64);
-            i.url = text_of(&made, "html_url");
-        })
-        .map_err(failed("push")),
-        // Pushed all the same. Not opened as an ordinary one instead: that
-        // would tell reviewers it is ready.
-        Err(problem) => pushed(page, Some(problem)),
-    }
-}
-
 // ---- the pass ------------------------------------------------------------
 
 /// One pass: collect what is due, read what is unread, follow what is
 /// running, start what fits.
+/// Told to an agent whose first deletion of a round is turned down.
+const EDIT_IN_PLACE: &str = "Not deleted. To rewrite a file, update it in place. If it really has to go, try once more, and the person is asked.";
+
+/// Some agents delete a file and add it again to rewrite it, and a deletion
+/// waits for the person: work nobody watches would stand still for that. The
+/// first one of a round is answered no, which allows nothing; the next one is
+/// left to the person as ever, and so is one of a file the project never had:
+/// that is clearing up. `of_project`: task, paths. Gives back session and request.
+fn first_deletions(
+    asked: &[Value],
+    of_project: impl Fn(&str, &[String]) -> bool,
+    turned_down: &mut HashSet<String>,
+) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let mut out = Vec::new();
+    for e in asked {
+        let (approval, call) = (&e["approval"], &e["approval"]["tool_call"]);
+        let (verb, _) = unterm_services::tool_risk::describe(&text(&call["tool"]), &call["arguments"]);
+        let round = format!("{} {}", text(&e["session_id"]), text(&e["run_id"]));
+        if verb == unterm_services::tool_risk::Verb::Delete
+            && approval.get("commit").is_none()
+            && of_project(&text(&e["task_id"]), &unterm_services::tool_risk::edited_paths(&call["arguments"]))
+            && turned_down.insert(round)
+        {
+            out.push((text(&e["session_id"]), text(&approval["request_id"])));
+        }
+    }
+    out
+}
+
+/// Whether git has every one of these: files of the project, not leavings.
+fn tracked(dir: &Path, paths: &[String]) -> bool {
+    let known = |p: &String| git_limited(Some(dir), &["ls-files", "--error-unmatch", "--", p], Duration::from_secs(10)).is_ok();
+    !paths.is_empty() && paths.iter().all(known)
+}
+
+fn turn_down_first_deletions(book: &Book) {
+    static TURNED_DOWN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let working: Vec<&Item> = book.items.iter().filter(|i| i.status == "working" && !i.talk).collect();
+    if working.is_empty() {
+        return;
+    }
+    let asked = unterm_services::agent_session::pending_requests();
+    let of_project = |task: &str, paths: &[String]| {
+        working.iter().find(|i| item_task(&i.id) == task).is_some_and(|i| tracked(Path::new(&i.worktree), paths))
+    };
+    let mut seen = TURNED_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    for (session, request) in first_deletions(&asked, of_project, seen.get_or_insert_with(HashSet::new)) {
+        // Already answered by the person in the meantime: theirs stands.
+        let _ = unterm_services::agent_session::turn_down(&session, &request, EDIT_IN_PLACE);
+    }
+}
+
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     let book = read()?;
+    turn_down_first_deletions(&book);
     if book.projects.is_empty() || super::run_settings().held {
         return Ok(());
     }
@@ -1980,6 +2112,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
                 }
             });
         }
+        release::step(&book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
             log::warn!("dev work: answering for {}: {e:#}", project.name);
         }
@@ -1999,9 +2132,17 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
         }
         match item.status.as_str() {
             "working" if !is_busy(&format!("start:{id}")) => follow_work(&id)?,
+            // Failed on its own earlier, and its time has come.
+            "failed" if item.auto && item.failures < 4 && time(&item.not_before).is_some_and(|t| t.to_utc() <= chrono::Utc::now()) => update_item(&id, |i| {
+                queue(i);
+                i.not_before.clear();
+            })?,
             "checking" => {
+                let handler = Arc::clone(handler);
                 in_background(format!("check:{id}"), move || {
-                    if let Err(problem) = check_and_push(&id) {
+                    if let Err(problem) = check::check_and_push(Some(&handler), &id) {
+                        trace::event(&id, "error", json!({"ok": false, "text": problem.detail}));
+                        trace::finish(&id, json!({"outcome": "failed"}));
                         let _ = update_item(&id, |i| {
                             i.status = "failed".into();
                             i.push_anyway = false;
@@ -2013,8 +2154,25 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             _ => {}
         }
     }
+    if let Err(e) = worker::tell_digest(&book) {
+        log::warn!("dev work: the day's summary: {e:#}");
+    }
+    // Budgets and the computer's state hold back what starts by itself; what
+    // the person starts stops only at a limit of its own.
+    let waits_for = worker::waits(&book.worker);
+    let used = if book.items.iter().any(|i| i.status == "queued") { ledger::entries() } else { vec![] };
+    for item in book.items.iter().filter(|i| i.status == "queued") {
+        let own = item.most_tokens > 0 && item.tokens >= item.most_tokens;
+        if own || ledger::over(&book, item, &used) == Some("item") {
+            update_item(&item.id, |i| {
+                i.status = "held".into();
+                i.holds = vec![note("budget", i.tokens.to_string())];
+            })?;
+        }
+    }
     let starting = change(|b| {
-        let ids = to_start(b);
+        let all = b.clone();
+        let ids = to_start(b, &|i| i.auto && (waits_for.is_some() || ledger::over(&all, i, &used).is_some()));
         for id in &ids {
             let item = b.item_mut(id)?;
             item.status = "working".into();
@@ -2165,7 +2323,17 @@ fn act(body: &Value) -> Result<()> {
     match action {
         "start" => change(|b| {
             let item = b.item_mut(id)?;
-            allowed(item, &["listed", "failed"])?;
+            allowed(item, &["listed", "failed", "held"])?;
+            if item.status == "held" && !item.holds.iter().any(|h| matches!(h.code.as_str(), "budget" | "rounds")) {
+                bail!("look at why it is held first");
+            }
+            // The person starts it: it has its budget and its rounds again.
+            item.auto = false;
+            item.failures = 0;
+            item.tokens = 0;
+            if let Some(goal) = &mut item.goal {
+                goal.rounds = 0;
+            }
             queue(item);
             Ok(())
         }),
@@ -2222,6 +2390,8 @@ fn act(body: &Value) -> Result<()> {
             if action == "check" {
                 // Look at all of it again, not only at what is new.
                 item.head.clear();
+                item.seen.clear();
+                item.trouble.clear();
             }
             item.error = None;
             item.updated_at = now();
@@ -2274,6 +2444,7 @@ fn act(body: &Value) -> Result<()> {
                 sources: item.sources.clone(),
                 mine: item.mine,
                 edited: item.edited,
+                goal: item.goal.clone(),
                 at: item.at.clone(),
                 status: "listed".into(),
                 updated_at: now(),
@@ -2281,6 +2452,7 @@ fn act(body: &Value) -> Result<()> {
             };
             Ok(())
         }),
+        "agree" => goal::agree(id, body),
         _ => bail!("no such action: {action}"),
     }
 }
@@ -2354,6 +2526,11 @@ fn view() -> Result<Value> {
             v["collecting"] = json!(is_busy(&format!("collect:{}", p.id)));
             v["tidying"] = json!(is_busy(&format!("tidy:{}", p.id)));
             v["reading_task"] = json!(reading_task(&p.id));
+            v["release"] = json!(release::load(&p.id));
+            v["health"] = checklist::last(&p.id);
+            v["checking_health"] = json!(is_busy(&format!("health:{}", p.id)));
+            v["pull_reviews"] = review::told(&p.id);
+            v["bench"] = json!(worker::bench_of(&p.id));
             v["folder_missing"] = json!(!p.preparing && !Path::new(&p.path).is_dir());
             v
         })
@@ -2392,6 +2569,13 @@ fn view() -> Result<Value> {
         "max_running": book.max_running,
         "max_per_project": book.max_per_project,
         "github_connected": super::connectors::is_on("github"),
+        "agents": who::view(&book),
+        "google_accepted": book.google_accepted,
+        "worker": book.worker,
+        "waits": worker::waits(&book.worker),
+        "tokens_per_day": book.tokens_per_day,
+        "digest": worker::digest(&book),
+        "platforms": profile::PLATFORMS,
     }))
 }
 
@@ -2404,12 +2588,19 @@ fn set_limits(body: &Value) -> Result<()> {
         if let Some(n) = number("max_per_project", 5) {
             b.max_per_project = n;
         }
+        if let Some(n) = body.get("tokens_per_day").and_then(Value::as_u64) {
+            b.tokens_per_day = n;
+        }
+        if let Some(yes) = body.get("google_accepted").and_then(Value::as_bool) {
+            b.google_accepted = yes;
+        }
         Ok(())
     })
 }
 
 /// `/api/dev` and below.
-pub fn api(method: &str, path: &str, body: &Value) -> Response {
+pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) -> Response {
+    let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("");
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let done = |_: ()| json!({"ok": true});
     let result = match (method, path) {
@@ -2435,12 +2626,103 @@ pub fn api(method: &str, path: &str, body: &Value) -> Response {
         ("POST", "/api/dev/item") => act(body).map(done),
         ("POST", "/api/dev/diff") => difference(id),
         ("POST", "/api/dev/limits") => set_limits(body).map(done),
+        ("POST", "/api/dev/worker") => worker::set(body).map(done),
+        ("POST", "/api/dev/pause") => worker::pause(body).map(done),
+        ("POST", "/api/dev/room") => worker::room(),
+        ("POST", "/api/dev/clean") => worker::clean(body.get("cache").and_then(Value::as_bool).unwrap_or(false)).map(|n| json!({"removed": n})),
+        ("POST", "/api/dev/serve") => worker::serve(handler, id, body.get("on").and_then(Value::as_bool).unwrap_or(true)),
+        ("POST", "/api/dev/runs") => trace::list(id),
+        ("POST", "/api/dev/ledger") => Ok(ledger::view(Some(id).filter(|i| !i.is_empty()))),
+        ("POST", "/api/dev/health") => checklist::now_for(id).map(|started| json!({"started": started})),
+        ("POST", "/api/dev/export") => checklist::export(id).map(|item| json!({"item": item})),
+        ("POST", "/api/dev/profile") => read().and_then(|b| b.project(id).cloned()).map(|p| json!({"profile": profile::load(&p.id), "growth": growth::load(&p.id)})),
+        ("POST", "/api/dev/profile/save") => (|| {
+            read()?.project(id)?;
+            let given: profile::Profile = serde_json::from_value(body.get("profile").cloned().unwrap_or(Value::Null)).context("the settings cannot be read")?;
+            profile::save(id, &given)
+        })()
+        .map(done),
+        ("POST", "/api/dev/profile/import") => (|| {
+            read()?.project(id)?;
+            let mut p = profile::load(id);
+            let choices = profile::import(text("text"), &mut p)?;
+            change(|b| apply_choices(b.project_mut(id)?, &choices))?;
+            profile::save(id, &p)?;
+            Ok(json!({"not_used": p.not_used}))
+        })(),
+        ("POST", "/api/dev/exempt") => (|| {
+            read()?.project(id)?;
+            let mut p = profile::load(id);
+            match text("why") {
+                "" => p.exempt.remove(text("check")),
+                why => p.exempt.insert(text("check").to_string(), clip(why, 300)),
+            };
+            profile::save(id, &p)
+        })()
+        .map(done),
+        ("POST", "/api/dev/goal") => goal::create(body).map(|id| json!({"id": id})),
+        ("POST", "/api/dev/release") => release::act(body).map(done),
+        ("POST", "/api/dev/pull") => review::pull_now(Arc::clone(handler), id, body.get("number").and_then(Value::as_u64).unwrap_or(0)).map(|started| json!({"started": started})),
+        ("POST", "/api/dev/pull/comment") => review::comment(id, body.get("number").and_then(Value::as_u64).unwrap_or(0), text("text")).map(done),
+        ("POST", "/api/dev/grow") => growth::run(Arc::clone(handler), id, text("kind")).map(|started| json!({"started": started})),
+        ("POST", "/api/dev/grow/drop") => growth::drop_draft(id, text("draft")).map(done),
         _ => return Response::err(404, "Not Found", "no such route"),
     };
     match result {
         Ok(value) => Response::ok_json(value),
         Err(e) => Response::err(400, "Bad Request", &format!("{e:#}")),
     }
+}
+
+/// The little a phone shows of it.
+pub(crate) fn for_phone() -> Value {
+    read().map_or(Value::Null, |b| json!({"projects": b.projects.len(), "waits": worker::waits(&b.worker), "paused_until": b.worker.paused_until, "digest": worker::digest(&b)}))
+}
+
+/// From the phone: leave it for a while, or decide about one piece of work.
+pub(crate) fn from_phone(body: &Value) -> Response {
+    let done = match body.get("do").and_then(Value::as_str) {
+        Some("pause") => worker::pause(body),
+        // Pushing what was held wants the change looked at: at the computer.
+        Some("agree" | "stop") => {
+            let id = body.get("item").and_then(Value::as_str).unwrap_or("");
+            let mut ask = body.clone();
+            ask["action"] = body["do"].clone();
+            ask["id"] = json!(id);
+            act(&ask)
+        }
+        _ => Err(anyhow!("no such thing")),
+    };
+    match done {
+        Ok(()) => Response::ok_json(json!({"ok": true})),
+        Err(e) => Response::err(409, "Conflict", &format!("{e:#}")),
+    }
+}
+
+/// What here waits for the person, for the one list of such things.
+pub(crate) fn waiting() -> Vec<Value> {
+    let Ok(book) = read() else { return vec![] };
+    let mut out = Vec::new();
+    let name = |id: &str| book.projects.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+    for i in book.items.iter().filter(|i| i.status == "held") {
+        let what = if i.goal.as_ref().is_some_and(|g| g.state == "proposed") { "plan" } else { "held" };
+        let codes: Vec<&str> = i.holds.iter().map(|h| h.code.as_str()).collect();
+        // Nobody says yes to a plan they cannot read, commands included.
+        let plan = i.goal.as_ref().filter(|_| what == "plan").map(|g| {
+            let steps: Vec<Value> = g.steps.iter().map(|s| json!({"title": s.title, "what": s.what, "check": s.check})).collect();
+            json!({"summary": g.summary, "steps": steps})
+        });
+        out.push(json!({"plan": plan, "id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "at": i.updated_at}));
+    }
+    for p in &book.projects {
+        if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {
+            out.push(json!({"id": format!("dev:{}:{}:{}", p.id, r.version, r.state), "what": format!("release_{}", r.state), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
+        }
+        for e in profile::load(&p.id).expiries.iter().filter(|e| checklist::days_left(&e.on).is_some_and(|d| d <= 30)) {
+            out.push(json!({"id": format!("dev:{}:expiry:{}:{}", p.id, e.name, e.on), "what": "expiry", "project": p.id, "name": p.name, "title": format!("{} · {}", e.name, e.on), "at": Value::Null}));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2454,7 +2736,7 @@ mod tests {
         (env, dir)
     }
 
-    fn sh(dir: &Path, args: &[&str]) -> String {
+    pub(super) fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -2464,6 +2746,32 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn only_the_first_deletion_of_a_round_is_turned_down_and_nothing_is_allowed() {
+        let ask = |task: &str, run: &str, request: &str, kind: &str| {
+            json!({"task_id": task, "session_id": "s", "run_id": run, "approval": {"request_id": request, "tool_call": {"tool": "apply_patch", "arguments": {"input": [{"path": "/w/a.txt", "kind": {"type": kind}}]}}}})
+        };
+        let mut seen = HashSet::new();
+        let mut down = |asked: Value| first_deletions(&[asked], |task, paths| task == "dev-item-1" && paths == ["/w/a.txt"], &mut seen).len();
+        assert_eq!(down(ask("dev-item-1", "r1", "1", "update")), 0, "a change is not a deletion");
+        assert_eq!(down(ask("task_of_mine", "r1", "2", "delete")), 0, "not the person's own conversations");
+        assert_eq!(down(ask("dev-item-1", "r1", "3", "delete")), 1);
+        assert_eq!(down(ask("dev-item-1", "r1", "4", "delete")), 0, "it insists: the person's to answer");
+        assert_eq!(down(ask("dev-item-1", "r2", "5", "delete")), 1, "another round");
+        let mut sends = ask("dev-item-1", "r3", "6", "delete");
+        sends["approval"]["commit"] = json!({"label": "Delete"});
+        assert_eq!(down(sends), 0, "a deletion on a site is the person's");
+
+        let (_env, dir) = isolated();
+        sh(dir.path(), &["init", "-q"]);
+        for name in ["a.txt", "left over"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        sh(dir.path(), &["add", "a.txt"]);
+        let is = |names: &[&str]| tracked(dir.path(), &names.iter().map(|n| dir.path().join(n).display().to_string()).collect::<Vec<_>>());
+        assert!(is(&["a.txt"]) && !is(&["left over"]) && !is(&["a.txt", "left over"]) && !is(&[]));
     }
 
     /// A bare "origin", and the person's own copy of it.
@@ -2507,7 +2815,7 @@ mod tests {
     }
 
     fn after(id: &str) -> Item {
-        check_and_push(id).unwrap();
+        check::check_and_push(None, id).unwrap();
         read().unwrap().item(id).unwrap().clone()
     }
 
@@ -2582,30 +2890,15 @@ mod tests {
         add("a2", "a", "queued", "2");
         add("a3", "a", "queued", "3");
         add("b1", "b", "queued", "4");
-        assert_eq!(to_start(&book), ["a1", "b1", "a2"], "b is not kept waiting behind all of a");
+        assert_eq!(to_start(&book, &|_| false), ["a1", "b1", "a2"], "b is not kept waiting behind all of a");
         book.items[0].status = "working".into();
         book.items[1].status = "checking".into();
-        assert_eq!(to_start(&book), ["b1"], "a already has two under way");
+        assert_eq!(to_start(&book, &|_| false), ["b1"], "a already has two under way");
         book.max_running = 2;
-        assert!(to_start(&book).is_empty());
+        assert!(to_start(&book, &|_| false).is_empty());
         book.projects[1].preparing = true;
         book.max_running = 9;
-        assert!(to_start(&book).is_empty(), "still being downloaded");
-    }
-
-    #[test]
-    fn what_needs_a_look_is_held() {
-        let codes = |files: &[&str], added: &str| -> Vec<String> {
-            reasons(&files.iter().map(|f| f.to_string()).collect::<Vec<_>>(), added).into_iter().map(|n| n.code).collect()
-        };
-        assert!(codes(&["src/a.rs", ".env.example", "docs/key.md"], "+let sk = 1;").is_empty());
-        assert_eq!(codes(&[".github/workflows/x.yml"], ""), ["pipeline"]);
-        assert_eq!(codes(&["deploy/.env"], ""), ["secret"]);
-        let key = format!("+token = \"ghp_{}\"", "a1B2".repeat(9));
-        assert_eq!(codes(&["src/a.rs"], &key), ["secret"]);
-        assert!(codes(&["src/a.rs"], &key.replacen('+', "-", 1)).is_empty(), "taking one out is fine");
-        let many: Vec<String> = (0..=MANY_FILES).map(|n| format!("f{n}")).collect();
-        assert_eq!(reasons(&many, "")[0].code, "many_files");
+        assert!(to_start(&book, &|_| false).is_empty(), "still being downloaded");
     }
 
     #[test]
@@ -3071,7 +3364,7 @@ mod tests {
             for n in 0..3 {
                 b.items.insert(0, Item { id: format!("w{n}"), project: p.clone(), status: "working".into(), ..Item::default() });
             }
-            assert_eq!(to_start(b), [item.id.clone()]);
+            assert_eq!(to_start(b, &|_| false), [item.id.clone()]);
             b.items.retain(|i| i.talk);
             Ok(())
         })

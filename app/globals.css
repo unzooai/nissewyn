@@ -102,7 +102,7 @@ button {
 .section-heading span,
 .canvas-toolbar span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
 }
@@ -427,7 +427,7 @@ button {
 .approval-row small {
   margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -492,7 +492,7 @@ button {
   border-radius: 999px;
   background: rgba(244, 245, 239, 0.06);
   color: #cfd6c9;
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -553,7 +553,7 @@ button {
 
 .task-composer span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
 }
@@ -720,7 +720,7 @@ button {
   border-radius: 999px;
   background: rgba(244, 245, 239, 0.08);
   color: var(--soft);
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -902,7 +902,7 @@ button {
 
 .capability-detail span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
 }
@@ -915,7 +915,7 @@ button {
 .capability-detail small {
   margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .empty-note {
@@ -1094,7 +1094,7 @@ button {
   border-top: 1px solid rgba(244, 245, 239, 0.07);
   color: #cbd2c4;
   font-family: var(--font-geist-mono), "Microsoft YaHei", monospace;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 

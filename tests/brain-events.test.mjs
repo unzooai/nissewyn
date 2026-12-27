@@ -95,7 +95,7 @@ test("运行设置：坏数据退回默认，受管给 Claude Code、Codex、Ope
   assert.equal(brainModeFor("claude-code", { cwd: "", governed: true }), "governed");
   assert.equal(brainModeFor("codex-cli", { cwd: "", governed: true }), "governed");
   assert.equal(brainModeFor("opencode", { cwd: "", governed: true }), "governed");
-  assert.equal(brainModeFor("agy", { cwd: "", governed: true }), "hosted");
+  assert.equal(brainModeFor("qwen-code", { cwd: "", governed: true }), "hosted");
   assert.equal(brainModeFor("claude-code", { cwd: "", governed: false }), "hosted");
 });
 

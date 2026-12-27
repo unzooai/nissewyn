@@ -200,6 +200,19 @@ const defaultWorkspaceProfile: WorkspaceProfile = {
   name: t("我的工作区"),
   description: t("交给 AI 的任务、审批与成果"),
 };
+/** The name and description given at the start follow the language; the person's own stay. */
+function profileInThisLanguage(profile: WorkspaceProfile): WorkspaceProfile {
+  const given = (value: string, first: string[], now: string) => (first.includes(value) ? now : value);
+  return {
+    ...profile,
+    name: given(profile.name, ["我的工作区", "My workspace"], defaultWorkspaceProfile.name),
+    description: given(
+      profile.description,
+      ["交给 AI 的任务、审批与成果", "Tasks, approvals and deliverables you hand to AI"],
+      defaultWorkspaceProfile.description,
+    ),
+  };
+}
 const defaultSettings: SettingsState = {
   approval: true,
   local: true,
@@ -1494,12 +1507,12 @@ const viewTitles: Record<ViewId, { eyebrow: string; title: string; description: 
   },
   dev: {
     eyebrow: t("开发维护"),
-    title: t("看着你的代码项目"),
+    title: t("开发维护"),
     description: t("收集用户反馈，挑出要做的交给智能体，改好后开草稿 PR。"),
   },
   plugins: {
     eyebrow: t("插件"),
-    title: t("在旁边运行的程序"),
+    title: t("插件"),
     description: t("有自己的控制页面和状态，也给智能体提供工具；每个角色可以单独指定账号和模型。"),
   },
   settings: {
@@ -1618,9 +1631,10 @@ export default function HomePage() {
   );
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceProfile>(
+  const [storedProfile, setWorkspaceProfile] = useState<WorkspaceProfile>(
     defaultWorkspaceProfile,
   );
+  const workspaceProfile = useMemo(() => profileInThisLanguage(storedProfile), [storedProfile]);
   const [workspaceProfileOpen, setWorkspaceProfileOpen] = useState(false);
   const [workspaceNameDraft, setWorkspaceNameDraft] = useState(
     defaultWorkspaceProfile.name,
@@ -5401,7 +5415,9 @@ export default function HomePage() {
     rememberWorkspaceBackup(exportedAt);
     recordActivity({
       title: t("工作区备份已导出"),
-      detail: t("已备份 {length} 个任务、{length2} 个成果、{length3} 位成员和 {length4} 条运行记录。", { length: tasks.length, length2: artifacts.length, length3: teamMembers.length, length4: activityLog.length }),
+      detail: runtimeMode
+        ? t("已备份 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。", { length: tasks.length, length2: artifacts.length, length3: teamMembers.length, length4: activityLog.length })
+        : t("已备份 {length} 个任务、{length2} 个成果、{length3} 位成员和 {length4} 条运行记录。", { length: tasks.length, length2: artifacts.length, length3: teamMembers.length, length4: activityLog.length }),
       icon: "activity",
       tone: "blue",
       kind: "系统",
@@ -5951,7 +5967,9 @@ export default function HomePage() {
     );
     recordActivity({
       title: t("工作区备份已恢复"),
-      detail: t("已从“{fileName}”恢复 {length} 个任务、{length2} 个成果、{length3} 位成员和 {length4} 条运行记录。", { fileName, length: backup.tasks.length, length2: restoredArtifacts.length, length3: (backup.members ?? workspaceDefaults.members).length, length4: backup.activity.length }),
+      detail: runtimeMode
+        ? t("已从“{fileName}”恢复 {length} 个任务、{length2} 个成果和 {length4} 条运行记录。", { fileName, length: backup.tasks.length, length2: restoredArtifacts.length, length3: (backup.members ?? workspaceDefaults.members).length, length4: backup.activity.length })
+        : t("已从“{fileName}”恢复 {length} 个任务、{length2} 个成果、{length3} 位成员和 {length4} 条运行记录。", { fileName, length: backup.tasks.length, length2: restoredArtifacts.length, length3: (backup.members ?? workspaceDefaults.members).length, length4: backup.activity.length }),
       icon: "activity",
       tone: "green",
       kind: "系统",
@@ -10051,8 +10069,7 @@ export default function HomePage() {
           <small>
             {runtimeBrowser.chosenMissing
               ? t("设置里指定的浏览器身份已经不在了。换一个，智能体才能打开网页。")
-              : t("Unzoo {plan} 版的 {max} 个身份已经用满，建不了智能体的专用身份。可以选一个现有身份给它用（它会用里面已登录的账号），或者升级 Unzoo。不用浏览器的事照样能做。", {
-                  plan: runtimeBrowser.plan ?? "",
+              : t("你的 Unzoo 套餐里 {max} 个身份已经用满，建不了智能体的专用身份。可以选一个现有身份给它用（它会用里面已登录的账号），或者升级 Unzoo。不用浏览器的事照样能做。", {
                   max: runtimeBrowser.maxProfiles ?? runtimeBrowser.profiles.length,
                 })}
           </small>
@@ -12167,7 +12184,7 @@ export default function HomePage() {
 
         {activeView === "approvals" && (
           <section className="approvals-view">
-            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onDone={refreshNeeds} />
+            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onOpenDev={() => openView("dev")} onDone={refreshNeeds} />
             {approvals.length ? (
               <>
                 <div className="approval-inbox-toolbar">
@@ -14171,21 +14188,26 @@ export default function HomePage() {
               </label>
             </div>
 
-            {runtimeMode && <ProxyPanel runtime={workspaceProvider.runtime} notify={setNotice} />}
-
-            <AgentRunPanel
-              rules={workspaceProvider.agentRules}
-              brain={workspaceProvider.brain}
-              runtime={runtimeMode ? workspaceProvider.runtime : null}
-              notify={setNotice}
-              openTerminal={runtimeMode ? openTerminalFromPage : undefined}
-            />
-
-            {runtimeMode && <SkillsPanel runtime={workspaceProvider.runtime} notify={setNotice} />}
-
-            {runtimeMode && <RecordsPanel runtime={workspaceProvider.runtime} tasks={tasks} notify={setNotice} />}
-
-            {runtimeMode && <OwnDataPanel more={workspaceProvider.runtime.more} notify={setNotice} />}
+            {/* Two columns that each fill from the top: cards differ a lot in height. */}
+            <div className={runtimeMode ? "settings-columns" : "settings-columns is-single"}>
+              {runtimeMode && (
+                <div>
+                  <ProxyPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                  <SkillsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                  <OwnDataPanel more={workspaceProvider.runtime.more} notify={setNotice} />
+                </div>
+              )}
+              <div>
+                <AgentRunPanel
+                  rules={workspaceProvider.agentRules}
+                  brain={workspaceProvider.brain}
+                  runtime={runtimeMode ? workspaceProvider.runtime : null}
+                  notify={setNotice}
+                  openTerminal={runtimeMode ? openTerminalFromPage : undefined}
+                />
+                {runtimeMode && <RecordsPanel runtime={workspaceProvider.runtime} tasks={tasks} notify={setNotice} />}
+              </div>
+            </div>
 
             <section className="settings-data-center" id="settings-data">
               <header className="settings-data-heading">
@@ -14356,6 +14378,7 @@ export default function HomePage() {
                     </span>
                     <ChevronRight size={17} />
                   </button>
+                  {!runtimeMode && (
                   <button
                     className="workspace-data-reset"
                     type="button"
@@ -14371,6 +14394,7 @@ export default function HomePage() {
                     </span>
                     <ChevronRight size={17} />
                   </button>
+                  )}
                 </div>
               </div>
 
@@ -14382,39 +14406,43 @@ export default function HomePage() {
                 </span>
                 <strong>{t("{length} 个任务", { length: tasks.length })}</strong>
                 <strong>{t("{length} 项成果", { length: artifacts.length })}</strong>
-                <strong>{t("{length} 位成员", { length: teamMembers.length })}</strong>
+                {!runtimeMode && <strong>{t("{length} 位成员", { length: teamMembers.length })}</strong>}
                 <strong>{t("{length} 条记录", { length: activityLog.length })}</strong>
                 <small>{t("文件只在当前设备生成，不会上传到外部服务。")}</small>
               </footer>
             </section>
 
             {runtimeMode ? (
-              <>
-              <RuntimeCapabilitiesPanel
-                capabilities={runtimeCapabilities}
-                agents={runtimeAgents}
-                error={runtimeCapabilitiesError}
-                checking={runtimeChecking}
-                onRefresh={() => void checkRuntimeCapabilities(true)}
-                onOpenAgents={() => openSettingsSection("agents")}
-                onOpenTerminal={runtimeMode ? openTerminalFromPage : undefined}
-              />
-              <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} onOpenTerminal={(id) => void openAgentTerminal(id)} />
-              <TerminalPanel runtime={workspaceProvider.runtime} notify={setNotice} />
-              <SpacesPanel
-                more={workspaceProvider.runtime.more}
-                profiles={async () => (await workspaceProvider.runtime.browser()).profiles}
-                notify={setNotice}
-              />
-              <MemoryPanel
-                more={workspaceProvider.runtime.more}
-                tasks={tasks.map((task) => ({ id: task.id, title: task.title }))}
-                notify={setNotice}
-              />
-              <TellRulesPanel runtime={workspaceProvider.runtime} notify={setNotice} />
-              <ClientsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
-              <PhonePanel runtime={workspaceProvider.runtime} notify={setNotice} />
-              </>
+              <div className="settings-columns">
+                <div>
+                  <RuntimeCapabilitiesPanel
+                    capabilities={runtimeCapabilities}
+                    agents={runtimeAgents}
+                    error={runtimeCapabilitiesError}
+                    checking={runtimeChecking}
+                    onRefresh={() => void checkRuntimeCapabilities(true)}
+                    onOpenAgents={() => openSettingsSection("agents")}
+                    onOpenTerminal={runtimeMode ? openTerminalFromPage : undefined}
+                  />
+                  <TerminalPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                  <MemoryPanel
+                    more={workspaceProvider.runtime.more}
+                    tasks={tasks.map((task) => ({ id: task.id, title: task.title }))}
+                    notify={setNotice}
+                  />
+                </div>
+                <div>
+                  <ConnectorsPanel runtime={workspaceProvider.runtime} notify={setNotice} onOpenTerminal={(id) => void openAgentTerminal(id)} />
+                  <SpacesPanel
+                    more={workspaceProvider.runtime.more}
+                    profiles={async () => (await workspaceProvider.runtime.browser()).profiles}
+                    notify={setNotice}
+                  />
+                  <TellRulesPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                  <ClientsPanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                  <PhonePanel runtime={workspaceProvider.runtime} notify={setNotice} />
+                </div>
+              </div>
             ) : (
             <section
               className="settings-connectors-center"

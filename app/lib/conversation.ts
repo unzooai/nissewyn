@@ -248,13 +248,17 @@ export type InboxItem = {
   kind: "approval" | "question" | "reconcile";
   created_at: string;
   source: {
-    type: "agent" | "input" | "handover" | "step" | "call";
+    type: "agent" | "input" | "handover" | "step" | "call" | "dev";
     task_id?: string | null;
     session_id?: string;
     handover_id?: string;
     run_id?: string;
     path?: string;
     call_id?: string;
+    /** 开发维护里的一件：plan、held、release_*、expiry。 */
+    what?: string;
+    project?: string;
+    item?: string | null;
   };
   view: {
     title?: string | null;
@@ -265,6 +269,7 @@ export type InboxItem = {
     commit?: RuntimeCommit | null;
     provider?: string | null;
     method?: string | null;
+    project?: string | null;
   };
 };
 

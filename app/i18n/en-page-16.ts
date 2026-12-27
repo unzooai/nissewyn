@@ -2,7 +2,6 @@
 export const enPage16: Record<string, string> = {
   "开发维护": "Dev maintenance",
   "维护": "Dev",
-  "看着你的代码项目": "Looking after your code projects",
   "收集用户反馈，挑出要做的交给智能体，改好后开草稿 PR。": "Collects user feedback, hands what you pick to an agent, and opens a draft PR when it's done.",
   "开发维护交来的": "From dev maintenance",
   "项目": "Projects",

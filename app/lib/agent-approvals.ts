@@ -175,6 +175,16 @@ function describeMcp(server: string, method: string): { kind: Kind; action: stri
   return { kind: "other", action: t("使用 {server} 的 {method}", { server, method }), tool: `${server} · ${method}` };
 }
 
+/** Codex 的补丁：每个文件一条，说清是改还是删。 */
+function patchOf(args: unknown): { paths: string[]; deletes: boolean } | null {
+  const input = (args as { input?: unknown } | null | undefined)?.input ?? args;
+  if (!Array.isArray(input)) return null;
+  const entries = input as Array<{ path?: unknown; kind?: string | { type?: string } } | null>;
+  const paths = entries.flatMap((e) => (typeof e?.path === "string" ? [e.path] : []));
+  if (paths.length === 0) return null;
+  return { paths, deletes: entries.some((e) => (typeof e?.kind === "string" ? e.kind : e?.kind?.type) === "delete") };
+}
+
 /** 要做的那件事，一行字：命令本身、文件路径，否则参数的 JSON。 */
 function targetOf(args: unknown): string {
   if (args && typeof args === "object") {
@@ -206,12 +216,13 @@ export function toApprovalItem(raw: RawAgentApproval, now: number = Date.now()):
   const described = mcp ? describeMcp(mcp.server, mcp.method) : null;
   const tool = described?.tool ?? rawTool;
   const kind = described?.kind ?? kindOf(rawTool);
+  const patch = kind === "edit" ? patchOf(raw.approval.tool_call.arguments) : null;
   const action =
     described?.action ??
-    (kind === "shell" ? t("执行命令") : kind === "edit" ? t("修改文件") : kind === "permissions" ? t("授予权限") : t("调用 {tool}", { tool }));
+    (kind === "shell" ? t("执行命令") : kind === "edit" ? (patch?.deletes ? t("删除文件") : t("修改文件")) : kind === "permissions" ? t("授予权限") : t("调用 {tool}", { tool }));
   // 执行命令和改文件都会改变本机状态；授予权限会放宽之后的所有调用，单列高风险。
-  const risk: ApprovalRisk = kind === "permissions" ? "高风险" : kind === "other" ? "低风险" : "中风险";
-  const target = targetOf(raw.approval.tool_call.arguments);
+  const risk: ApprovalRisk = kind === "permissions" || patch?.deletes ? "高风险" : kind === "other" ? "低风险" : "中风险";
+  const target = patch ? patch.paths.join(", ") : targetOf(raw.approval.tool_call.arguments);
   const commit = raw.approval.commit;
   if (commit) {
     // 发送、发布、付款、删除：说清它要点的是什么，加上审核员的理由。

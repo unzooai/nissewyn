@@ -5,8 +5,12 @@ develop together with an agent in a conversation, and next to that collect feedb
 open a draft PR. Any number of projects can run side by side.
 
 Code: `unterm/unterm-settings/src/dev_work.rs` (state, queue, git, GitHub),
-`dev_work/talk.rs` (talking to a project), `dev_work/tidy.rs` (what is already done),
-`app/dev-view.tsx`, `app/dev-findings.tsx`, `app/lib/dev-work.ts`. State: `dev_work.json` and `dev/`
+and in `dev_work/`: `talk.rs` (talking to a project), `tidy.rs` (what is already done),
+`who.rs` (which agent), `check.rs` (everything before a push), `guard.rs` (keys and stray files),
+`review.rs`, `verify.rs` (other computers), `goal.rs`, `profile.rs` (what kind of project),
+`checklist.rs` (health and release gate), `release.rs`, `growth.rs`, `worker.rs` (when work may begin),
+`ledger.rs` (what was used), `trace.rs` (records), `guides.rs` (rules by kind of project).
+Page: `app/dev-view.tsx`, `app/dev-platform.tsx`, `app/dev-findings.tsx`, `app/lib/dev-work.ts`, `app/lib/dev-platform.ts`. State: `dev_work.json` and `dev/`
 in the runtime's state folder.
 
 ## How it works
@@ -22,8 +26,64 @@ in the runtime's state folder.
 5. **Work**: each item gets its own branch and git worktree under the state
    folder. The person's folder is not touched. Default limits: 2 items at once
    overall, 1 per project.
-6. **Check**: the project's test command runs, the change is committed and
-   pushed, and a draft PR is opened. After review the person merges it on GitHub.
+6. **Check**: before anything is committed, the change is scanned for keys and stray
+   files; the tests and the project's other checks run; a second agent looks for mistakes;
+   other computers verify it, if there are any. What fails goes back to the agent (twice by
+   default) and is held for the person when the same problem comes back. Then it is committed,
+   pushed and opened as a draft PR. After review the person merges it on GitHub.
+
+## Any one subscription is enough
+
+Writing, reading feedback, planning and reviewing can each be done by Claude Code, Codex,
+OpenCode, Google's `agy` or a model with an API key. With one of them, it does everything
+(a review is then a fresh look by the same agent). With several, the next one goes on, in the
+same working copy, when one is used up or signed out; it is tried again after half an hour.
+
+- **Google**: a subscription is used only through the unmodified `agy`; its sign-in is not
+  touched. Google's statements about unattended use differ, so it isn't used here until the
+  person has read the note in the overview and agreed. A Gemini API key needs no such step.
+- **Qwen, Kimi**: through OpenCode or an API key. Their own programs aren't used here, as no
+  way to run them without tools has been verified.
+- An agent reading what strangers wrote has no tools. If one uses a tool all the same, the
+  session is ended and its answer thrown away.
+
+## Goals
+
+A goal in plain words becomes a plan of steps, each with how it is shown to be done. Nothing
+is changed until the person agrees, and commands in the plan are shown first. Each step has to
+pass before the next begins. There is a limit on how often the agent goes out (12) and,
+if set, on tokens.
+
+## Ways in: MCP, command line, API
+
+An option of each project, off by default. When ticked, whoever plans, writes or reviews is told
+that a new feature has to be reachable there too, with a test. One that doesn't exist yet isn't
+built on the side: give a goal for it.
+
+## Health, releases, growth
+
+- **Health** reads files and GitHub, and runs none of the project's commands. A check is
+  required or a reminder. One can be waived with a reason, except committed keys.
+- **Release**: the version is raised everywhere it is written, as a PR. After the merge the
+  gate runs in a clean copy of that commit. The person types the version to begin (packages go
+  into a draft release, with SHA256SUMS) and again to make it public. Stores and later steps are
+  pressed one by one, and each can be tried again alone. Answers to issues are drafts until sent.
+- **Growth** checks links and store text by plain code, and writes drafts. It posts nothing.
+- **Outsiders' PRs** are read as text. Their code is never fetched, built or run.
+
+## When work begins by itself
+
+Not while paused, on battery, with little free disk, or (if chosen) while the computer is in
+use. Limits on tokens exist for an item, a project and all projects, per day. None of this
+holds back what the person starts. A phone can pause automatic work and agree to a plan; held changes
+are looked at on the computer.
+
+## Not there yet
+
+- A signed registry of rules, and finding rules on GitHub: the rules that come with the app
+  are the only ones used.
+- Feeds only for watching similar products; pages that need a browser are named, not read.
+- Screenshots on PRs.
 
 ## Which GitHub account
 
@@ -114,10 +174,10 @@ verdict is a model's: a matching line shows the code exists, not that it works.
 - Pushing stops and waits for the person when tests fail, nothing changed, more
   files than usual changed, build/release/permission files changed, or something
   looks like a secret.
-- It never merges, releases or opens a non-draft PR. The only thing it writes to
-  others is the comment on closing, above.
-- Git runs without the repository's hooks. That includes Git LFS's `pre-push`:
-  new LFS files are not uploaded.
+- It never merges or opens a non-draft PR, and releases only at the person's word. By itself
+  the only thing it writes to others is the comment on closing, above.
+- The repository's own commit hooks run (this can be switched off per project). Pushing runs
+  without hooks. That includes Git LFS's `pre-push`: new LFS files are not uploaded.
 
 ## Feedback sources
 

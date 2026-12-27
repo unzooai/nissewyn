@@ -171,7 +171,6 @@ export const enPage9: Record<string, string> = {
   "读不到浏览器的情况：{error}": "Couldn't check the browser: {error}",
   "这台电脑没有装 Unzoo 浏览器，智能体打不开网页。": "Unzoo Browser isn't installed on this computer, so the agent can't open web pages.",
   "Unzoo 浏览器没有在运行。打开它后点“重新检查”。": "Unzoo Browser isn't running. Open it, then click “Check again”.",
-  "Unzoo {plan} 版，身份 {used}/{max}。": "Unzoo {plan} plan, {used}/{max} profiles. ",
   "{plan}指定的身份已经不在了，换一个。": "{plan}The chosen profile no longer exists; pick another.",
   "{plan}智能体用你指定的身份上网。": "{plan}The agent browses in the profile you chose.",
   "{plan}智能体有自己的专用身份，和你的浏览器互不干扰。": "{plan}The agent has its own profile and stays out of your browsing.",
@@ -180,8 +179,6 @@ export const enPage9: Record<string, string> = {
   "智能体还没有浏览器身份": "The agent has no browser profile yet",
   "设置里指定的浏览器身份已经不在了。换一个，智能体才能打开网页。":
     "The browser profile chosen in Settings no longer exists. Choose another so the agent can open web pages.",
-  "Unzoo {plan} 版的 {max} 个身份已经用满，建不了智能体的专用身份。可以选一个现有身份给它用（它会用里面已登录的账号），或者升级 Unzoo。不用浏览器的事照样能做。":
-    "All {max} profiles of your Unzoo {plan} plan are in use, so the agent's own profile can't be created. Choose an existing profile for it (it will use the accounts signed in there), or upgrade Unzoo. Work that doesn't need a browser still runs.",
   "选一个身份": "Choose a profile",
 
   // The agent's computer

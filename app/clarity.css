@@ -63,7 +63,7 @@
 
 .approval-inbox-overview small {
   color: #718198;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -91,7 +91,7 @@
   border-radius: 5px;
   background: #ffffff;
   color: #657286;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -146,7 +146,7 @@
   outline: none;
   background: #ffffff;
   color: #2f3947;
-  font-size: 11px;
+  font-size: 12px;
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;
@@ -193,7 +193,7 @@
   border-radius: 5px;
   background: transparent;
   color: #748195;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
   cursor: pointer;
 }
@@ -207,7 +207,7 @@
   border-radius: 4px;
   background: #f0eee9;
   color: #7a8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-risk-filters > button.active {
@@ -223,7 +223,7 @@
 
 .approval-result-count {
   color: #758296;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -271,7 +271,7 @@
 .approval-bulk-summary small {
   margin-top: 3px;
   color: #748398;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-bulk-actions {
@@ -293,7 +293,7 @@
   border-radius: 6px;
   background: #ffffff;
   color: #51677f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition:
@@ -483,7 +483,7 @@
   max-width: 250px;
   margin-top: 7px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -495,7 +495,7 @@
   border-radius: 6px;
   background: #ffffff;
   color: #425d9b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -549,7 +549,7 @@
   display: block;
   margin-top: 16px;
   color: #277457;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -567,7 +567,7 @@
 .bulk-approval-dialog > p {
   margin: 8px 0 0;
   color: #6c7684;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -607,7 +607,7 @@
 
 .bulk-approval-facts small {
   color: #81908e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bulk-approval-facts strong {
@@ -649,7 +649,7 @@
 .bulk-approval-list strong {
   overflow: hidden;
   color: #3f4855;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -658,7 +658,7 @@
   margin-top: 3px;
   overflow: hidden;
   color: #838e9b;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -667,7 +667,7 @@
   padding: 5px 7px;
   border: 1px solid transparent;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -705,7 +705,7 @@
   border-radius: 6px;
   background: #fbf9f4;
   color: #52648e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -728,13 +728,13 @@
 
 .approval-reject-reason > span strong {
   color: #4c555f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-reject-reason > span small,
 .approval-reject-reason > small {
   color: #87909b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-reject-reason textarea {
@@ -750,7 +750,7 @@
   background: #ffffff;
   color: #39424e;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -785,7 +785,7 @@
   border-radius: 6px;
   background: #ffffff;
   color: #59636f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -1028,7 +1028,7 @@
 
 .task-failure-heading em {
   color: #a84a44;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -1047,7 +1047,7 @@
   background: #ffffff;
   color: #8f4a46;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-failure-diagnostic > p {
@@ -1070,7 +1070,7 @@
   align-items: center;
   gap: 7px;
   color: #516358;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -1097,7 +1097,7 @@
   background: #ffffff;
   color: #7b4642;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -1140,7 +1140,7 @@
 
 .task-run-health-heading small {
   color: #536694;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -1155,7 +1155,7 @@
   border-radius: 5px;
   background: #f4f2ed;
   color: #18785c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -1200,7 +1200,7 @@
 
 .task-run-metrics small {
   color: #8490a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-run-metrics strong {
@@ -1264,13 +1264,13 @@
 
 .task-run-list strong {
   color: #303b4b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-run-list li > span:nth-child(2) small {
   margin-top: 4px;
   color: #7b8798;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -1283,7 +1283,7 @@
 .task-run-list li > span:last-child small {
   color: #7d8999;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-run-list li > span:last-child small {
@@ -1302,7 +1302,7 @@
   border-radius: 7px;
   background: #f9f8f4;
   color: #748195;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1424,7 +1424,7 @@
 .workspace-loading-heading small {
   margin-top: 4px;
   color: #7a8798;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-loading-icon {
@@ -1529,7 +1529,7 @@
 .workspace-warning-copy small {
   margin-top: 4px;
   color: #8a6d3e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1545,7 +1545,7 @@
   background: #ffffff;
   color: #795715;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -1576,7 +1576,7 @@
   gap: 5px;
   margin-top: 6px;
   color: #a43c38;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
   line-height: 1.45;
 }
@@ -1596,7 +1596,7 @@
 
 .composer-field-meta > small {
   color: #8490a0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -1610,7 +1610,7 @@
   gap: 6px;
   margin-right: auto;
   color: #a43c38;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -1620,7 +1620,7 @@
   gap: 6px;
   margin-right: auto;
   color: #8b6326;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -1775,7 +1775,7 @@
   display: block;
   margin-top: 16px;
   color: #247b65;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -1830,13 +1830,13 @@
 
 .workspace-import-meta small {
   color: #7c8898;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-import-meta strong {
   margin-top: 3px;
   color: #344154;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -1867,7 +1867,7 @@
 
 .workspace-import-facts small {
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-import-facts strong {
@@ -1902,13 +1902,13 @@
 
 .workspace-import-comparison small {
   color: #7c8898;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-import-comparison strong {
   margin-top: 4px;
   color: #344154;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1928,7 +1928,7 @@
   border-radius: 7px;
   background: #f8f6f1;
   color: #4e7468;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -1974,13 +1974,13 @@
 
 .workspace-import-confirm strong {
   color: #3c4858;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-import-confirm small {
   margin-top: 3px;
   color: #7d8189;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -1997,7 +1997,7 @@
   background: #ffffff;
   color: #4b5e78;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -2026,7 +2026,7 @@
   background: #ffffff;
   color: #536176;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -2204,7 +2204,7 @@ textarea:focus-visible {
 .clarity-brand small {
   margin-top: 3px;
   color: var(--clarity-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-nav {
@@ -2247,7 +2247,7 @@ textarea:focus-visible {
   border-radius: 999px;
   background: #f0eee9;
   color: #3354a2;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -2283,13 +2283,13 @@ textarea:focus-visible {
 }
 
 .clarity-sidebar-status strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-sidebar-status small {
   margin-top: 3px;
   color: var(--clarity-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-main {
@@ -2310,7 +2310,7 @@ textarea:focus-visible {
 
 .clarity-page-title > span {
   color: #858991;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -2435,7 +2435,7 @@ textarea:focus-visible {
 
 .clarity-search-panel-heading strong,
 .clarity-search-panel-heading span {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -2467,7 +2467,7 @@ textarea:focus-visible {
 
 .clarity-search-section-heading > span {
   color: #65758a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -2482,7 +2482,7 @@ textarea:focus-visible {
   background: #f5f3ee;
   color: #718096;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -2495,7 +2495,7 @@ textarea:focus-visible {
   background: transparent;
   color: #53689a;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -2584,7 +2584,7 @@ textarea:focus-visible {
   margin-top: 4px;
   overflow: hidden;
   color: #758092;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2597,7 +2597,7 @@ textarea:focus-visible {
   gap: 3px;
   min-width: 54px;
   color: #7a8593;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -2621,7 +2621,7 @@ textarea:focus-visible {
 
 .clarity-search-empty span {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 @keyframes clarity-search-in {
@@ -2684,7 +2684,7 @@ textarea:focus-visible {
   background: #d46a36;
   color: #ffffff;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1;
 }
@@ -2696,7 +2696,7 @@ textarea:focus-visible {
   justify-content: center;
   gap: 7px;
   padding: 0 14px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -2766,7 +2766,7 @@ textarea:focus-visible {
 .notification-heading > div:first-child span {
   margin-top: 4px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .notification-heading > div:last-child {
@@ -2787,7 +2787,7 @@ textarea:focus-visible {
   background: transparent;
   color: #5d6d82;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 740;
 }
 
@@ -2827,7 +2827,7 @@ textarea:focus-visible {
   background: transparent;
   color: #6a788b;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -2841,7 +2841,7 @@ textarea:focus-visible {
   background: #f1efea;
   color: #718096;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .notification-filters button.active {
@@ -2932,7 +2932,7 @@ textarea:focus-visible {
 .notification-item-copy strong {
   overflow: hidden;
   color: #273149;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2943,7 +2943,7 @@ textarea:focus-visible {
   margin-top: 5px;
   overflow: hidden;
   color: #758296;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -2959,7 +2959,7 @@ textarea:focus-visible {
 
 .notification-item-meta em {
   color: #7f8b9b;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   white-space: nowrap;
 }
@@ -2994,7 +2994,7 @@ textarea:focus-visible {
 .notification-empty small {
   margin-top: 5px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .notification-empty button {
@@ -3006,7 +3006,7 @@ textarea:focus-visible {
   background: #ffffff;
   color: #32529e;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -3023,7 +3023,7 @@ textarea:focus-visible {
   background: #f9f8f4;
   color: #3c599c;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -3054,7 +3054,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 7px;
   color: #777b83;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .home-summary > span > i,
@@ -3078,7 +3078,7 @@ textarea:focus-visible {
 
 .home-summary strong {
   color: #292b30;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .home-focus-grid {
@@ -3120,7 +3120,7 @@ textarea:focus-visible {
 
 .focus-panel-heading > div > span {
   color: var(--clarity-blue);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3138,7 +3138,7 @@ textarea:focus-visible {
   border-radius: 5px;
   background: var(--clarity-green-soft);
   color: #176f57;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3166,7 +3166,7 @@ textarea:focus-visible {
   max-width: 650px;
   margin: 11px 22px 0;
   color: #747880;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -3180,12 +3180,12 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 12px;
   color: #73777f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .simple-progress > div strong {
   color: #303238;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .simple-progress > span {
@@ -3283,14 +3283,14 @@ textarea:focus-visible {
 
 .plain-steps strong {
   color: #303238;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-steps small {
   margin-top: 4px;
   overflow: hidden;
   color: #858991;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3300,7 +3300,7 @@ textarea:focus-visible {
   border-radius: 5px;
   background: #f1efea;
   color: #73777f;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -3349,20 +3349,20 @@ textarea:focus-visible {
 
 .current-work span {
   color: #8b8f97;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .current-work strong {
   margin-top: 3px;
   color: #2d3035;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .current-work small {
   margin-top: 4px;
   color: #767a82;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -3377,7 +3377,7 @@ textarea:focus-visible {
   background: #ffffff;
   color: #43464d;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3396,7 +3396,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 5px;
   color: #777b83;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-tools > span:first-child {
@@ -3416,7 +3416,7 @@ textarea:focus-visible {
   background: transparent;
   color: #2f4986;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -3433,7 +3433,7 @@ textarea:focus-visible {
 
 .attention-heading > span {
   color: #a05d1c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3445,7 +3445,7 @@ textarea:focus-visible {
   border-radius: 999px;
   background: var(--clarity-amber-soft);
   color: #a05d1c;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .attention-icon {
@@ -3469,7 +3469,7 @@ textarea:focus-visible {
 .needs-action-panel > p {
   margin: 9px 0 0;
   color: #73777f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -3491,13 +3491,13 @@ textarea:focus-visible {
 
 .plain-impact strong {
   color: #45484e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-impact small {
   margin-top: 4px;
   color: #7a7e86;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -3522,7 +3522,7 @@ textarea:focus-visible {
   background: #ffffff;
   color: #4a4d54;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3558,7 +3558,7 @@ textarea:focus-visible {
 .nothing-pending p {
   margin: 5px 0 0;
   color: var(--clarity-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-section {
@@ -3578,7 +3578,7 @@ textarea:focus-visible {
 
 .section-title-row span {
   color: #8b8f97;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3620,14 +3620,14 @@ textarea:focus-visible {
 
 .recent-task-row strong {
   color: #303238;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-task-row small {
   margin-top: 4px;
   overflow: hidden;
   color: #858991;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3650,7 +3650,7 @@ textarea:focus-visible {
   border-radius: 5px;
   background: #f1efea;
   color: #71757d;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -3672,7 +3672,7 @@ textarea:focus-visible {
 
 .task-updated {
   color: #9699a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-task-row > svg {
@@ -3709,7 +3709,7 @@ textarea:focus-visible {
   background: transparent;
   color: #73777f;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .view-filter-tabs button > span,
@@ -3726,7 +3726,7 @@ textarea:focus-visible {
   border-radius: 5px;
   background: #f1efe9;
   color: #7c8490;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 760;
 }
@@ -3781,7 +3781,7 @@ textarea:focus-visible {
   outline: 0;
   background: transparent;
   color: #2d374f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-list-search input::placeholder {
@@ -3818,7 +3818,7 @@ textarea:focus-visible {
 
 .task-sort-control > span {
   color: #6d7989;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -3830,7 +3830,7 @@ textarea:focus-visible {
   outline: 0;
   background: transparent;
   color: #33405d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   cursor: pointer;
 }
@@ -3838,7 +3838,7 @@ textarea:focus-visible {
 .task-result-count {
   justify-self: end;
   color: #7d8998;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -3866,7 +3866,7 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--clarity-line);
   background: #fbfaf7;
   color: #91949b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -3918,20 +3918,20 @@ textarea:focus-visible {
   border-radius: 5px;
   background: #f7f5f0;
   color: #486098;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 780;
 }
 
 .task-table-title strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-table-title > small {
   margin-top: 4px;
   overflow: hidden;
   color: #868a92;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3968,7 +3968,7 @@ textarea:focus-visible {
 
 .table-progress > small {
   color: #858991;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approvals-view {
@@ -3993,11 +3993,11 @@ textarea:focus-visible {
 
 .approval-queue-heading span {
   color: #7e828a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-queue-heading strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-queue > button {
@@ -4033,7 +4033,7 @@ textarea:focus-visible {
 
 .approval-queue > button strong {
   color: #34363b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-queue > button small {
@@ -4041,7 +4041,7 @@ textarea:focus-visible {
   margin-top: 4px;
   overflow: hidden;
   color: #858991;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -4060,7 +4060,7 @@ textarea:focus-visible {
   border-radius: 5px;
   background: var(--clarity-amber-soft);
   color: #a45f1d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -4075,7 +4075,7 @@ textarea:focus-visible {
   max-width: 590px;
   margin: 10px 0 0;
   color: #6f737b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -4087,13 +4087,13 @@ textarea:focus-visible {
 }
 
 .approval-explanation strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-explanation p {
   margin: 6px 0 0;
   color: #736c64;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -4108,7 +4108,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 7px;
   color: #62666e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-scope svg {
@@ -4145,7 +4145,7 @@ textarea:focus-visible {
 
 .approval-remember small {
   color: var(--clarity-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-remember + .approval-detail-actions {
@@ -4177,7 +4177,7 @@ textarea:focus-visible {
   max-width: 420px;
   margin: 7px 0 0;
   color: #777b83;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -4189,7 +4189,7 @@ textarea:focus-visible {
   border-radius: 6px;
   background: #ffffff;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -4225,13 +4225,13 @@ textarea:focus-visible {
 
 .activity-summary strong {
   color: #303238;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-summary small {
   margin-top: 4px;
   color: #868a92;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-timeline {
@@ -4257,7 +4257,7 @@ textarea:focus-visible {
   padding-top: 9px;
   color: #92959c;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .timeline-icon {
@@ -4290,13 +4290,13 @@ textarea:focus-visible {
 .timeline-row strong {
   display: block;
   padding-top: 7px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .timeline-row p {
   margin: 5px 0 0;
   color: #747880;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -4309,7 +4309,7 @@ textarea:focus-visible {
   background: #ffffff;
   color: #5c6068;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-view {
@@ -4330,7 +4330,7 @@ textarea:focus-visible {
 
 .settings-group > div:first-child span {
   color: #8c9098;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -4359,13 +4359,13 @@ textarea:focus-visible {
 }
 
 .setting-row strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .setting-row small {
   margin-top: 5px;
   color: #7d8189;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .switch-control {
@@ -4436,7 +4436,7 @@ textarea:focus-visible {
 
 .clarity-dialog-heading span {
   color: #2f4986;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -4465,7 +4465,7 @@ textarea:focus-visible {
   display: block;
   margin-bottom: 7px;
   color: #565a62;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -4477,7 +4477,7 @@ textarea:focus-visible {
   border-radius: 6px;
   background: #fbfaf7;
   color: #26282c;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-dialog-note {
@@ -4493,7 +4493,7 @@ textarea:focus-visible {
 
 .clarity-dialog-note p {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -4526,7 +4526,7 @@ textarea:focus-visible {
 }
 
 .clarity-toast span {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -4684,7 +4684,7 @@ textarea:focus-visible {
     right: 4px;
     min-width: 16px;
     height: 16px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .clarity-sidebar-status {
@@ -5102,7 +5102,7 @@ textarea:focus-visible {
 }
 
 .clarity-brand small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-nav button {
@@ -5111,11 +5111,11 @@ textarea:focus-visible {
 }
 
 .clarity-sidebar-status strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-sidebar-status small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-header {
@@ -5124,7 +5124,7 @@ textarea:focus-visible {
 }
 
 .clarity-page-title > span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-page-title h1 {
@@ -5149,11 +5149,11 @@ textarea:focus-visible {
 }
 
 .notification-item-copy strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .notification-item-copy small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .home-summary {
@@ -5162,7 +5162,7 @@ textarea:focus-visible {
 }
 
 .home-summary > span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .home-summary strong {
@@ -5209,7 +5209,7 @@ textarea:focus-visible {
 }
 
 .focus-panel-heading > div > span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .focus-panel-heading > div > strong {
@@ -5220,7 +5220,7 @@ textarea:focus-visible {
 .live-state {
   min-height: 27px;
   padding: 0 9px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-purpose {
@@ -5234,7 +5234,7 @@ textarea:focus-visible {
 }
 
 .simple-progress > div {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .simple-progress > div strong {
@@ -5267,12 +5267,12 @@ textarea:focus-visible {
 
 .plain-steps small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-steps em {
   padding: 5px 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-steps > button.selected {
@@ -5299,7 +5299,7 @@ textarea:focus-visible {
 }
 
 .current-work span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .current-work strong {
@@ -5309,13 +5309,13 @@ textarea:focus-visible {
 
 .current-work small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .current-work > button {
   min-height: 36px;
   padding: 0 12px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-tools {
@@ -5326,7 +5326,7 @@ textarea:focus-visible {
 
 .task-tools > span,
 .task-tools > button {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .needs-action-panel {
@@ -5334,13 +5334,13 @@ textarea:focus-visible {
 }
 
 .attention-heading > span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .attention-heading > strong {
   min-width: 24px;
   height: 24px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .attention-icon {
@@ -5368,12 +5368,12 @@ textarea:focus-visible {
 }
 
 .plain-impact strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-impact small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .attention-actions {
@@ -5384,12 +5384,12 @@ textarea:focus-visible {
 .approval-detail-actions button,
 .clarity-dialog-actions button {
   min-height: 40px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .all-approvals-link {
   margin-top: 17px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-section {
@@ -5404,7 +5404,7 @@ textarea:focus-visible {
 }
 
 .section-title-row span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .section-title-row h2 {
@@ -5413,7 +5413,7 @@ textarea:focus-visible {
 }
 
 .section-title-row > button {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-task-row {
@@ -5428,18 +5428,18 @@ textarea:focus-visible {
 
 .recent-task-row small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .status-label,
 .task-updated {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .view-filter-tabs button,
 .task-table-head,
 .table-progress > small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-table-row {
@@ -5452,12 +5452,12 @@ textarea:focus-visible {
 
 .task-table-row > span:first-child small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-queue-heading span,
 .approval-queue-heading strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-queue > button {
@@ -5470,12 +5470,12 @@ textarea:focus-visible {
 
 .approval-queue > button small {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-kicker {
   min-height: 27px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-detail h2 {
@@ -5489,7 +5489,7 @@ textarea:focus-visible {
 .approval-explanation strong,
 .approval-explanation p,
 .approval-scope span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-summary strong {
@@ -5497,13 +5497,13 @@ textarea:focus-visible {
 }
 
 .activity-summary small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .timeline-row time,
 .timeline-row p,
 .timeline-row button {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .timeline-row strong {
@@ -5511,7 +5511,7 @@ textarea:focus-visible {
 }
 
 .settings-group > div:first-child span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-group > div:first-child h2 {
@@ -5528,13 +5528,13 @@ textarea:focus-visible {
 
 .setting-row small {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-dialog-heading span,
 .clarity-dialog > label > span,
 .clarity-dialog-note p {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-dialog input {
@@ -5542,7 +5542,7 @@ textarea:focus-visible {
 }
 
 .clarity-toast span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 @media (max-width: 920px) {
@@ -5667,7 +5667,7 @@ textarea:focus-visible {
 }
 
 .home-summary > span small {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -5745,7 +5745,7 @@ textarea:focus-visible {
 
 .signal-metric > span {
   color: #74809a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -5759,7 +5759,7 @@ textarea:focus-visible {
 .signal-metric > small {
   margin-top: 4px;
   color: #77808f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .signal-metric:last-child > strong {
@@ -5812,7 +5812,7 @@ textarea:focus-visible {
 }
 
 .signal-chart > span small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .simple-progress {
@@ -5877,7 +5877,7 @@ textarea:focus-visible {
   border-radius: 999px;
   background: #e4e8f3;
   color: #385cb0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -5902,13 +5902,13 @@ textarea:focus-visible {
 
 .recipient-preview strong {
   color: #423b34;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recipient-preview small {
   margin-top: 4px;
   color: #84776b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .plain-impact {
@@ -5981,7 +5981,7 @@ textarea:focus-visible {
   }
 
   .home-summary > span small {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .home-summary > span strong {
@@ -6276,7 +6276,7 @@ body {
 
 .focus-panel-heading > div > span {
   color: #3558a8;
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0;
   text-transform: uppercase;
 }
@@ -6317,7 +6317,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
 }
 
@@ -6395,13 +6395,13 @@ body {
 
 .task-ai-visual-status small {
   color: #718098;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-ai-visual-status strong {
   margin-top: 3px;
   color: #1e3260;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-signal-band {
@@ -6622,13 +6622,13 @@ body {
 
 .decision-boundary small {
   color: #8a93a2;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .decision-boundary strong {
   margin-top: 6px;
   color: #2e3746;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .decision-boundary .verified-boundary {
@@ -6780,7 +6780,7 @@ body {
 .recent-task-topline > small {
   margin: 0;
   color: #8a94a4;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -6796,7 +6796,7 @@ body {
   margin-top: 7px;
   overflow: hidden;
   color: #717d8e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   text-overflow: ellipsis;
   white-space: normal;
@@ -6832,7 +6832,7 @@ body {
 .recent-task-progress > small {
   color: #647187;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .recent-task-progress > svg {
@@ -6867,7 +6867,7 @@ body {
 .task-empty-state p {
   margin: 7px 0 0;
   color: #788496;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-empty-state button {
@@ -6879,7 +6879,7 @@ body {
   background: #ffffff;
   color: #32529e;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -6931,7 +6931,7 @@ body {
 
 .task-detail-heading > div > span {
   color: #536694;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -7032,7 +7032,7 @@ body {
 
 .task-detail-progress > div > span {
   color: #657287;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -7064,7 +7064,7 @@ body {
   display: block;
   margin-top: 8px;
   color: #8993a2;
-  font-size: 11px;
+  font-size: 12px;
   text-align: right;
 }
 
@@ -7095,14 +7095,14 @@ body {
 
 .task-detail-facts small {
   color: #8a94a4;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-detail-facts strong {
   margin-top: 4px;
   overflow: hidden;
   color: #303a49;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -7120,7 +7120,7 @@ body {
 
 .task-detail-trace > div > span {
   color: #536694;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -7132,7 +7132,7 @@ body {
   background: transparent;
   color: #3455a3;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -7224,13 +7224,13 @@ body {
 
 .task-detail-trace li strong {
   color: #303947;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-detail-trace li small {
   margin-top: 5px;
   color: #7d8898;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -7239,7 +7239,7 @@ body {
   margin-right: 5px;
   color: #5c7090;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-detail-trace li time::after {
@@ -7277,13 +7277,13 @@ body {
 
 .task-trace-empty strong {
   color: #3a4555;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-trace-empty small {
   margin-top: 5px;
   color: #7d8999;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -7312,7 +7312,7 @@ body {
   background: #ffffff;
   color: #596577;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -7567,7 +7567,7 @@ body {
     gap: 4px;
     min-height: 34px;
     padding: 0 8px;
-    font-size: 11px;
+    font-size: 12px;
     white-space: nowrap;
   }
 
@@ -7735,7 +7735,7 @@ body {
 
 .clarity-dialog-heading span {
   color: #3a60b8;
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0;
 }
 
@@ -7803,14 +7803,14 @@ body {
 
 .task-offline-note strong {
   color: #5a4226;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
 .task-offline-note small {
   margin-top: 3px;
   color: #7a674e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -7841,14 +7841,14 @@ body {
 
 .task-budget-note strong {
   color: #674d2f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
 .task-budget-note small {
   margin-top: 3px;
   color: #806c53;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -7859,7 +7859,7 @@ body {
   display: block;
   margin-bottom: 8px;
   color: #536176;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   letter-spacing: 0;
 }
@@ -7882,7 +7882,7 @@ body {
   background: #f9f8f4;
   color: #4a5a70;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 730;
   transition:
     border-color 160ms ease,
@@ -7978,7 +7978,7 @@ body {
   background: transparent;
   color: #69778a;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   transition:
     background 160ms ease,
@@ -8013,7 +8013,7 @@ body {
 
 .composer-schedule-detail > label > span {
   color: #69778a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 730;
 }
 
@@ -8044,7 +8044,7 @@ body {
   min-height: 40px;
   padding: 0 9px;
   color: #68768a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   white-space: nowrap;
 }
@@ -8077,13 +8077,13 @@ body {
 
 .schedule-once-note strong {
   color: #323d56;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .schedule-once-note small {
   margin-top: 3px;
   color: #7a8798;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -8117,13 +8117,13 @@ body {
 
 .composer-policy strong {
   color: #2b3544;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .composer-policy small {
   margin-top: 4px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -8136,7 +8136,7 @@ body {
 
 .clarity-dialog .clarity-dialog-note p {
   color: #526985;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-dialog .clarity-dialog-note p strong {
@@ -8158,7 +8158,7 @@ body {
 .clarity-dialog-actions button {
   min-height: 42px;
   padding: 0 17px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clarity-dialog-actions .confirm {
@@ -8343,7 +8343,7 @@ body {
 .confirm-delete-eyebrow {
   display: block;
   color: #b54842;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -8389,14 +8389,14 @@ body {
 
 .confirm-delete-facts small {
   color: #8a929e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .confirm-delete-facts strong {
   margin-top: 5px;
   overflow: hidden;
   color: #384252;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -8420,7 +8420,7 @@ body {
   background: #ffffff;
   color: #596474;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -8488,7 +8488,7 @@ body {
 
 .activity-toolbar-title span {
   color: #718198;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -8521,7 +8521,7 @@ body {
   background: transparent;
   color: #69778a;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
 }
 
@@ -8535,7 +8535,7 @@ body {
   background: rgba(122, 139, 163, 0.11);
   color: #738096;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-filter-tabs button.active {
@@ -8561,7 +8561,7 @@ body {
   background: #ffffff;
   color: #536176;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   transition:
     border-color 160ms ease,
@@ -8616,7 +8616,7 @@ body {
   outline: 0;
   background: transparent;
   color: #2d374f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-list-search input::placeholder {
@@ -8653,7 +8653,7 @@ body {
 
 .activity-sort-control > span {
   color: #6d7989;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -8665,7 +8665,7 @@ body {
   outline: 0;
   background: transparent;
   color: #33405d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   cursor: pointer;
 }
@@ -8673,7 +8673,7 @@ body {
 .activity-result-count {
   justify-self: end;
   color: #69798d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   white-space: nowrap;
 }
@@ -8707,7 +8707,7 @@ body {
   background: #ffffff;
   color: #3f568b;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 740;
   transition:
     border-color 150ms ease,
@@ -8792,7 +8792,7 @@ body {
   border-radius: 5px;
   background: #f0eee8;
   color: #667286;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 760;
 }
@@ -8829,7 +8829,7 @@ body {
   margin-top: 8px;
   overflow: hidden;
   color: #8090a5;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8859,7 +8859,7 @@ body {
   border-color: #dce1ec;
   color: #536176;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 730;
 }
 
@@ -8896,7 +8896,7 @@ body {
 
 .activity-inspector-heading small {
   color: #6d829e;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -8947,14 +8947,14 @@ body {
 
 .activity-inspector-facts small {
   color: #8a95a4;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-inspector-facts strong {
   margin-top: 6px;
   overflow-wrap: anywhere;
   color: #39485c;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -8982,7 +8982,7 @@ body {
 
 .activity-event-id small {
   color: #8a95a4;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-event-id code {
@@ -8990,7 +8990,7 @@ body {
   overflow: hidden;
   color: #40516a;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9050,13 +9050,13 @@ body {
 
 .activity-integrity strong {
   color: #236b56;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .activity-integrity small {
   margin-top: 4px;
   color: #648579;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -9079,7 +9079,7 @@ body {
   background: #ffffff;
   color: #4e6077;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -9127,7 +9127,7 @@ body {
   max-width: 260px;
   margin-top: 7px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -9140,7 +9140,7 @@ body {
   background: #ffffff;
   color: #34539d;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -9357,7 +9357,7 @@ body {
 
 .workspace-overview-status > div > span {
   color: #66809d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -9370,7 +9370,7 @@ body {
 .workspace-overview-status p {
   margin: 7px 0 0;
   color: #68778a;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -9380,7 +9380,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #688096;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -9400,7 +9400,7 @@ body {
   background: rgba(255, 255, 255, 0.88);
   color: #4a6075;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
   transition:
     border-color 160ms ease,
@@ -9445,7 +9445,7 @@ body {
 
 .workspace-overview-metrics small {
   color: #7a8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-overview-metrics strong {
@@ -9531,7 +9531,7 @@ body {
 
 .settings-data-heading span {
   color: #397066;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -9545,7 +9545,7 @@ body {
 .settings-data-heading p {
   margin: 6px 0 0;
   color: #6d7b8d;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -9562,7 +9562,7 @@ body {
   background: #1b8b6d;
   color: #ffffff;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   box-shadow: 0 9px 22px rgba(24, 130, 101, 0.16);
   transition:
@@ -9628,7 +9628,7 @@ body {
 
 .settings-data-status small {
   color: #8190a0;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -9645,7 +9645,7 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #6f7f91;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -9714,7 +9714,7 @@ body {
 
 .settings-data-readiness-heading small {
   color: #58788d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -9728,7 +9728,7 @@ body {
 .settings-data-readiness-heading p {
   margin: 7px 0 0;
   color: #6e7d8e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -9780,14 +9780,14 @@ body {
 
 .settings-data-layers small {
   color: #8a96a3;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-data-layers strong {
   margin-top: 3px;
   overflow: hidden;
   color: #47576a;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -9842,7 +9842,7 @@ body {
 
 .settings-data-operations small {
   color: #8793a1;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
 }
@@ -9857,7 +9857,7 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #738295;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -9902,19 +9902,19 @@ body {
   align-items: center;
   gap: 7px;
   color: #267763;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .settings-data-inventory strong {
   color: #4e6074;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-data-inventory > small {
   margin-left: auto;
   color: #7d8b9b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-trust-center {
@@ -9946,7 +9946,7 @@ body {
 .settings-audit-heading span,
 .settings-policy-row > div > span {
   color: #667f9c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -9960,7 +9960,7 @@ body {
 .settings-trust-heading p {
   margin: 5px 0 0;
   color: #748194;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -9975,7 +9975,7 @@ body {
   border-radius: 6px;
   background: #f7f5f0;
   color: #18765b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -10050,7 +10050,7 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #7a8798;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10060,7 +10060,7 @@ body {
   min-height: 26px;
   padding: 5px 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
   white-space: nowrap;
@@ -10093,7 +10093,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #354e88;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition:
@@ -10176,7 +10176,7 @@ body {
 .settings-audit-empty small {
   margin-top: 5px;
   color: #8390a0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -10240,14 +10240,14 @@ body {
 
 .settings-audit-list small {
   color: #8190a2;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-audit-list strong {
   margin-top: 4px;
   overflow: hidden;
   color: #3b485a;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -10308,7 +10308,7 @@ body {
 .workspace-reset-eyebrow {
   display: block;
   color: #b54842;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -10352,7 +10352,7 @@ body {
 
 .workspace-reset-facts small {
   color: #878d96;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-reset-facts strong {
@@ -10377,7 +10377,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #8c5a56;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -10417,13 +10417,13 @@ body {
 
 .workspace-reset-confirm strong {
   color: #58403e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-reset-confirm small {
   margin-top: 3px;
   color: #8a716f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -10438,7 +10438,7 @@ body {
   border-radius: 6px;
   background: #fefcf7;
   color: #3558a9;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   cursor: pointer;
 }
@@ -10469,7 +10469,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #5c636d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   cursor: pointer;
 }
@@ -10878,7 +10878,7 @@ body {
   margin-top: 7px;
   overflow: hidden;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -10891,7 +10891,7 @@ body {
   padding: 0 7px;
   border: 1px solid transparent;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
   line-height: 1;
@@ -10989,7 +10989,7 @@ body {
 
 .approval-context-grid small {
   color: #8792a2;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-context-grid strong,
@@ -10998,7 +10998,7 @@ body {
   margin-top: 5px;
   overflow: hidden;
   color: #344153;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -11046,7 +11046,7 @@ body {
 .approval-explanation p {
   margin: 5px 0 0;
   color: #77664f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -11091,7 +11091,7 @@ body {
 .approval-policy-review small {
   margin-top: 4px;
   color: #778698;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-policy-review .approval-scope {
@@ -11119,7 +11119,7 @@ body {
   border-color: #d8ddea;
   background: #ffffff;
   color: #566478;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-detail-actions .danger {
@@ -11179,7 +11179,7 @@ body {
 .approval-reject-eyebrow {
   display: block;
   color: #b54842;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -11223,14 +11223,14 @@ body {
 
 .approval-reject-facts small {
   color: #8a929e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-reject-facts strong {
   margin-top: 5px;
   overflow: hidden;
   color: #384252;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -11245,7 +11245,7 @@ body {
   border-radius: 7px;
   background: #f2f7f4;
   color: #47705f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -11268,7 +11268,7 @@ body {
   background: #ffffff;
   color: #596474;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -11422,7 +11422,7 @@ body {
 
 .artifact-overview-title small {
   color: #66809d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -11435,7 +11435,7 @@ body {
 .artifact-overview-title p {
   margin: 6px 0 0;
   color: #68778a;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -11464,7 +11464,7 @@ body {
 
 .artifact-overview-metrics small {
   color: #7a8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-overview-metrics strong {
@@ -11512,7 +11512,7 @@ body {
   background: transparent;
   color: #687487;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -11526,7 +11526,7 @@ body {
   background: #f4f2ed;
   color: #788496;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-filter-tabs button.active {
@@ -11550,7 +11550,7 @@ body {
   background: #ffffff;
   color: #4e6480;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -11595,7 +11595,7 @@ body {
   outline: 0;
   background: transparent;
   color: #2d374f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-list-search input::placeholder {
@@ -11632,7 +11632,7 @@ body {
 
 .artifact-sort-control > span {
   color: #6d7989;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -11644,7 +11644,7 @@ body {
   outline: 0;
   background: transparent;
   color: #33405d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   cursor: pointer;
 }
@@ -11652,7 +11652,7 @@ body {
 .artifact-result-count {
   justify-self: end;
   color: #69798d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
   white-space: nowrap;
 }
@@ -11694,13 +11694,13 @@ body {
 
 .artifact-list-heading span > strong {
   color: #435173;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-list-heading span > small {
   margin-top: 4px;
   color: #8b96a5;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-list-heading > em {
@@ -11711,7 +11711,7 @@ body {
   border-radius: 5px;
   background: #f5f3ee;
   color: #526780;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 760;
 }
@@ -11813,14 +11813,14 @@ body {
 
 .artifact-list-copy em {
   color: #5f7591;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
 
 .artifact-list-copy small {
   color: #8a94a3;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-list-copy > strong,
@@ -11849,7 +11849,7 @@ body {
 .artifact-file-meta em {
   overflow: hidden;
   color: #8a94a3;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -11903,7 +11903,7 @@ body {
   max-width: 230px;
   margin-top: 7px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -11916,7 +11916,7 @@ body {
   background: #ffffff;
   color: #32529e;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -11947,7 +11947,7 @@ body {
 
 .artifact-preview-heading small {
   color: #607996;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -11962,7 +11962,7 @@ body {
   max-width: 640px;
   margin: 7px 0 0;
   color: #6f7c8e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -11986,7 +11986,7 @@ body {
   background: #ffffff;
   color: #637085;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -12042,14 +12042,14 @@ body {
 
 .artifact-preview-meta small {
   color: #8993a2;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-preview-meta strong {
   margin-top: 5px;
   overflow: hidden;
   color: #3a4658;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -12068,7 +12068,7 @@ body {
   gap: 7px;
   min-width: 0;
   color: #526276;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -12097,13 +12097,13 @@ body {
 
 .artifact-content-preview > div:first-child span {
   color: #526985;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .artifact-content-preview > div:first-child em {
   color: #8b95a3;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -12114,7 +12114,7 @@ body {
   overflow: auto;
   color: #3b4758;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.8;
   white-space: pre-wrap;
 }
@@ -12145,7 +12145,7 @@ body {
   border-right: 1px solid #edebe6;
   border-bottom: 1px solid #edebe6;
   color: #4f5c6e;
-  font-size: 11px;
+  font-size: 12px;
   text-align: left;
 }
 
@@ -12188,13 +12188,13 @@ body {
 
 .artifact-preview-footer small {
   color: #8691a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-preview-footer strong {
   margin-top: 4px;
   color: #3b4758;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-preview-footer > button {
@@ -12208,7 +12208,7 @@ body {
   background: #ffffff;
   color: #32529e;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -12230,7 +12230,7 @@ body {
 .artifact-preview-empty p {
   margin: 7px 0 0;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-tools-actions {
@@ -12249,7 +12249,7 @@ body {
   background: transparent;
   color: #2f4986;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -12267,7 +12267,7 @@ body {
 
 .task-detail-artifacts > div:first-child > span {
   color: #536694;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -12280,7 +12280,7 @@ body {
   background: transparent;
   color: #3455a3;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -12325,13 +12325,13 @@ body {
 
 .task-artifact-list strong {
   color: #344052;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-artifact-list small {
   margin-top: 4px;
   color: #8490a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-artifact-empty {
@@ -12351,12 +12351,12 @@ body {
 
 .task-artifact-empty strong {
   color: #4b5667;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-artifact-empty small {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 @media (max-width: 1120px) {
@@ -12579,7 +12579,7 @@ body {
 .temporary-session-eyebrow {
   display: block;
   color: #9a6525;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -12623,7 +12623,7 @@ body {
 
 .temporary-session-facts small {
   color: #8a929e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .temporary-session-facts strong {
@@ -12644,7 +12644,7 @@ body {
   border-radius: 7px;
   background: #f2f8f5;
   color: #47705f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -12660,7 +12660,7 @@ body {
   background: #fefcf7;
   color: #3558a9;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -12685,7 +12685,7 @@ body {
   background: #ffffff;
   color: #596474;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -12788,7 +12788,7 @@ body {
 .clarity-brand small {
   margin-top: 5px;
   color: #6d7b78;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 610;
   line-height: 1;
 }
@@ -12838,7 +12838,8 @@ body {
 
   .clarity-nav {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
     gap: 2px;
     width: min(100%, 560px);
     height: 58px;
@@ -12871,11 +12872,12 @@ body {
 
   .clarity-nav button > small {
     display: block;
+    max-width: 100%;
     overflow: hidden;
     color: inherit;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 670;
-    line-height: 1;
+    line-height: 1.3;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -12888,7 +12890,7 @@ body {
 
   .clarity-nav button.active {
     background: #f6f4ef;
-    color: #08795d;
+    color: var(--clarity-blue, #2f4986);
     box-shadow: none;
   }
 
@@ -12898,7 +12900,7 @@ body {
     width: 22px;
     height: 3px;
     border-radius: 0 0 3px 3px;
-    background: #16a77e;
+    background: #2f4986;
     content: "";
   }
 
@@ -12908,7 +12910,7 @@ body {
     min-width: 16px;
     height: 16px;
     border: 2px solid #ffffff;
-    font-size: 11px;
+    font-size: 10px;
     line-height: 12px;
   }
 
@@ -12983,7 +12985,7 @@ body {
     gap: 5px;
     margin-top: 4px;
     color: #718077;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 610;
     line-height: 1;
   }
@@ -13144,7 +13146,7 @@ body {
 
   .task-detail-intro p {
     margin-top: 6px;
-    font-size: 11px;
+    font-size: 12px;
     line-height: 1.6;
   }
 
@@ -13261,7 +13263,7 @@ body {
 
 .settings-connectors-heading > div > span {
   color: #617f9f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -13275,7 +13277,7 @@ body {
 .settings-connectors-heading p {
   margin: 5px 0 0;
   color: #748194;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -13297,7 +13299,7 @@ body {
   border-radius: 6px;
   background: #f5f3ee;
   color: #30509a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -13313,7 +13315,7 @@ body {
   background: #ffffff;
   color: #2b4279;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   transition:
     border-color 160ms ease,
@@ -13386,7 +13388,7 @@ body {
 
 .settings-connectors-summary small {
   color: #8190a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-connectors-summary strong {
@@ -13512,7 +13514,7 @@ body {
   border-radius: 5px;
   background: #f4f2ed;
   color: #19765b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
 }
@@ -13553,7 +13555,7 @@ body {
 .settings-connector-copy p {
   margin: 6px 0 0;
   color: #738093;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -13582,14 +13584,14 @@ body {
 
 .settings-connector-facts small {
   color: #8591a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-connector-facts strong {
   margin-top: 4px;
   overflow: hidden;
   color: #3a485b;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -13603,7 +13605,7 @@ body {
   min-width: 0;
   overflow: hidden;
   color: #8290a0;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -13620,7 +13622,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #2b4279;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition:
@@ -13718,7 +13720,7 @@ body {
 
 .connector-detail-heading > div > span {
   color: #66809d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -13732,7 +13734,7 @@ body {
 .connector-detail-heading p {
   margin: 5px 0 0;
   color: #748194;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -13767,13 +13769,13 @@ body {
 
 .connector-detail-facts small {
   color: #8692a1;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-detail-facts strong {
   margin-top: 5px;
   color: #333f5a;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -13803,14 +13805,14 @@ body {
 
 .connector-health-check > header span {
   color: #6c8196;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .connector-health-check > header strong {
   margin-top: 3px;
   color: #35405b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -13821,7 +13823,7 @@ body {
   border-radius: 5px;
   background: #f4f2ed;
   color: #6e7c8c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -13906,14 +13908,14 @@ body {
 
 .connector-health-check small {
   color: #8592a1;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-health-check div strong {
   margin-top: 3px;
   overflow: hidden;
   color: #425367;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -13930,7 +13932,7 @@ body {
 
 .connector-permission-section > div:first-child > span {
   color: #66809d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -13958,7 +13960,7 @@ body {
   border-radius: 6px;
   background: #fcfbf8;
   color: #526175;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -13977,7 +13979,7 @@ body {
   border-radius: 6px;
   background: #fcfaf5;
   color: #526289;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -14025,13 +14027,13 @@ body {
 
 .connector-authorize-confirm strong {
   color: #3e4a59;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-authorize-confirm small {
   margin-top: 3px;
   color: #7c8189;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -14054,7 +14056,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #526175;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -14104,13 +14106,13 @@ body {
 
 .connector-disconnect-confirm strong {
   color: #873f3a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-disconnect-confirm small {
   margin-top: 3px;
   color: #8d6663;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -14363,7 +14365,7 @@ body {
 
 .settings-team-heading > div > span {
   color: #617f9f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -14377,7 +14379,7 @@ body {
 .settings-team-heading p {
   margin: 5px 0 0;
   color: #748194;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -14393,7 +14395,7 @@ body {
   border-radius: 6px;
   background: #3b61b9;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 8px 20px rgba(55, 90, 173, 0.18);
@@ -14447,7 +14449,7 @@ body {
 
 .settings-team-summary small {
   color: #7e8b9b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-summary strong {
@@ -14460,7 +14462,7 @@ body {
   margin-top: 3px;
   overflow: hidden;
   color: #8290a0;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -14506,7 +14508,7 @@ body {
   outline: 0;
   background: transparent;
   color: #2e3a55;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-search input::placeholder {
@@ -14552,7 +14554,7 @@ body {
   border-radius: 5px;
   background: transparent;
   color: #64758a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
   white-space: nowrap;
   cursor: pointer;
@@ -14582,7 +14584,7 @@ body {
   border-radius: 4px;
   background: #f5f3ee;
   color: #748296;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-filters > button.active > span {
@@ -14592,7 +14594,7 @@ body {
 
 .settings-team-result-count {
   color: #8390a0;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -14612,7 +14614,7 @@ body {
   border-bottom: 1px solid #eeece7;
   background: #fbf9f4;
   color: #7b8999;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -14657,7 +14659,7 @@ body {
 .settings-team-empty small {
   margin-top: 5px;
   color: #7e8c9c;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-empty button {
@@ -14668,7 +14670,7 @@ body {
   border-radius: 5px;
   background: #fcfaf5;
   color: #35559f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -14766,7 +14768,7 @@ body {
   border-radius: 4px;
   background: #f5f3ee;
   color: #3557a6;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
   vertical-align: middle;
@@ -14776,21 +14778,21 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #7f8c9b;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .settings-team-role strong {
   color: #34405b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-role small {
   margin-top: 4px;
   overflow: hidden;
   color: #7d8999;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -14808,7 +14810,7 @@ body {
   border-radius: 5px;
   background: #f4f2ed;
   color: #687586;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
 }
@@ -14850,7 +14852,7 @@ body {
   align-items: center;
   gap: 6px;
   color: #778597;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -14870,7 +14872,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #2b4279;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition:
@@ -14894,7 +14896,7 @@ body {
   border-top: 1px solid #e6e2d9;
   background: #fefcf7;
   color: #65788d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-team-footnote svg {
@@ -14985,7 +14987,7 @@ body {
 .team-dialog-heading > div > span,
 .team-member-heading > div > span {
   color: #66809d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -15002,7 +15004,7 @@ body {
   margin: 5px 0 0;
   overflow: hidden;
   color: #748194;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -15040,14 +15042,14 @@ body {
 
 .team-invite-seat-status small {
   color: #7e8c9d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-invite-seat-status strong {
   margin-top: 3px;
   overflow: hidden;
   color: #344161;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -15077,7 +15079,7 @@ body {
   display: block;
   margin-bottom: 7px;
   color: #4a5a6e;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -15115,7 +15117,7 @@ body {
   display: block;
   margin-top: 6px;
   color: #b14f49;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -15147,13 +15149,13 @@ body {
 
 .team-role-preview small {
   color: #6a8099;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-role-preview strong {
   margin-top: 3px;
   color: #33405f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-role-preview > div:last-child {
@@ -15170,7 +15172,7 @@ body {
   padding: 8px 11px;
   border-left: 1px solid #e4e0d7;
   color: #526175;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
 }
 
@@ -15225,7 +15227,7 @@ body {
 
 .team-admin-confirm strong {
   color: #654c2d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-admin-confirm.is-checked strong {
@@ -15235,7 +15237,7 @@ body {
 .team-admin-confirm small {
   margin-top: 3px;
   color: #816d54;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -15270,14 +15272,14 @@ body {
 
 .team-network-note strong {
   color: #5a4226;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
 .team-network-note small {
   margin-top: 3px;
   color: #7a674e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -15298,7 +15300,7 @@ body {
   gap: 8px;
   margin: 12px 22px 0;
   color: #b14f49;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -15325,7 +15327,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #526175;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -15379,14 +15381,14 @@ body {
 
 .team-member-facts small {
   color: #8692a1;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-member-facts strong {
   margin-top: 5px;
   overflow: hidden;
   color: #333f5a;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -15408,7 +15410,7 @@ body {
 .team-role-change-panel > small {
   display: block;
   color: #76869a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-role-change-route {
@@ -15425,7 +15427,7 @@ body {
   align-items: center;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
@@ -15446,7 +15448,7 @@ body {
 .team-role-change-panel > p {
   margin: 8px 0 0;
   color: #637489;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -15469,7 +15471,7 @@ body {
   display: block;
   margin-bottom: 6px;
   color: #77869a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
@@ -15479,7 +15481,7 @@ body {
   gap: 5px;
   margin-top: 4px;
   color: #56697d;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -15519,7 +15521,7 @@ body {
   border-radius: 6px;
   background: #f9f8f4;
   color: #6c7b8d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-role-unchanged svg {
@@ -15549,13 +15551,13 @@ body {
 
 .team-owner-note strong {
   color: #3c4d75;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-owner-note small {
   margin-top: 3px;
   color: #65798e;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -15592,13 +15594,13 @@ body {
 
 .team-member-remove-confirm > header strong {
   color: #873f3a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-member-remove-confirm > header small {
   margin-top: 3px;
   color: #8d6663;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -15617,7 +15619,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #8b625f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .team-member-remove-impact svg {
@@ -15654,7 +15656,7 @@ body {
 .team-member-remove-confirm > label span {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -16017,7 +16019,7 @@ body {
 .task-bulk-summary small {
   margin-top: 3px;
   color: #738399;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-bulk-actions {
@@ -16038,7 +16040,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #3f5382;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition:
@@ -16237,7 +16239,7 @@ body {
   display: block;
   margin-top: 15px;
   color: #a65a54;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -16251,7 +16253,7 @@ body {
 .bulk-delete-dialog > p {
   margin: 8px 0 0;
   color: #7d6d6c;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -16282,7 +16284,7 @@ body {
 
 .bulk-delete-facts small {
   color: #957d7a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bulk-delete-facts strong {
@@ -16324,7 +16326,7 @@ body {
 .bulk-delete-list strong {
   overflow: hidden;
   color: #3e4651;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -16333,7 +16335,7 @@ body {
   margin-top: 3px;
   overflow: hidden;
   color: #87909b;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -16343,7 +16345,7 @@ body {
   border-radius: 5px;
   background: #f6f4ef;
   color: #687485;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
 }
@@ -16353,7 +16355,7 @@ body {
   padding: 9px 12px;
   border-top: 1px solid #edebe6;
   color: #788596;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bulk-delete-protected-note {
@@ -16366,7 +16368,7 @@ body {
   border-radius: 6px;
   background: #fcfaf5;
   color: #56708d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bulk-delete-protected-note svg {
@@ -16394,7 +16396,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #5c636d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -16419,7 +16421,7 @@ body {
   border: 1px solid #c9d2e8;
   background: #fbf9f4;
   color: #32539f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -16609,7 +16611,7 @@ body {
 
 .settings-usage-heading > div:first-child > span {
   color: #637894;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -16623,7 +16625,7 @@ body {
 .settings-usage-heading p {
   margin: 5px 0 0;
   color: #768397;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -16647,7 +16649,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #5f7085;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -16717,7 +16719,7 @@ body {
   border-radius: 6px;
   background: #f8f6f1;
   color: #177459;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -16735,7 +16737,7 @@ body {
 
 .usage-meter-status > small {
   color: #7c8999;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -16757,7 +16759,7 @@ body {
 
 .usage-meter-heading small {
   color: #7b8899;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -16770,7 +16772,7 @@ body {
 
 .usage-meter-heading strong em {
   color: #738196;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
 }
@@ -16816,7 +16818,7 @@ body {
   gap: 12px;
   margin-top: 8px;
   color: #7c8898;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-insights {
@@ -16850,13 +16852,13 @@ body {
 
 .usage-budget-insights small {
   color: #8490a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-insights strong {
   margin-top: 4px;
   color: #3d4a5c;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
 }
 
@@ -16890,7 +16892,7 @@ body {
 
 .usage-budget-alert strong {
   color: #6b5132;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .is-over .usage-budget-alert strong {
@@ -16900,7 +16902,7 @@ body {
 .usage-budget-alert small {
   margin-top: 3px;
   color: #806d55;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -16923,7 +16925,7 @@ body {
   border-radius: 5px;
   background: #f6f4ef;
   color: #718096;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-breakdown-list {
@@ -16983,7 +16985,7 @@ body {
 .usage-breakdown-copy strong {
   overflow: hidden;
   color: #3c495b;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -16991,7 +16993,7 @@ body {
 .usage-breakdown-copy em {
   flex: 0 0 auto;
   color: #52647a;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -17001,7 +17003,7 @@ body {
   margin-top: 3px;
   overflow: hidden;
   color: #8994a1;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -17059,13 +17061,13 @@ body {
 
 .usage-guard-list small {
   color: #8692a1;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-guard-list strong {
   margin-top: 4px;
   color: #3e4b5d;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -17081,7 +17083,7 @@ body {
   border-radius: 6px;
   background: #fcfaf5;
   color: #3e5896;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -17099,7 +17101,7 @@ body {
   border-top: 1px solid #eae8e3;
   background: #f9f8f4;
   color: #708095;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .settings-usage-footnote svg {
@@ -17162,7 +17164,7 @@ body {
 .usage-budget-eyebrow {
   display: block;
   color: #3c599e;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -17176,7 +17178,7 @@ body {
 .usage-budget-dialog-head p {
   margin: 5px 0 0;
   color: #6d7785;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -17207,7 +17209,7 @@ body {
 
 .usage-budget-facts small {
   color: #84909f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-facts strong {
@@ -17230,12 +17232,12 @@ body {
 
 .usage-budget-field > span:first-child strong {
   color: #46515f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-field > span:first-child small {
   color: #87919d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-field > span:nth-child(2) {
@@ -17275,7 +17277,7 @@ body {
   padding: 0 12px;
   border-left: 1px solid #e9e7e2;
   color: #728095;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
 }
@@ -17284,7 +17286,7 @@ body {
   display: block;
   margin-top: 6px;
   color: #b94f49;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-budget-presets {
@@ -17301,7 +17303,7 @@ body {
   border-radius: 6px;
   background: #f9f8f4;
   color: #697789;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
   cursor: pointer;
 }
@@ -17328,12 +17330,12 @@ body {
 
 .usage-alert-threshold legend strong {
   color: #46515f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-alert-threshold legend small {
   color: #87919d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-alert-threshold > div {
@@ -17354,7 +17356,7 @@ body {
   border-radius: 5px;
   background: transparent;
   color: #788596;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -17365,13 +17367,13 @@ body {
 }
 
 .usage-alert-threshold button strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-alert-threshold button small {
   margin-top: 2px;
   color: #8a96a5;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -17413,13 +17415,13 @@ body {
 
 .usage-pause-setting strong {
   color: #46515f;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-pause-setting small {
   margin-top: 4px;
   color: #818c99;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -17493,7 +17495,7 @@ body {
 
 .usage-budget-impact > span:nth-child(2) > small {
   color: #708095;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -17507,7 +17509,7 @@ body {
 .usage-budget-impact em {
   margin-top: 3px;
   color: #758497;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -17530,7 +17532,7 @@ body {
 .usage-budget-impact > b small {
   margin-top: 5px;
   color: #8390a0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -17544,7 +17546,7 @@ body {
   border-radius: 6px;
   background: #fff8ed;
   color: #9d6526;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -17625,7 +17627,7 @@ body {
 
 .usage-budget-confirm strong {
   color: #624d31;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -17636,7 +17638,7 @@ body {
 .usage-budget-confirm small {
   margin-top: 3px;
   color: #88745b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -17658,7 +17660,7 @@ body {
 .usage-budget-actions > span {
   margin-right: auto;
   color: #7d8998;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -17673,7 +17675,7 @@ body {
   border-radius: 6px;
   background: #ffffff;
   color: #59636f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -17755,7 +17757,7 @@ body {
 .plan-center-eyebrow {
   display: block;
   color: #16765c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -17795,7 +17797,7 @@ body {
 
 .plan-center-status small {
   color: #617488;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -17812,7 +17814,7 @@ body {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.7);
   color: #16765c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 850;
 }
@@ -17863,7 +17865,7 @@ body {
 
 .plan-center-metrics small {
   color: #6a7d90;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -17876,7 +17878,7 @@ body {
 .plan-center-metrics em {
   align-self: end;
   color: #6a7d90;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   line-height: 1.45;
 }
@@ -17902,7 +17904,7 @@ body {
 .plan-center-section-title {
   display: block;
   color: #536c82;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -17940,7 +17942,7 @@ body {
 .plan-center-included small {
   margin-top: 3px;
   color: #68798b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -17970,7 +17972,7 @@ body {
 .plan-center-protection small {
   margin-top: 18px;
   color: #5f7488;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -18151,7 +18153,7 @@ body {
   display: block;
   margin-top: 16px;
   color: #17775e;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -18165,7 +18167,7 @@ body {
 .workspace-profile-dialog > p {
   margin: 8px 0 0;
   color: #6d7b88;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -18206,7 +18208,7 @@ body {
 
 .workspace-profile-preview small {
   color: #668178;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -18224,7 +18226,7 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #71817e;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -18248,13 +18250,13 @@ body {
 
 .workspace-profile-field > span:first-child strong {
   color: #455668;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .workspace-profile-field > span:first-child small {
   color: #85919c;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .workspace-profile-field input,
@@ -18303,7 +18305,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #b94f49;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
 }
 
@@ -18323,7 +18325,7 @@ body {
   align-items: center;
   gap: 6px;
   color: #708093;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 
@@ -18344,7 +18346,7 @@ body {
   background: #ffffff;
   color: #596977;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -18446,7 +18448,7 @@ body {
 
 .home-summary > button small {
   color: #7a8799;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -18501,7 +18503,7 @@ body {
   background: #f9f7f2;
   color: #315099;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -18838,7 +18840,7 @@ body {
 
 .artifact-editor-heading > div > span {
   color: #475e93;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -18853,7 +18855,7 @@ body {
   max-width: 720px;
   margin: 6px 0 0;
   color: #6c7887;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -18902,7 +18904,7 @@ body {
   gap: 7px;
   min-width: 0;
   color: #43546a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -18945,7 +18947,7 @@ body {
 
 .artifact-editor-content > span:first-child small {
   color: #7c8998;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
 }
 
@@ -18960,7 +18962,7 @@ body {
   background: #fcfbf8;
   color: #2d374d;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.75;
 }
@@ -18971,7 +18973,7 @@ body {
   justify-content: space-between;
   gap: 14px;
   color: #7a8796;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -18985,7 +18987,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #b64d43;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -19006,7 +19008,7 @@ body {
   align-items: center;
   gap: 7px;
   color: #5e7896;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -19022,7 +19024,7 @@ body {
   margin: 6px 0 0;
   overflow: hidden;
   color: #6f7c8e;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -19054,13 +19056,13 @@ body {
 
 .artifact-version-current dt {
   color: #8a95a3;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-version-current dd {
   margin-top: 5px;
   color: #3b4b60;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -19077,13 +19079,13 @@ body {
 
 .artifact-version-history > div:first-child > span {
   color: #42556e;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
 .artifact-version-history > div:first-child > em {
   color: #8792a0;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
 }
@@ -19125,7 +19127,7 @@ body {
   background: #f6f4ef;
   color: #41547f;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -19139,13 +19141,13 @@ body {
 
 .artifact-version-history button strong {
   color: #34405d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-version-history button small {
   margin-top: 4px;
   color: #8792a0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-version-empty {
@@ -19163,13 +19165,13 @@ body {
 .artifact-version-empty strong {
   margin-top: 8px;
   color: #4b5d72;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-version-empty small {
   margin-top: 4px;
   color: #8793a2;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -19192,13 +19194,13 @@ body {
 
 .artifact-version-safety strong {
   color: #296c58;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-version-safety small {
   margin-top: 4px;
   color: #648176;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -19217,7 +19219,7 @@ body {
   gap: 7px;
   margin-right: auto;
   color: #7c8794;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -19273,7 +19275,7 @@ body {
   background: #fcfaf5;
   color: #788492;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -19282,7 +19284,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #b44e44;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -19299,7 +19301,7 @@ body {
   background: #ffffff;
   color: #586577;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -19385,7 +19387,7 @@ body {
 .artifact-discard-dialog > small,
 .task-discard-dialog > small {
   color: #9f632d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -19402,7 +19404,7 @@ body {
 .task-discard-dialog p {
   margin: 9px 0 0;
   color: #727984;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -19424,7 +19426,7 @@ body {
   background: #ffffff;
   color: #59616c;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -19684,7 +19686,7 @@ body {
 
 .connector-issue-heading em {
   color: #a44741;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -19703,13 +19705,13 @@ body {
   background: #ffffff;
   color: #8f4843;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-issue-panel > p {
   margin: 11px 0 0 42px;
   color: #795e5b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -19721,7 +19723,7 @@ body {
 
 .connector-issue-tasks > span {
   color: #9b5a55;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -19753,13 +19755,13 @@ body {
 
 .connector-issue-tasks strong {
   color: #4a3837;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connector-issue-tasks small {
   margin-top: 4px;
   color: #886965;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -19925,7 +19927,7 @@ body {
 .task-run-list li > button > span:nth-child(2) small {
   margin-top: 4px;
   color: #7b8798;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -19938,7 +19940,7 @@ body {
   margin-top: 5px;
   color: #53648b;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-run-list li > button > svg {
@@ -20065,7 +20067,7 @@ body {
 .run-section-heading small {
   display: block;
   color: #738095;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -20091,7 +20093,7 @@ body {
   border-radius: 6px;
   background: #f9f7f2;
   color: #27745d;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
   white-space: nowrap;
@@ -20140,14 +20142,14 @@ body {
 
 .run-detail-identity small {
   color: #7a8798;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .run-detail-identity strong {
   margin-top: 6px;
   overflow: hidden;
   color: #2b3449;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -20164,7 +20166,7 @@ body {
   overflow: hidden;
   color: #34466f;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -20215,7 +20217,7 @@ body {
   background: #f5f3ee;
   color: #5f6e81;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -20257,7 +20259,7 @@ body {
   background: #ffffff;
   color: #8290a2;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -20299,14 +20301,14 @@ body {
 .run-stage-list small {
   margin-top: 5px;
   color: #748195;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
 .run-stage-list li > em {
   margin-top: 3px;
   color: #788699;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 700;
   white-space: nowrap;
@@ -20363,13 +20365,13 @@ body {
   background: #fbe9e7;
   color: #a4413c;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .run-error-summary p {
   margin: 0;
   color: #735854;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -20398,7 +20400,7 @@ body {
 
 .run-evidence-grid small {
   color: #7d8999;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .run-evidence-grid strong {
@@ -20412,7 +20414,7 @@ body {
   margin-top: 3px;
   overflow: hidden;
   color: #778497;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -20443,7 +20445,7 @@ body {
   border-radius: 7px;
   background: #ffffff;
   color: #435166;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -20494,7 +20496,7 @@ body {
 .run-detail-continue label small {
   margin-top: 4px;
   color: #6f7c8e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .run-detail-continue > div {
@@ -20527,7 +20529,7 @@ body {
   border-radius: 7px;
   background: #263c70;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -20599,7 +20601,7 @@ body {
   border-radius: 7px;
   background: #ffffff;
   color: #435166;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -20703,7 +20705,7 @@ body {
 }
 
 .agent-rules header strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .agent-rules header small,
@@ -20711,7 +20713,7 @@ body {
 .agent-rules-store {
   margin: 5px 0 0;
   color: #7d8189;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .agent-rules ul {
@@ -20735,7 +20737,7 @@ body {
 .agent-rules li em {
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 800;
 }
@@ -20765,7 +20767,7 @@ body {
 .agent-rules li small {
   margin-top: 2px;
   color: #7d8189;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .agent-rule-form {
@@ -20797,7 +20799,7 @@ body {
   align-items: center;
   gap: 5px;
   color: #5b6472;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .agent-rules-store {
@@ -21045,7 +21047,7 @@ body {
 .artifact-delete-heading small {
   display: block;
   color: #a25650;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -21059,7 +21061,7 @@ body {
 .artifact-delete-heading p {
   margin: 7px 0 0;
   color: #75696a;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -21100,7 +21102,7 @@ body {
 .artifact-delete-file small {
   margin-top: 4px;
   color: #7d8999;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-delete-file > em {
@@ -21108,7 +21110,7 @@ body {
   border-radius: 5px;
   background: #f4f2ed;
   color: #667588;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 750;
   white-space: nowrap;
@@ -21138,14 +21140,14 @@ body {
 
 .artifact-delete-facts small {
   color: #818c9b;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-delete-facts strong {
   margin-top: 5px;
   overflow: hidden;
   color: #384659;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -21174,13 +21176,13 @@ body {
 
 .artifact-delete-safety strong {
   color: #315b4e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .artifact-delete-safety small {
   margin-top: 4px;
   color: #657b74;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -21206,7 +21208,7 @@ body {
   border-radius: 7px;
   background: #ffffff;
   color: #4e5c70;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -21368,7 +21370,7 @@ body {
 
 .workspace-menu-trigger-copy strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
   line-height: 1.1;
   text-overflow: ellipsis;
@@ -21378,7 +21380,7 @@ body {
 .workspace-menu-trigger-copy small {
   margin-top: 3px;
   color: #7a8797;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1;
 }
@@ -21469,7 +21471,7 @@ body {
 
 .workspace-menu-heading > div > span {
   color: #6d7e91;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -21482,7 +21484,7 @@ body {
 .workspace-menu-heading > div > small {
   margin-top: 4px;
   color: #788697;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 610;
 }
 
@@ -21529,7 +21531,7 @@ body {
 
 .workspace-menu-summary small {
   color: #7b8999;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 670;
 }
 
@@ -21621,7 +21623,7 @@ body {
 }
 
 .workspace-menu-nav strong {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
@@ -21629,7 +21631,7 @@ body {
   overflow: hidden;
   margin-top: 4px;
   color: #7a8797;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 590;
   line-height: 1.25;
   text-overflow: ellipsis;
@@ -21666,7 +21668,7 @@ body {
   border: 2px solid #f9f8f4;
   border-radius: 50%;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
@@ -21694,7 +21696,7 @@ body {
   overflow: hidden;
   margin-left: 7px;
   color: #6e7c8d;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -21712,7 +21714,7 @@ body {
   border-radius: 6px;
   background: #f4f2ed;
   color: #0d765c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -21906,7 +21908,7 @@ body {
   margin-top: 5px;
   overflow: hidden;
   color: #617385;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.45;
   text-overflow: ellipsis;
@@ -21931,7 +21933,7 @@ body {
   background: rgba(255, 255, 255, 0.9);
   color: #536576;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
   transition:
     border-color 160ms ease,
@@ -22087,7 +22089,7 @@ body {
 .workspace-storage-copy small {
   margin-top: 4px;
   color: #7f5e5a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 560;
   line-height: 1.45;
 }
@@ -22115,7 +22117,7 @@ body {
   background: #ffffff;
   color: #714944;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
   transition:
@@ -22224,7 +22226,7 @@ body {
 .network-status-banner p {
   margin-top: 4px;
   color: #78674f;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -22240,7 +22242,7 @@ body {
   background: #ffffff;
   color: #80551f;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
   transition:
@@ -22338,7 +22340,7 @@ body {
 .workspace-sync-copy small {
   margin-top: 4px;
   color: #5f776f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 560;
   line-height: 1.45;
 }
@@ -22366,7 +22368,7 @@ body {
   background: #ffffff;
   color: #17634f;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
   transition:
@@ -22627,7 +22629,7 @@ body {
 .approval-snoozed-banner small {
   margin-top: 3px;
   color: #776b85;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -22653,7 +22655,7 @@ body {
   background: #ffffff;
   color: #3c5898;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -22702,7 +22704,7 @@ body {
 .approval-snooze-eyebrow {
   display: block;
   color: #755b9b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
@@ -22757,7 +22759,7 @@ body {
 .approval-snooze-target small {
   margin-top: 4px;
   color: #7c8694;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-snooze-options {
@@ -22824,12 +22826,12 @@ body {
 .approval-snooze-options > button small {
   margin-top: 3px;
   color: #858d98;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-snooze-options > button em {
   color: #6f5a8c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 760;
   white-space: nowrap;
@@ -22847,7 +22849,7 @@ body {
   background: transparent;
   color: #687280;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -23157,7 +23159,7 @@ body {
 
 .settings-section-nav-title small {
   color: #7d8995;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
   line-height: 1;
 }
@@ -23234,7 +23236,7 @@ body {
 .settings-section-links > button strong {
   overflow: hidden;
   color: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 790;
   line-height: 1.15;
   text-overflow: ellipsis;
@@ -23245,7 +23247,7 @@ body {
   margin-top: 4px;
   overflow: hidden;
   color: #929ca7;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 610;
   line-height: 1.05;
   text-overflow: ellipsis;
@@ -23366,7 +23368,7 @@ body {
   }
 
   .settings-section-links > button strong {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .settings-section-copy {
@@ -23622,7 +23624,7 @@ body {
   align-items: baseline;
   gap: 4px;
   color: #68778b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
 }
 
@@ -23676,7 +23678,7 @@ body {
   border-radius: 7px;
   background: #ffffff;
   color: #6c7a8c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 820;
   transition:
@@ -23702,7 +23704,7 @@ body {
   margin-top: 3px;
   overflow: hidden;
   color: #8190a2;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -23770,7 +23772,7 @@ body {
   background: #ffffff;
   color: #68788d;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -23784,7 +23786,7 @@ body {
 .task-composer-section-heading p {
   margin: 4px 0 0;
   color: #758397;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -23798,7 +23800,7 @@ body {
   border-radius: 6px;
   background: #fff8ef;
   color: #a66320;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -23827,12 +23829,12 @@ body {
 
 .task-composer-definition .task-template-picker > span strong {
   color: #4d5c70;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-composer-definition .task-template-picker > span small {
   color: #8794a5;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 560;
 }
 
@@ -23845,7 +23847,7 @@ body {
   min-height: 44px;
   padding: 0 12px;
   background: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-composer-definition .task-template-picker button > svg:first-child {
@@ -23948,7 +23950,7 @@ body {
 .task-composer-launch-preview p {
   margin: 5px 0 0;
   color: #708095;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -23970,7 +23972,7 @@ body {
 
 .task-composer-schedule-section .composer-schedule button {
   min-height: 38px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .task-composer-schedule-section .composer-schedule-detail {
@@ -24074,7 +24076,7 @@ body {
   }
 
   .task-composer-progress button strong {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .task-composer-progress button small {
@@ -24264,7 +24266,7 @@ body {
 .approval-confirm-eyebrow {
   display: block;
   color: #a95639;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 850;
 }
 
@@ -24311,14 +24313,14 @@ body {
 
 .approval-confirm-facts small {
   color: #8894a4;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 720;
 }
 
 .approval-confirm-facts strong {
   margin-top: 5px;
   color: #364254;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -24351,13 +24353,13 @@ body {
 
 .approval-confirm-impact strong {
   color: #6f452d;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-confirm-impact small {
   margin-top: 4px;
   color: #7a6559;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -24425,13 +24427,13 @@ body {
 
 .approval-confirm-check strong {
   color: #354153;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .approval-confirm-check small {
   margin-top: 4px;
   color: #7b8797;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -24454,7 +24456,7 @@ body {
   background: #ffffff;
   color: #586476;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -24628,7 +24630,7 @@ body {
   display: block;
   margin-top: 6px;
   color: #6d7b78;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 640;
   line-height: 1;
   letter-spacing: 0;
@@ -24709,7 +24711,7 @@ body {
 
   .clarity-mobile-brand-copy > small {
     margin-top: 5px;
-    font-size: 11px;
+    font-size: 12px;
   }
 }
 
@@ -24763,13 +24765,13 @@ body {
 
 .workspace-onboarding-intro > header span {
   color: #168260;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 820;
 }
 
 .workspace-onboarding-intro > header strong {
   color: #63736f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -24827,7 +24829,7 @@ body {
   background: #ffffff;
   color: #566662;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 780;
 }
 
@@ -24960,7 +24962,7 @@ body {
   margin-top: 5px;
   overflow: hidden;
   color: #778581;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 560;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -24969,7 +24971,7 @@ body {
 
 .workspace-onboarding-steps > button em {
   color: #71807c;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 760;
   white-space: nowrap;
@@ -25127,7 +25129,7 @@ body {
 
 .runtime-focus-run small {
   color: #6f7c8e;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .runtime-focus-run p {
@@ -25265,7 +25267,7 @@ body {
 
 .runtime-usage-totals small {
   color: #6a7789;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .runtime-usage-totals strong {
@@ -25319,7 +25321,7 @@ body {
   margin: 0;
   padding: 12px 18px 16px;
   color: #6a7789;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -25353,7 +25355,7 @@ body {
   border-radius: 7px;
   background: #ffffff;
   color: #435166;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -25393,7 +25395,7 @@ body {
 
 .runtime-capabilities-list small {
   color: #6a7789;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -25412,7 +25414,7 @@ body {
   border-radius: 999px;
   background: #f7f5f0;
   color: #5b6779;
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   white-space: nowrap;
 }
@@ -26081,7 +26083,7 @@ body {
   border-radius: 999px;
   background: #f1efe9;
   color: var(--clarity-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -26613,7 +26615,7 @@ body {
   border-radius: 999px;
   background: var(--clarity-green-soft);
   color: var(--clarity-green);
-  font-size: 11px;
+  font-size: 12px;
   font-style: normal;
   font-weight: 600;
 }
@@ -27061,7 +27063,7 @@ body {
   border-radius: 999px;
   background: #f1efe9;
   color: var(--clarity-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -27443,7 +27445,7 @@ body {
   border: 0;
   background: transparent;
   color: #526985;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -27501,7 +27503,7 @@ body {
 }
 
 .conversation-list-copy small {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .conversation-dot {
@@ -27670,7 +27672,7 @@ body {
 }
 
 .phone-codes code {
-  font-size: 11.5px;
+  font-size: 12px;
   word-break: break-all;
   text-align: center;
 }
@@ -28081,7 +28083,7 @@ body {
   border-radius: 999px;
   background: var(--clarity-blue-soft);
   color: var(--clarity-blue);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 .plugins-setting input:not([type="checkbox"]), .plugins-setting select, .plugins-setting textarea {
@@ -28196,7 +28198,7 @@ body {
 .dev-item-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--clarity-ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .dev-item-title strong { font-weight: 600; overflow-wrap: anywhere; }
 .dev-item-status { flex: none; color: var(--clarity-soft); font-size: 12px; }
-.dev-kind { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--clarity-panel-soft); color: var(--clarity-soft); font-size: 11px; }
+.dev-kind { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--clarity-panel-soft); color: var(--clarity-soft); font-size: 12px; }
 .dev-kind.is-bug, .dev-kind.is-urgent { background: #fff0ee; color: var(--clarity-red); }
 .dev-kind.is-request { background: var(--clarity-blue-soft); color: var(--clarity-blue); }
 .dev-item-why { margin: 0; color: var(--clarity-amber); font-size: 13px; overflow-wrap: anywhere; }
@@ -28213,6 +28215,18 @@ body {
 .dev-points li { display: flex; flex-direction: column; padding-left: 10px; border-left: 3px solid var(--clarity-amber); }
 .dev-points li.is-met { border-left-color: var(--clarity-blue); }
 .dev-source { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--clarity-line); color: var(--clarity-soft); }
+.dev-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dev-table th, .dev-table td { padding: 6px 8px; border-bottom: 1px solid var(--clarity-line); text-align: start; }
+.dev-table th { color: var(--clarity-soft); font-weight: 500; }
+.dev-points code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.dev-limits input[type="number"], .dev-limits input[type="time"], .dev-row > select { width: 130px; padding: 5px 8px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 13px; }
+.dev-row > select { width: auto; max-width: 100%; }
+.dev-view .dev-inline > input[type="checkbox"] { flex: none; width: 16px; min-width: 0; height: 16px; padding: 0; }
+.dev-points, .plugins-card > details { font-size: 13px; }
+.dev-points .link-button { font-size: 12px; }
+.dev-view .plugins-setting > input[type="checkbox"] { justify-self: start; align-self: flex-start; width: 16px; height: 16px; }
+.dev-brief a { color: var(--clarity-blue); }
+@media (max-width: 720px) { .dev-inline { white-space: normal; } .dev-table { display: block; position: relative; overflow-x: auto; white-space: nowrap; } .dev-view .plugins-tabs { flex-wrap: wrap; } }
 
 /* ---- 终端页：一整块夜色，上面是标签，下面是状态栏 ------------------------- */
 .terminal-page {
@@ -28332,7 +28346,7 @@ body {
   border-top: 1px solid var(--term-line);
   background: var(--term-chrome);
   color: var(--term-soft);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .terminal-page-status .is-agent { display: inline-flex; align-items: center; gap: 4px; color: var(--term-star); }
 .terminal-page-status-gap { flex: 1; }
@@ -28420,7 +28434,7 @@ body {
   border-radius: 8px;
   background: rgba(14, 21, 38, 0.85);
   color: #9aa3bb;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0;
   transition: opacity 0.15s;
 }
@@ -29111,4 +29125,91 @@ body {
 .own-data .is-sure {
   border-color: var(--clarity-danger, #b42318);
   color: var(--clarity-danger, #b42318);
+}
+
+/* ---- settings in two columns, empty pages, small repairs ------------------ */
+.settings-columns {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 18px;
+}
+.settings-columns > div {
+  display: grid;
+  min-width: 0;
+  gap: 18px;
+}
+.settings-columns.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 980px) {
+  .settings-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.skills-heading:has(.skills-heading-actions) {
+  padding-right: 160px !important;
+}
+.skills-heading-actions {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  display: flex;
+  gap: 8px;
+}
+.skills-heading-actions button {
+  position: static;
+  padding: 6px 12px;
+  color: var(--clarity-ink);
+  font-size: 12px;
+}
+
+/* A tall empty page keeps its lines together instead of spreading them. */
+.empty-view,
+.artifact-preview-empty,
+.artifact-list-empty,
+.settings-audit-empty {
+  align-content: center;
+}
+.empty-view p,
+.empty-view button,
+.artifact-preview-empty p,
+.artifact-list-empty small,
+.settings-audit-empty small {
+  font-size: 12.5px;
+}
+
+.runtime-usage-table :is(th, td):not(:first-child) {
+  min-width: 58px;
+  white-space: nowrap;
+}
+
+@media (min-width: 861px) {
+  .terminal-page {
+    height: calc(100vh - 182px);
+  }
+}
+
+.run-limits select {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--clarity-line);
+  border-radius: 7px;
+  background: var(--clarity-panel);
+  font-size: 13px;
+}
+
+@media (max-width: 680px) {
+  .clarity-sidebar .clarity-nav {
+    grid-template-columns: none;
+  }
+  .clarity-sidebar .clarity-nav button {
+    padding-inline: 0;
+  }
+  .clarity-main > .clarity-mobile-topbar {
+    width: calc(100% + 20px);
+    max-width: none;
+  }
 }

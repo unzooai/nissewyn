@@ -227,7 +227,7 @@ input:focus-visible {
 
 .popover-heading span {
   color: #7b8b83;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .popover-heading strong {
@@ -284,7 +284,7 @@ input:focus-visible {
 .notification-popover small {
   margin-top: 4px;
   color: #7a8981;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -642,7 +642,7 @@ input:focus-visible {
 .step-number {
   color: #9aa6a0;
   font-family: var(--font-geist-mono), monospace;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
 }
 
@@ -675,7 +675,7 @@ input:focus-visible {
 .stage-step small {
   margin-top: 4px;
   color: #87938d;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .stage-step > svg {
@@ -731,7 +731,7 @@ input:focus-visible {
   align-items: center;
   gap: 8px;
   color: #78877f;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -841,7 +841,7 @@ input:focus-visible {
 
 .activity-heading > span {
   color: #738178;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -850,7 +850,7 @@ input:focus-visible {
   align-items: center;
   gap: 6px;
   color: #147251;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .activity-heading i {
@@ -892,7 +892,7 @@ input:focus-visible {
 .activity-row strong {
   overflow: hidden;
   color: #33423a;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -901,7 +901,7 @@ input:focus-visible {
 .activity-row small {
   margin-top: 4px;
   color: #929d97;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .stage-board {
@@ -1816,7 +1816,7 @@ body {
 
 .logo-block strong {
   color: #8a8e95;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .rail-nav {
@@ -1895,7 +1895,7 @@ body {
   border-radius: 0;
   background: transparent;
   color: #2f4986;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .title-group h1 {
@@ -1964,7 +1964,7 @@ body {
 
 .mission-strip span {
   color: #92959c;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -1977,7 +1977,7 @@ body {
 
 .mission-strip small {
   color: #787c84;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .studio-grid {
@@ -2034,7 +2034,7 @@ body {
 .canvas-toolbar > div > span,
 .capability-detail span {
   color: #999ca3;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 760;
 }
 
@@ -2072,14 +2072,14 @@ body {
 }
 
 .palette-row strong {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.25;
 }
 
 .palette-row small {
   margin-top: 3px;
   overflow: hidden;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2126,7 +2126,7 @@ body {
 
 .capability-detail strong {
   color: #303238;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .brain-route-box {
@@ -2151,7 +2151,7 @@ body {
 }
 
 .brain-row strong {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .brain-row small {
@@ -2162,7 +2162,7 @@ body {
   padding: 4px 6px;
   background: #f1efea;
   color: #858990;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .brain-row.selected {
@@ -2213,7 +2213,7 @@ body {
 
 .run-hero-card span {
   color: #92959d;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .run-hero-card strong {
@@ -2225,7 +2225,7 @@ body {
 .run-hero-card p {
   margin-top: 6px;
   color: #6f737b;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -2246,7 +2246,7 @@ body {
   top: 3px;
   left: 0;
   color: #92959d;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   content: "任务进度";
 }
@@ -2312,7 +2312,7 @@ body {
 
 .step-number {
   color: #a0a3aa;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .step-icon {
@@ -2330,12 +2330,12 @@ body {
 
 .stage-step strong {
   color: #373a40;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .stage-step small {
   color: #92959d;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .stage-detail {
@@ -2352,7 +2352,7 @@ body {
 
 .detail-eyebrow {
   color: #8c9098;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .detail-icon {
@@ -2368,7 +2368,7 @@ body {
   border-radius: 5px;
   background: #f1efea !important;
   color: #6f737b !important;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .stage-detail h3 {
@@ -2407,12 +2407,12 @@ body {
 
 .activity-heading > span {
   color: #858991;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .activity-heading > strong {
   color: #24775e;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .activity-row {
@@ -2437,12 +2437,12 @@ body {
 
 .activity-row strong {
   color: #41444a;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .activity-row small {
   color: #a0a3a9;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .evidence-strip {
@@ -2465,7 +2465,7 @@ body {
 
 .evidence-item span {
   color: #979aa1;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .evidence-item strong {
@@ -2505,7 +2505,7 @@ body {
 
 .approval-hero p {
   color: #757981;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -2524,7 +2524,7 @@ body {
 
 .risk-meter strong {
   color: #a45f1e;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .approval-buttons {
@@ -2569,11 +2569,11 @@ body {
 }
 
 .approval-row strong {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .approval-row small {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .audit-box {
@@ -2587,7 +2587,7 @@ body {
 .audit-box p {
   border-top-color: #edebe6;
   color: #747880;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .notification-popover,

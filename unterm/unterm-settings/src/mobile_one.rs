@@ -54,7 +54,7 @@ pub(crate) fn route(
 ) -> Option<Response> {
     let acts = matches!(
         path,
-        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/settle" | "/api/one/stop" | "/api/one/stop-all"
+        "/api/one/send" | "/api/one/decide" | "/api/one/handover" | "/api/one/settle" | "/api/one/stop" | "/api/one/stop-all" | "/api/one/dev"
     );
     if acts && !may_act(scope) {
         return Some(read_only());
@@ -69,6 +69,7 @@ pub(crate) fn route(
         ("POST", "/api/one/handover") => crate::console_tasks::api_handover(body),
         ("POST", "/api/one/settle") => crate::inbox::api_settle(body),
         ("POST", "/api/one/stop") => crate::console_tasks::api_stop(body),
+        ("POST", "/api/one/dev") => crate::dev_work::from_phone(&body_json(body)),
         ("POST", "/api/one/stop-all") => crate::console_tasks::api_stop_all(body),
         _ => return None,
     })
@@ -107,6 +108,7 @@ fn overview(scope: &str) -> Value {
         "held": crate::console_tasks::run_settings().held,
         "conversations": conversations,
         "inbox": crate::inbox::items(),
+        "dev": crate::dev_work::for_phone(),
     })
 }
 

@@ -783,7 +783,7 @@ function browserSummary(browser: RuntimeBrowser | null, error: string | null): s
   if (!browser.reachable) return t("Unzoo 浏览器没有在运行。打开它后点“重新检查”。");
   const plan =
     browser.maxProfiles !== undefined
-      ? t("Unzoo {plan} 版，身份 {used}/{max}。", { plan: browser.plan ?? "", used: browser.profiles.length, max: browser.maxProfiles })
+      ? t("Unzoo 身份用了 {used}/{max} 个。", { used: browser.profiles.length, max: browser.maxProfiles })
       : "";
   if (browser.chosen) {
     return browser.chosenMissing

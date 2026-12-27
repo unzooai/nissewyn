@@ -114,7 +114,7 @@ export function writeAgentRunSettings(settings: AgentRunSettings): boolean {
 }
 
 /** 能受管的智能体：自带 shell 关掉，终端和浏览器换成我们的。 */
-const governedAgents: readonly string[] = ["claude-code", "codex-cli", "opencode", "api"];
+const governedAgents: readonly string[] = ["claude-code", "codex-cli", "opencode", "agy", "api"];
 
 /**
  * 这次运行用什么模式。Claude Code、Codex、OpenCode 支持受管；别的 agent

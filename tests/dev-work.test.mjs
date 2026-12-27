@@ -72,3 +72,9 @@ test("说的话交给还没说完的那一段；做着的也能插话", () => {
   assert.ok(itemActions(item("x", "working")).includes("revise"));
   assert.ok(itemActions(talk("x", { worktree: "w" })).includes("check"));
 });
+
+test("等你同意计划的不给推送，用完限额的能接着做", () => {
+  const held = (code) => itemActions(item("x", "held", { worktree: "w", holds: [{ code, detail: "" }] }));
+  assert.ok(!held("plan").includes("push"));
+  assert.ok(held("budget").includes("start") && held("rounds").includes("start") && !held("review").includes("start"));
+});

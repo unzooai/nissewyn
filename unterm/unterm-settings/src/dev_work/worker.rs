@@ -1,0 +1,355 @@
+//! When work may begin by itself on this computer: not on battery, not while
+//! the person is busy at it (if they ask for that), not while they said to
+//! leave it. Only what starts by itself is held back; what the person starts
+//! starts. Also what keeps the machine fit for it: disk, old copies, proxies
+//! that are gone.
+
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    /// Wait while the computer runs on battery.
+    pub power_only: bool,
+    /// Wait until nobody has touched it for this many minutes. Nought: do
+    /// not wait.
+    pub idle_minutes: u64,
+    pub paused_until: Option<String>,
+    /// `HH:MM`, for one message a day about what was done; empty: none.
+    pub digest_at: String,
+    pub digest_sent: String,
+    /// Less free than this, in gigabytes, and nothing begins by itself.
+    pub disk_gb: u64,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self { power_only: true, idle_minutes: 0, paused_until: None, digest_at: String::new(), digest_sent: String::new(), disk_gb: 5 }
+    }
+}
+
+/// Some seconds old is good enough for everything asked here.
+fn remembered<T: Clone + Send + 'static>(cell: &'static Mutex<Option<(Instant, T)>>, age: u64, ask: impl FnOnce() -> T) -> T {
+    let mut kept = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, value)) = kept.as_ref() {
+        if at.elapsed() < Duration::from_secs(age) {
+            return value.clone();
+        }
+    }
+    let value = ask();
+    *kept = Some((Instant::now(), value.clone()));
+    value
+}
+
+fn on_battery() -> bool {
+    static KEPT: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    remembered(&KEPT, 30, || {
+        #[cfg(windows)]
+        {
+            let mut status: winapi::um::winbase::SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+            unsafe { winapi::um::winbase::GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 0 }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("pmset").args(["-g", "batt"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("'Battery Power'"))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let supplies: Vec<_> = std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten().map(|e| e.path()).collect();
+            let says = |file: &str, word: &str| supplies.iter().any(|p| std::fs::read_to_string(p.join(file)).is_ok_and(|t| t.trim() == word));
+            says("status", "Discharging") && !says("online", "1")
+        }
+    })
+}
+
+/// Seconds since a key or the mouse was touched, where that can be told.
+fn idle_seconds() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use winapi::um::{sysinfoapi::GetTickCount, winuser::{GetLastInputInfo, LASTINPUTINFO}};
+        let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        (unsafe { GetLastInputInfo(&mut last) } != 0).then(|| u64::from(unsafe { GetTickCount() }.wrapping_sub(last.dwTime)) / 1000)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("ioreg").args(["-c", "IOHIDSystem", "-d", "4", "-r"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let nanos: u64 = text.lines().find(|l| l.contains("\"HIDIdleTime\""))?.rsplit('=').next()?.trim().parse().ok()?;
+        Some(nanos / 1_000_000_000)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Free space where the copies are, in gigabytes.
+fn free_gb() -> Option<u64> {
+    static KEPT: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
+    remembered(&KEPT, 60, || {
+        let dir = state("dev").ok()?;
+        let dir = dir.ancestors().find(|d| d.exists())?.to_path_buf();
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mut free: winapi::um::winnt::ULARGE_INTEGER = unsafe { std::mem::zeroed() };
+            let told = unsafe { winapi::um::fileapi::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+            (told != 0).then(|| unsafe { *free.QuadPart() } >> 30)
+        }
+        #[cfg(unix)]
+        {
+            let out = Command::new("df").arg("-Pk").arg(&dir).output().ok()?;
+            let kb: u64 = String::from_utf8_lossy(&out.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
+            Some(kb >> 20)
+        }
+    })
+}
+
+fn paused(rules: &Rules) -> bool {
+    rules.paused_until.as_deref().and_then(time).is_some_and(|t| t.to_utc() > chrono::Utc::now())
+}
+
+/// Why nothing begins by itself just now.
+pub(super) fn waits(rules: &Rules) -> Option<&'static str> {
+    if paused(rules) {
+        Some("paused")
+    } else if rules.disk_gb > 0 && free_gb().is_some_and(|gb| gb < rules.disk_gb) {
+        Some("disk")
+    } else if rules.power_only && on_battery() {
+        Some("battery")
+    } else if rules.idle_minutes > 0 && idle_seconds().is_some_and(|s| s < rules.idle_minutes * 60) {
+        Some("in_use")
+    } else {
+        None
+    }
+}
+
+/// `2h`, `tomorrow`, or nothing to go on.
+pub(super) fn pause(body: &Value) -> Result<()> {
+    let until = match body.get("for").and_then(Value::as_str).unwrap_or("") {
+        "" => None,
+        "2h" => Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+        "tomorrow" => {
+            let morning = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).and_hms_opt(8, 0, 0).context("no such time")?;
+            Some(morning.and_local_timezone(chrono::Local).earliest().context("no such time")?.to_utc())
+        }
+        other => bail!("for how long? {other}"),
+    };
+    change(|b| {
+        b.worker.paused_until = until.map(|t| t.to_rfc3339());
+        Ok(())
+    })
+}
+
+pub(super) fn set(body: &Value) -> Result<()> {
+    change(|b| {
+        let mut rules = b.worker.clone();
+        if let Some(on) = body.get("power_only").and_then(Value::as_bool) {
+            rules.power_only = on;
+        }
+        if let Some(n) = body.get("idle_minutes").and_then(Value::as_u64) {
+            rules.idle_minutes = n.min(240);
+        }
+        if let Some(n) = body.get("disk_gb").and_then(Value::as_u64) {
+            rules.disk_gb = n.min(500);
+        }
+        if let Some(at) = body.get("digest_at").and_then(Value::as_str) {
+            if !at.is_empty() && chrono::NaiveTime::parse_from_str(at, "%H:%M").is_err() {
+                bail!("not a time: {at}");
+            }
+            rules.digest_at = at.into();
+        }
+        b.worker = rules;
+        Ok(())
+    })
+}
+
+/// Settings that point at a proxy on this computer which no longer answers:
+/// everything through them would fail, and it is not the network's fault.
+pub(super) fn dead_proxies() -> Vec<String> {
+    static KEPT: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    remembered(&KEPT, 30, || {
+        std::env::vars()
+            .filter(|(name, _)| matches!(name.to_ascii_lowercase().as_str(), "http_proxy" | "https_proxy" | "all_proxy"))
+            .filter(|(_, address)| dead(address))
+            .map(|(name, _)| name)
+            .collect()
+    })
+}
+
+fn dead(address: &str) -> bool {
+    let whole = if address.contains("://") { address.to_string() } else { format!("http://{address}") };
+    let Ok(url) = url::Url::parse(&whole) else { return false };
+    if !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return false;
+    }
+    let Some(port) = url.port_or_known_default() else { return false };
+    let at = std::net::SocketAddr::from((if url.host_str() == Some("[::1]") { std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) } else { std::net::Ipv4Addr::LOCALHOST.into() }, port));
+    std::net::TcpStream::connect_timeout(&at, Duration::from_millis(400)).is_err()
+}
+
+// ---- room on the disk -----------------------------------------------------
+
+fn size(dir: &Path) -> u64 {
+    let mut all = 0;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        all += if meta.is_dir() && !entry.file_type().is_ok_and(|t| t.is_symlink()) { size(&entry.path()) } else { meta.len() };
+    }
+    all
+}
+
+/// A copy nobody needs: its work ended, and all of it is on GitHub.
+fn unneeded(item: &Item) -> bool {
+    let old = time(&item.updated_at).is_some_and(|t| chrono::Utc::now() - t.to_utc() > chrono::Duration::days(3));
+    !item.worktree.is_empty() && old && matches!(item.status.as_str(), "done" | "dismissed") && Path::new(&item.worktree).is_dir()
+}
+
+/// What the work takes up. Counting takes a while: asked for, not shown by
+/// itself.
+pub(super) fn room() -> Result<Value> {
+    let book = read()?;
+    let root = state("dev")?;
+    let copies: Vec<Value> = book
+        .items
+        .iter()
+        .filter(|i| !i.worktree.is_empty() && Path::new(&i.worktree).is_dir())
+        .map(|i| json!({"item": i.id, "title": i.title, "status": i.status, "bytes": size(Path::new(&i.worktree)), "unneeded": unneeded(i)}))
+        .collect();
+    Ok(json!({"free_gb": free_gb(), "copies": copies, "cache_bytes": size(&root.join("cache")), "records_bytes": size(&root.join("runs"))}))
+}
+
+/// Remove the copies nobody needs and, when asked, what builds can make
+/// again.
+pub(super) fn clean(cache: bool) -> Result<usize> {
+    let book = read()?;
+    let mut gone = 0;
+    for item in book.items.iter().filter(|i| unneeded(i)) {
+        clear_worktree(book.project(&item.project).ok(), item);
+        update_item(&item.id, |i| i.worktree.clear())?;
+        gone += 1;
+    }
+    if cache {
+        if book.items.iter().any(|i| matches!(i.status.as_str(), "working" | "checking")) {
+            bail!("wait until nothing is being worked on");
+        }
+        let dir = state("dev/cache")?;
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)?;
+        }
+    }
+    Ok(gone)
+}
+
+// ---- what was done --------------------------------------------------------
+
+/// The last day in numbers, and what waits for the person.
+pub(super) fn digest(book: &Book) -> Value {
+    let since = chrono::Utc::now() - chrono::Duration::hours(24);
+    let lately = |i: &&Item| time(&i.updated_at).is_some_and(|t| t.to_utc() > since);
+    let count = |states: &[&str]| book.items.iter().filter(lately).filter(|i| states.contains(&i.status.as_str())).count();
+    json!({
+        "done": count(&["done"]),
+        "pulls": count(&["pr", "branch"]),
+        "held": book.items.iter().filter(|i| i.status == "held").count(),
+        "failed": count(&["failed"]),
+        "tokens": ledger::view(None)["today"],
+    })
+}
+
+/// Once a day, at the time the person set, if there is anything to say.
+pub(super) fn tell_digest(book: &Book) -> Result<()> {
+    let rules = &book.worker;
+    let Ok(at) = chrono::NaiveTime::parse_from_str(&rules.digest_at, "%H:%M") else { return Ok(()) };
+    let local = chrono::Local::now();
+    let today = local.date_naive().to_string();
+    if rules.digest_sent == today || local.time() < at {
+        return Ok(());
+    }
+    change(|b| {
+        b.worker.digest_sent = today;
+        Ok(())
+    })?;
+    let told = digest(book);
+    let n = |k: &str| told[k].as_u64().unwrap_or(0);
+    if n("done") + n("pulls") + n("held") + n("failed") > 0 {
+        super::super::push::digest(n("done"), n("pulls"), n("held") + n("failed"));
+    }
+    Ok(())
+}
+
+// ---- the person's own workbench -------------------------------------------
+
+fn benches() -> &'static Mutex<std::collections::HashMap<String, String>> {
+    static OPEN: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    OPEN.get_or_init(Default::default)
+}
+
+/// Start the project's development server in a terminal of its own, in the
+/// person's folder, where it stays until they stop it.
+pub(super) fn serve(handler: &McpHandler, id: &str, on: bool) -> Result<Value> {
+    let project = read()?.project(id)?.clone();
+    let mut open = benches().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = open.remove(id) {
+        let _ = console_tasks::terminal_close(handler, &session);
+    }
+    if !on {
+        return Ok(json!({"session": null}));
+    }
+    if project.serve.is_empty() {
+        bail!("no_serve");
+    }
+    let made = console_tasks::terminal_create(handler, Some(&project.path), 120, 32)?;
+    let session = match &made["session_id"] {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    console_tasks::terminal_input(handler, &session, &format!("{}\r", project.serve))?;
+    open.insert(id.to_string(), session.clone());
+    Ok(json!({"session": session}))
+}
+
+pub(super) fn bench_of(id: &str) -> Option<String> {
+    benches().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::isolated;
+    use super::*;
+
+    #[test]
+    fn it_waits_while_told_to_and_goes_on_after() {
+        let (_env, _dir) = isolated();
+        let free = Rules { power_only: false, disk_gb: 0, ..Rules::default() };
+        assert_eq!(waits(&free), None);
+        pause(&json!({"for": "2h"})).unwrap();
+        let rules = Rules { paused_until: read().unwrap().worker.paused_until, ..free.clone() };
+        assert_eq!(waits(&rules), Some("paused"));
+        assert_eq!(waits(&Rules { paused_until: Some("2020-01-01T00:00:00Z".into()), ..free.clone() }), None);
+        pause(&json!({"for": "tomorrow"})).unwrap();
+        pause(&json!({})).unwrap();
+        assert_eq!(read().unwrap().worker.paused_until, None);
+        assert!(pause(&json!({"for": "ever"})).is_err());
+        assert_eq!(waits(&Rules { disk_gb: 10_000_000, ..free }), Some("disk"));
+        assert!(set(&json!({"digest_at": "25:00"})).is_err());
+    }
+
+    #[test]
+    fn a_proxy_that_is_gone_is_told_from_one_that_is_there() {
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = there.local_addr().unwrap().port();
+        assert!(!dead(&format!("http://127.0.0.1:{port}")));
+        drop(there);
+        assert!(dead(&format!("127.0.0.1:{port}")));
+        assert!(!dead("http://proxy.example.com:3128"), "somebody else's is not judged");
+    }
+}

@@ -480,7 +480,7 @@ pub(super) fn answer(handler: &McpHandler, book: &Book, project: &Project) -> Re
             prompt: prompt(book, project, said),
             workdir: dir.display().to_string(),
             text_only: true,
-            agent: if project.reader.is_empty() { "claude-code".into() } else { project.reader.clone() },
+            agent: who::choose(book, project, who::Role::Reader),
         };
         return match console_tasks::run_dev(handler, task, false) {
             Ok(run) if run["state"] != "failed" => set("asked", None),
@@ -499,6 +499,7 @@ pub(super) fn answer(handler: &McpHandler, book: &Book, project: &Project) -> Re
         "cancelled" => set("failed", Some(note("stopped", ""))),
         // Cut off by a restart: simply asked again.
         "interrupted" => set("waiting", None),
+        _ if who::used_up(&text_of(&turn, "agent"), &text_of(&turn, "error")) => set("waiting", None),
         _ => pass_on(text_of(&turn, "error")),
     }
 }
@@ -594,7 +595,7 @@ mod tests {
         let states: Vec<(&str, &str)> = said.did.iter().map(|d| (d.what.as_str(), d.state.as_str())).collect();
         assert_eq!(states, [("start", "asking"), ("start", "done"), ("first", "done"), ("dismiss", "asking"), ("stop", "refused")]);
         assert_eq!((status("theirs"), status("own"), status("elsewhere")), ("listed".into(), "queued".into(), "listed".into()));
-        assert_eq!(to_start(&Book { max_per_project: 9, max_running: 9, ..read().unwrap() })[0], "late");
+        assert_eq!(to_start(&Book { max_per_project: 9, max_running: 9, ..read().unwrap() }, &|_| false)[0], "late");
 
         decide(&json!({"id": said.id, "yes": true})).unwrap();
         assert_eq!((status("theirs"), status("own")), ("queued".into(), "dismissed".into()));
