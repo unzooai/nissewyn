@@ -129,7 +129,8 @@ cp "$UNTERM/assets/unterm.conf" "$PAYLOAD/defaults/"
 for font in SymbolsNerdFontMono-Regular.ttf NotoColorEmoji.ttf JetBrainsMono-Regular.ttf; do
   cp "$UNTERM/assets/fonts/$font" "$PAYLOAD/assets/fonts/"
 done
-printf 'Nissewyn' > "$PAYLOAD/unterm-product.txt"
+PRODUCT_VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$ROOT/apps/nissewyn/src-tauri/tauri.conf.json" | head -1)"
+printf 'Nissewyn\n%s\n' "$PRODUCT_VERSION" > "$PAYLOAD/unterm-product.txt"
 cp "$ROOT/NOTICE.md" "$PAYLOAD/licenses/"
 cp "$ROOT/LICENSE" "$PAYLOAD/licenses/LICENSE.txt"
 cp "$UNTERM/LICENSE.md" "$PAYLOAD/licenses/UNTERM-LICENSE.md"

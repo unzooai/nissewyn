@@ -155,6 +155,16 @@ pub struct Usage {
     /// above, because a cached read is not priced like a fresh one and a
     /// column that mixes them cannot be un-mixed later.
     pub cached_input_tokens: u64,
+    /// What the CLI itself says the turn cost, in millionths of a US dollar.
+    /// `None`: it did not say. Never worked out here from a price list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
+}
+
+/// Dollars as a CLI writes them. Zero is what CLIs write for "I have no
+/// price for this", so it says nothing.
+pub(crate) fn dollars_to_micros(dollars: Option<f64>) -> Option<u64> {
+    dollars.filter(|d| d.is_finite() && *d > 0.0).map(|d| (d * 1e6).round() as u64)
 }
 
 /// Everything a brain can say, in the one vocabulary.
@@ -332,6 +342,7 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 20,
                 cached_input_tokens: 5,
+                ..Usage::default()
             }),
             BrainEvent::TurnEnded {
                 reason: StopReason::Completed,
@@ -385,6 +396,7 @@ mod tests {
             input_tokens: 100,
             cached_input_tokens: 90,
             output_tokens: 10,
+            ..Usage::default()
         };
         // Folding cached reads into `input_tokens` cannot be undone later,
         // and the two are not priced the same.

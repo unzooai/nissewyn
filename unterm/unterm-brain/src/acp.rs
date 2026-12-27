@@ -207,6 +207,7 @@ impl AcpAdapter {
                 input_tokens: count("inputTokens") + count("cachedWriteTokens"),
                 output_tokens: count("outputTokens"),
                 cached_input_tokens: count("cachedReadTokens"),
+                ..Usage::default()
             }));
         }
         let reason = match result["stopReason"].as_str() {
@@ -640,7 +641,8 @@ mod tests {
                 BrainEvent::Usage(Usage {
                     input_tokens: 139,
                     output_tokens: 2,
-                    cached_input_tokens: 12032
+                    cached_input_tokens: 12032,
+                    ..Usage::default()
                 }),
                 BrainEvent::TurnEnded {
                     reason: StopReason::Completed
@@ -720,7 +722,7 @@ mod tests {
                     description: Some("Write hi to out.txt".into()),
                 },
                 BrainEvent::ToolResult { call_id: "call_17".into(), ok: true, output: None },
-                BrainEvent::Usage(Usage { input_tokens: 9696, output_tokens: 55, cached_input_tokens: 5447 }),
+                BrainEvent::Usage(Usage { input_tokens: 9696, output_tokens: 55, cached_input_tokens: 5447, ..Usage::default() }),
                 BrainEvent::TurnEnded { reason: StopReason::Completed },
             ]
         );

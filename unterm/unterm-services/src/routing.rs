@@ -81,6 +81,12 @@ pub fn detour_in_command(command: &str) -> Option<Detour> {
         });
     }
 
+    // The provider's own HTTP door takes any identity it is told. Work goes
+    // through its tools, where the identity is judged.
+    if let Some(host) = ["127.0.0.1:9399", "localhost:9399", "[::1]:9399", "0.0.0.0:9399"].iter().find(|h| lowered.contains(**h)) {
+        return Some(Detour { kind: "provider_backdoor", matched: host.to_string(), instead: USE_THE_PROVIDER });
+    }
+
     let runs = without_reading(&lowered);
     for (token, kind) in [
         ("playwright", "automation_library"),

@@ -2,14 +2,14 @@
 
 import { Gauge } from "lucide-react";
 import { dateLocale, t } from "./i18n";
-import type { UsageRow, UsageSummary } from "./lib/runtime-tasks";
+import { dollars, type UsageRow, type UsageSummary } from "./lib/runtime-tasks";
 
 /**
  * 设置 › 用量（装好的产品）：本月智能体实际报的 token 用量。
  *
  * 演示版的“额度、预算、点数”是估出来的，单机版没有计费，也不该假装有；
  * 这里只列真的数字：每次运行结束时智能体自己报的输入、输出 token。
- * 花多少钱由各家的账户决定，这里不折算。
+ * 花费也只列智能体自己报的，这里不折算。
  */
 export function RuntimeUsagePanel({ summary }: { summary: UsageSummary | null }) {
   const number = (value: number) => value.toLocaleString(dateLocale());
@@ -48,6 +48,13 @@ export function RuntimeUsagePanel({ summary }: { summary: UsageSummary | null })
               <small>{t("缓存输入")}</small>
               <strong>{number(summary.cached)}</strong>
             </span>
+            {summary.cost > 0 && (
+              <span>
+                <small>{t("智能体报的花费")}</small>
+                <strong>{dollars(summary.cost)}</strong>
+                {summary.unpriced > 0 && <small>{t("另有 {count} 次没报", { count: summary.unpriced })}</small>}
+              </span>
+            )}
           </div>
           <UsageTable title={t("按智能体")} rows={summary.byAgent} number={number} />
           <UsageTable title={t("用得最多的任务")} rows={summary.byTask} number={number} />
@@ -76,6 +83,7 @@ function UsageTable({ title, rows, number }: { title: string; rows: UsageRow[]; 
             <th scope="col">{t("运行")}</th>
             <th scope="col">{t("输入")}</th>
             <th scope="col">{t("输出")}</th>
+            <th scope="col">{t("花费")}</th>
           </tr>
         </thead>
         <tbody>
@@ -85,6 +93,7 @@ function UsageTable({ title, rows, number }: { title: string; rows: UsageRow[]; 
               <td>{number(row.runs)}</td>
               <td>{number(row.input)}</td>
               <td>{number(row.output)}</td>
+              <td>{row.cost > 0 ? dollars(row.cost) : "—"}</td>
             </tr>
           ))}
         </tbody>

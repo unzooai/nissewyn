@@ -1053,6 +1053,27 @@ pub(crate) fn space_terms(console_id: Option<&str>) -> Result<(String, Option<Ve
     Ok((browsing_as(&task, &settings), connectors))
 }
 
+/// What a session is kept to: the identity it browses in and, in a space,
+/// that space's folder. Without a space only the folders of the spaces are
+/// asked about.
+fn confines_for(space: Option<&str>, browser_profile: &str, strict: bool) -> Result<unterm_services::confine::Confines> {
+    let spaces = super::spaces::all()?;
+    let mine = space.and_then(|id| spaces.iter().find(|s| s.id == id));
+    let unnamed_profile = super::browser::reserved_profile();
+    Ok(unterm_services::confine::Confines {
+        browser_profile: if browser_profile.is_empty() { unnamed_profile.clone() } else { browser_profile.to_string() },
+        unnamed_profile,
+        space: strict || mine.is_some(),
+        folder: mine.map(|s| s.folder.clone()).unwrap_or_default(),
+        // A project's own folder may also be a space's.
+        others: if strict {
+            Vec::new()
+        } else {
+            spaces.iter().filter(|s| Some(s.id.as_str()) != space).map(|s| s.folder.clone()).filter(|f| !f.is_empty()).collect()
+        },
+    })
+}
+
 /// The space of a task, by its id in the console.
 fn space_of_id(console_id: Option<&str>) -> Option<String> {
     let store = store().ok()?;
@@ -1118,6 +1139,10 @@ fn run_view(run: &Run, step: Option<&Step>) -> Value {
         "error_code": field("error_code"),
         "waiting": detail.get("waiting").and_then(Value::as_bool).unwrap_or(false),
         "usage": field("usage"),
+        "model": field("model"),
+        "duration_seconds": field("duration_seconds"),
+        "first_reply_seconds": field("first_reply_seconds"),
+        "waiting_for": field("waiting_for"),
         "workdir": field("cwd"),
         "outputs": listed_outputs(&detail),
     })
@@ -1615,6 +1640,9 @@ pub struct RunRequest {
     /// This run only asks again what a stopped service cut off.
     #[serde(skip)]
     pub asked_again: Option<AskAgain>,
+    /// This run goes on because the browser came back: the how manieth time.
+    #[serde(skip)]
+    pub browser_tries: u64,
 }
 
 /// One agent going on where another could not.
@@ -1623,6 +1651,8 @@ pub struct TakesOver {
     pub agent: String,
     pub from: String,
     pub why: &'static str,
+    /// What the one before used, as it reported it.
+    pub spent: Value,
 }
 
 /// A question that was waiting when the service stopped.
@@ -1847,7 +1877,12 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     // Going on with a question that was cut off is not new spending.
     if trigger != "restart" {
         if let Some(reached) = run_settings().limits.reached(&spent_today(&store)?) {
-            bail!("[daily_limit] {}", if reached == super::usage::Reached::Runs { "runs" } else { "tokens" });
+            use super::usage::Reached;
+            bail!("[daily_limit] {}", match reached {
+                Reached::Runs => "runs",
+                Reached::Tokens => "tokens",
+                Reached::Cost => "cost",
+            });
         }
     }
     let mut request = request;
@@ -1866,7 +1901,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     // they typed, or the task they saved when it runs on its own. Work
     // another agent handed over, and the app's own instructions, are not.
     let person_words: Value = match trigger {
-        "delegate" | "dev" | "restart" => Value::Null,
+        "delegate" | "dev" | "restart" | "browser" => Value::Null,
         _ if request.save_skill => Value::Null,
         "schedule" | "watch" => json!(task_prompt(&task)),
         _ => json!(prompt),
@@ -2004,6 +2039,9 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
             }
         }
     };
+    // Work on a code project began with strangers' words: kept to its one
+    // identity as strictly as a space is.
+    let confines = confines_for(space.as_deref(), &settings.browser_profile, is_dev(&task))?;
     let mut detail = json!({
         "console_run_id": console_run_id,
         "trigger": trigger,
@@ -2024,7 +2062,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         detail["memories"] = json!(ids);
     }
     if let Some(takes_over) = &request.takes_over {
-        detail["taken_over"] = json!({"from": takes_over.from, "why": takes_over.why, "told_before": told_before.is_some()});
+        detail["taken_over"] = json!({"from": takes_over.from, "why": takes_over.why, "told_before": told_before.is_some(), "spent": takes_over.spent});
     }
     if request.save_skill {
         detail["purpose"] = json!("save_skill");
@@ -2033,6 +2071,10 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         detail["purpose"] = json!("ask_again");
         detail["asked_again"] = json!(again.count);
         detail["opened_tabs"] = json!(again.opened_tabs);
+    }
+    if request.browser_tries > 0 {
+        detail["purpose"] = json!("browser_back");
+        detail["browser_tries"] = json!(request.browser_tries);
     }
     let agent_prompt = match continue_from.as_deref().and_then(|s| turn_of_session(&store, &task, s)).and_then(|d| lost_note(&d)) {
         Some(note) => format!("{agent_prompt}\n\n{note}"),
@@ -2091,6 +2133,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                         // Today's level, not the one the conversation began under.
                         "autonomy": settings.autonomy.as_str(),
                         "unattended": settings.unattended,
+                        "confines": confines,
                         "person_words": person_words,
                         "task_id": console_task_id,
                         "run_id": console_run_id,
@@ -2125,6 +2168,7 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                 "governed": governed,
                 "autonomy": settings.autonomy.as_str(),
                 "unattended": settings.unattended,
+                "confines": confines,
                 "browser_profile": settings.browser_profile,
                 "connectors": connectors,
                 "space": space,
@@ -2199,11 +2243,18 @@ struct Turn {
     /// What it asked the person to do themselves (sign in, solve a
     /// captcha), and whether they did.
     handovers: Vec<Value>,
+    /// The model it said it runs on.
+    model: Option<String>,
+    /// Its last call to the browser failed.
+    browser_failed: bool,
 }
 
 impl Turn {
     fn read(&mut self, event: &Value) {
         match event.get("event").and_then(Value::as_str).unwrap_or_default() {
+            "turn.started" => {
+                self.model = event["model"].as_str().map(str::to_string).or(self.model.take());
+            }
             "output.delta" if event.get("stream").and_then(Value::as_str) != Some("reasoning") => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
                     if self.paragraph && !self.text.is_empty() && !text.trim().is_empty() {
@@ -2233,6 +2284,9 @@ impl Turn {
                 {
                     entry["ok"] = event.get("ok").cloned().unwrap_or(Value::Null);
                     tool = entry["tool"].as_str().map(str::to_string);
+                }
+                if tool.as_deref().is_some_and(|tool| from_server(tool, "unzoo")) {
+                    self.browser_failed = event.get("ok").and_then(Value::as_bool) == Some(false);
                 }
                 // What a terminal or a tab was opened as is only in the
                 // answer: `session.create` and `tab_create` name it there.
@@ -2354,7 +2408,7 @@ impl Turn {
                 if let Some(risk) = approval.get("risk") {
                     entry["risk"] = risk.clone();
                 }
-                for key in ["consequence", "commit", "repeat", "review"] {
+                for key in ["consequence", "commit", "repeat", "review", "reaches_out"] {
                     if let Some(value) = approval.get(key) {
                         entry[key] = value.clone();
                     }
@@ -2374,7 +2428,7 @@ impl Turn {
                     "request_id": request,
                     "at": event.get("at").cloned().unwrap_or(Value::Null),
                 });
-                for key in ["consequence", "commit", "repeat", "review"] {
+                for key in ["consequence", "commit", "repeat", "review", "reaches_out"] {
                     if let Some(value) = approval.get(key) {
                         entry[key] = value.clone();
                     }
@@ -2537,6 +2591,37 @@ fn helpers_view(followed: &mut [Followed]) -> Value {
     )
 }
 
+/// Whether the computer slept through a short wait: either clock says far
+/// more time passed than was waited for. Some systems' steady clock stops in
+/// sleep and some keep it running.
+fn was_away(steady: Duration, clock: Duration) -> bool {
+    steady.max(clock) > POLL + Duration::from_secs(30)
+}
+
+/// How many times in a row a task is picked up again because the browser
+/// came back, before it is left to the person.
+const BROWSER_TRIES: u64 = 3;
+
+const BROWSER_BACK: &str = "(Note from the app: Unzoo Browser answers again. Go on with what was waiting for it. \
+Look at what is already done before you repeat a step.)";
+
+/// A task whose last run stopped for want of the browser, now that it
+/// answers. `None`: not waiting, or tried enough.
+fn waited_for_browser(turns: &[Value]) -> Option<u64> {
+    let last = turns.last()?;
+    if last["waiting_for"] != "browser" || last["trigger"] == "delegate" {
+        return None;
+    }
+    let tries = last["browser_tries"].as_u64().unwrap_or(0);
+    (tries < BROWSER_TRIES).then_some(tries + 1)
+}
+
+/// A turn cut off with its program gone, and nobody asked for that: it
+/// crashed or was killed. "Stopped" would read as the person's doing.
+fn died(ended: &str, process_gone: bool) -> bool {
+    process_gone && matches!(ended, "interrupted" | "cancelled")
+}
+
 /// How a session's ending reads as a run's verdict.
 fn verdict(ended: &str, stopped_for_idling: bool) -> State {
     match ended {
@@ -2567,7 +2652,12 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
     let mut shown_handovers = json!([]);
 
     loop {
+        let (steady, clock) = (Instant::now(), std::time::SystemTime::now());
         std::thread::sleep(POLL);
+        if was_away(steady.elapsed(), clock.elapsed().unwrap_or_default()) {
+            // The computer slept: nobody was stuck meanwhile.
+            last_progress = Instant::now();
+        }
         if follow_helpers(&session, &mut helpers, turn.cwd.as_deref()) {
             last_progress = Instant::now();
         }
@@ -2624,6 +2714,10 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
             || helpers_changed
             || handovers_changed
         {
+            if detail["first_reply_seconds"].is_null() && (text_len > 0 || activity_len > 0) {
+                detail["first_reply_seconds"] = json!((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+            }
+            detail["model"] = json!(turn.model);
             shown_handovers = handovers_seen;
             shown_waiting = waiting;
             shown_len = text_len;
@@ -2663,7 +2757,9 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
         }
     }
 
-    let usage = agent_session::status(&session).ok().and_then(|s| s.get("usage").cloned());
+    let at_the_end = agent_session::status(&session).ok();
+    let process_gone = at_the_end.as_ref().is_some_and(|s| s["state"] == "finished");
+    let usage = at_the_end.and_then(|s| s.get("usage").cloned());
     // Its helpers' last words, then they stop with it: nobody is left to
     // read what they would say next.
     follow_helpers(&session, &mut helpers, turn.cwd.as_deref());
@@ -2686,14 +2782,25 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
     let asked_to_stop = stopping().lock().unwrap().remove(run.as_str());
     let state = if asked_to_stop && idled.is_none() {
         State::Cancelled
+    } else if died(&ended, process_gone) && idled.is_none() {
+        turn.error.get_or_insert_with(|| "the agent's program ended in the middle of the turn".into());
+        turn.error_code = Some("agent_exited");
+        State::Failed
     } else {
         verdict(&ended, idled.is_some())
     };
     detail["waiting"] = json!(false);
     detail["summary"] = json!(turn.summary());
-    detail["reply"] = json!(turn.reply());
+    let (reply, said_waiting) = super::browser::take_waiting_mark(&turn.reply());
+    detail["reply"] = json!(reply);
+    // Its helpers' browser is the same one. Asked itself, not taken from the
+    // agent's word: a page that failed is not a browser that is gone.
+    let needs_browser = said_waiting || turn.browser_failed || helpers.iter().any(|h| h.turn.browser_failed);
+    if needs_browser && state != State::Cancelled && !super::browser::reachable() {
+        detail["waiting_for"] = json!("browser");
+    }
     if matches!(detail.get("trigger").and_then(Value::as_str), Some("schedule" | "watch")) {
-        if let Some((fold, reply)) = super::tell_rules::fold(&turn.reply()) {
+        if let Some((fold, reply)) = super::tell_rules::fold(&reply) {
             detail["fold"] = json!(fold);
             detail["reply"] = json!(reply);
         }
@@ -2788,6 +2895,11 @@ fn spent_today(store: &TaskStore) -> Result<super::usage::Spent> {
                 spent.runs += 1;
                 for step in store.steps(&run.id)?.iter().filter(|s| s.kind == STEP_KIND) {
                     spent.tokens += super::usage::tokens_of(&step.detail);
+                    match super::usage::cost_of(&step.detail) {
+                        Some(cost) => spent.cost += cost,
+                        None if run.state != State::Running => spent.cost_unknown += 1,
+                        None => {}
+                    }
                 }
             }
         }
@@ -2808,7 +2920,7 @@ fn who_takes_over(task: &Task, detail: &Value, error: &str) -> Option<TakesOver>
     if detail["trigger"] == "delegate" {
         return None;
     }
-    super::usage::unavailable(error).map(|why| TakesOver { agent: next, from: from.to_string(), why })
+    super::usage::unavailable(error).map(|why| TakesOver { agent: next, from: from.to_string(), why, spent: detail["usage"].clone() })
 }
 
 /// The same request, by another agent.
@@ -3013,6 +3125,8 @@ pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
         return Ok(started);
     }
     let mut spent = spent_today(&store)?;
+    // Asked once a pass, and only when a task waits for it.
+    let mut browser_back: Option<bool> = None;
     // Nothing is looked at once the day is spent: a change is found, and a
     // schedule still due, when there is room again.
     if settings.limits.reached(&spent).is_some() {
@@ -3032,6 +3146,28 @@ pub fn tick(handler: &McpHandler) -> Result<Vec<String>> {
         }
         if !settings.limits.has_room(&spent) {
             continue;
+        }
+        if !is_dev(&task) && running_run(&store, &task)?.is_none() {
+            if let Some(tries) = waited_for_browser(&turns_of(&store, &task)?) {
+                if *browser_back.get_or_insert_with(super::browser::reachable) {
+                    let id = console_id_of(&task);
+                    let request = RunRequest {
+                        task_id: id.clone(),
+                        prompt: Some(BROWSER_BACK.into()),
+                        follow_up: true,
+                        browser_tries: tries,
+                        ..RunRequest::default()
+                    };
+                    match run(handler, request, "browser") {
+                        Ok(_) => {
+                            started.push(id);
+                            spent.running += 1;
+                        }
+                        Err(error) => log::warn!("{id} did not go on after the browser came back: {error:#}"),
+                    }
+                    continue;
+                }
+            }
         }
         if task.detail.get("paused").and_then(Value::as_bool).unwrap_or(false) {
             continue;
@@ -3279,6 +3415,10 @@ pub fn api_stop(body: &[u8]) -> Response {
         Ok(stopped) => Response::ok_json(json!({"stopped": stopped})),
         Err(e) => Response::err(409, "Conflict", &format!("{e:#}")),
     }
+}
+
+pub(crate) fn answer(result: Result<Value>) -> Response {
+    done(result)
 }
 
 fn done(result: Result<Value>) -> Response {
@@ -3867,6 +4007,35 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_died_is_not_one_that_was_stopped() {
+        assert!(died("interrupted", true));
+        assert!(!died("interrupted", false), "a standing no ends the turn, not the program");
+        assert!(!died("finished", true));
+    }
+
+    #[test]
+    fn a_wait_the_computer_slept_through_is_not_being_stuck() {
+        let none = Duration::ZERO;
+        assert!(!was_away(POLL, POLL));
+        assert!(!was_away(Duration::from_secs(5), Duration::from_secs(5)), "only slow");
+        // Some steady clocks stop in sleep, some do not.
+        assert!(was_away(POLL, Duration::from_secs(3 * 3600)));
+        assert!(was_away(Duration::from_secs(3 * 3600), none));
+    }
+
+    #[test]
+    fn a_task_goes_on_a_few_times_when_the_browser_is_back() {
+        let turn = |waiting: Value, tries: u64| json!({"trigger": "schedule", "waiting_for": waiting, "browser_tries": tries});
+        assert_eq!(waited_for_browser(&[]), None);
+        assert_eq!(waited_for_browser(&[turn(json!("browser"), 0)]), Some(1));
+        assert_eq!(waited_for_browser(&[turn(json!("browser"), 2)]), Some(3));
+        assert_eq!(waited_for_browser(&[turn(json!("browser"), 3)]), None, "left to the person");
+        assert_eq!(waited_for_browser(&[turn(json!("browser"), 0), turn(Value::Null, 0)]), None, "went on since");
+        // Its hub already heard that it could not.
+        assert_eq!(waited_for_browser(&[json!({"trigger": "delegate", "waiting_for": "browser"})]), None);
+    }
+
+    #[test]
     fn a_screen_digest_changes_with_the_text_or_the_cursor_and_only_then() {
         let (text, cursor) = (json!("PS C:\\> "), json!({"x": 7, "y": 0}));
         let same = screen_digest(&[&text, &cursor]);
@@ -4192,6 +4361,7 @@ mod tests {
             step_id: None,
             written_at: "2026-12-26T00:00:00Z".into(),
             person: Vec::new(),
+            confines: None,
         };
         std::fs::write(folder.join(format!("{session}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
     }
@@ -4477,7 +4647,7 @@ mod tests {
         let detail = json!({"agent": "claude-code", "usage": {"input_tokens": 900, "output_tokens": 200}});
         store.set_step_detail(&step.id, detail, State::Failed).unwrap();
         store.finish_run(&earlier.id, State::Failed, earlier.version).unwrap();
-        assert_eq!(spent_today(&store).unwrap(), super::super::usage::Spent { runs: 1, tokens: 1100, running: 0 });
+        assert_eq!(spent_today(&store).unwrap(), super::super::usage::Spent { runs: 1, tokens: 1100, cost_unknown: 1, ..Default::default() });
         let limits = super::super::usage::Limits { tokens_per_day: 1000, ..Default::default() };
         set_run_settings(RunSettings { limits, ..run_settings() }).unwrap();
         assert_eq!(start(), "[daily_limit] tokens");

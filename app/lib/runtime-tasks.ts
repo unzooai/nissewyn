@@ -46,7 +46,14 @@ export type RuntimeRun = {
   error_code?: string | null;
   /** 正等人在收件箱批准一次工具调用。 */
   waiting?: boolean;
-  usage?: { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number } | null;
+  /** cost_micros：智能体自己报的价钱，百万分之一美元；没报就没有这一项。 */
+  usage?: { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number; cost_micros?: number } | null;
+  model?: string | null;
+  duration_seconds?: number | null;
+  /** 从开始到它有第一个动静用了几秒。 */
+  first_reply_seconds?: number | null;
+  /** browser：这一轮因为 Unzoo 浏览器没开而停下，开了会自己接着做。 */
+  waiting_for?: "browser" | null;
   /** 这次运行所在的目录。 */
   workdir?: string | null;
   /** 这次运行写下或改过的文件，相对 workdir，新的在前。 */
@@ -76,6 +83,8 @@ export type RuntimeActivity = {
   commit?: RuntimeCommit | null;
   /** 同样的提交这次会话里刚做过一次（可能已经发出去了）。 */
   repeat?: boolean | null;
+  /** 这一步碰到了工作区以外的东西：别的浏览器身份、别的工作区的文件夹、工作区文件夹以外。 */
+  reaches_out?: { kind: "identity" | "other_space" | "outside"; target: string } | null;
   /** 审核员（你自己的智能体）看过：running 正在看；ask 交给你，附理由；allow 它替你放行了，附理由。 */
   review?: { state: "running" | "ask" | "allow"; reason?: string | null } | null;
 };
@@ -120,7 +129,7 @@ export type RuntimeTurn = RuntimeRun & {
   /** 它想记住的事，等你点头。 */
   proposed?: string[] | null;
   /** 前一个智能体用不了，换成了这个。 */
-  taken_over?: { from: string; why: string; told_before?: boolean } | null;
+  taken_over?: { from: string; why: string; told_before?: boolean; spent?: RuntimeRun["usage"] } | null;
 };
 
 /** 智能体请人接手的一件事。 */
@@ -408,6 +417,8 @@ export function runError(run: Pick<RuntimeRun, "error" | "error_code">): string 
       return t("十分钟没有任何进展，已停止");
     case "session_lost":
       return t("智能体的会话意外中断了");
+    case "agent_exited":
+      return t("智能体的程序意外退出了，这一轮没做完。");
     case "service_restarted":
       return t("这次运行还没结束，后台服务就停止了");
     case "asked_again":
@@ -435,6 +446,8 @@ export function toTaskRun(run: RuntimeRun): TaskRun {
   let text: string;
   if (status === "运行中") {
     text = run.waiting ? t("等你在收件箱确认一次工具调用") : summary ? summary.slice(-120) : t("智能体正在处理");
+  } else if (run.waiting_for === "browser") {
+    text = t("在等 Unzoo 浏览器打开，打开后自动接着做");
   } else if (status === "成功") {
     text = summary ? summary.slice(-160) : t("运行完成");
   } else if (status === "已取消") {
@@ -544,6 +557,7 @@ export function mergeRuntimeTasks(
 export function updatedFrom(latest: RuntimeRun | undefined, status: TaskStatus, fallback: string): string {
   if (!latest) return fallback;
   if (status === "运行中") return latest.waiting ? t("等你确认") : t("运行中");
+  if (latest.waiting_for === "browser") return t("等浏览器打开");
   const at = Date.parse(latest.ended_at ?? latest.started_at);
   if (Number.isNaN(at)) return fallback;
   const when = new Date(at).toLocaleString(dateLocale(), {
@@ -661,7 +675,7 @@ export function mergeRuntimeArtifacts(local: ArtifactItem[], fromRuntime: Artifa
   return [...fresh, ...local.filter((item) => !item.file)];
 }
 
-export type UsageRow = { key: string; label: string; runs: number; input: number; output: number; cached: number };
+export type UsageRow = { key: string; label: string; runs: number; input: number; output: number; cached: number; cost: number; unpriced: number };
 
 export type UsageSummary = {
   /** 统计从这一刻起（本月 1 日 0 点，本地时间）。 */
@@ -670,6 +684,9 @@ export type UsageSummary = {
   input: number;
   output: number;
   cached: number;
+  /** 智能体自己报的花费合计（美元），和没报的次数。 */
+  cost: number;
+  unpriced: number;
   byAgent: UsageRow[];
   byTask: UsageRow[];
 };
@@ -684,13 +701,37 @@ const agentNames: Record<string, string> = {
   api: "API Model (BYOK)",
 };
 
+/** 美元，小数目多留两位。 */
+export const dollars = (value: number) =>
+  value.toLocaleString(dateLocale(), {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: value < 1 ? 4 : 2,
+  });
+
+/** 一轮用了什么：模型、多久、多少 token、多少钱。没报的不写。 */
+export function runFacts(run: RuntimeRun): string {
+  const tokens = (run.usage?.input_tokens ?? 0) + (run.usage?.output_tokens ?? 0);
+  const seconds = run.duration_seconds;
+  return [
+    run.model,
+    seconds != null && (seconds < 60 ? t("{seconds} 秒", { seconds }) : t("{minutes} 分 {seconds} 秒", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })),
+    run.first_reply_seconds != null && t("{seconds} 秒后有第一个动静", { seconds: run.first_reply_seconds }),
+    tokens > 0 && t("{tokens} 个 token", { tokens: tokens.toLocaleString(dateLocale()) }),
+    run.usage?.cost_micros != null && t("约 {cost}", { cost: dollars(run.usage.cost_micros / 1e6) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /**
  * 本月各次运行报的 token 用量：合计、按智能体、按任务（多的在前）。
  * 运行时每个任务只回最近 20 次运行，跑得很勤的任务会少算更早的。
  */
 export function usageSummary(remote: RuntimeTask[], now: Date = new Date()): UsageSummary {
   const start = new Date(now.getFullYear(), now.getMonth(), 1);
-  const empty = (key: string, label: string): UsageRow => ({ key, label, runs: 0, input: 0, output: 0, cached: 0 });
+  const empty = (key: string, label: string): UsageRow => ({ key, label, runs: 0, input: 0, output: 0, cached: 0, cost: 0, unpriced: 0 });
   const agents = new Map<string, UsageRow>();
   const tasks = new Map<string, UsageRow>();
   const total = empty("total", "");
@@ -701,6 +742,7 @@ export function usageSummary(remote: RuntimeTask[], now: Date = new Date()): Usa
       const input = run.usage?.input_tokens ?? 0;
       const output = run.usage?.output_tokens ?? 0;
       const cached = run.usage?.cached_input_tokens ?? 0;
+      const cost = run.usage?.cost_micros;
       const agentKey = run.agent ?? "unknown";
       const rows = [
         total,
@@ -712,6 +754,8 @@ export function usageSummary(remote: RuntimeTask[], now: Date = new Date()): Usa
         row.input += input;
         row.output += output;
         row.cached += cached;
+        if (cost == null) row.unpriced += 1;
+        else row.cost += cost / 1e6;
       }
     }
   }
@@ -722,6 +766,8 @@ export function usageSummary(remote: RuntimeTask[], now: Date = new Date()): Usa
     input: total.input,
     output: total.output,
     cached: total.cached,
+    cost: total.cost,
+    unpriced: total.unpriced,
     byAgent: [...agents.values()].sort(byTokens),
     byTask: [...tasks.values()].sort(byTokens).slice(0, 8),
   };

@@ -58,3 +58,4 @@ winreg.workspace = true
 # schema it needs is in the repository.
 jsonschema = { version = "0.30", default-features = false }
 tempfile.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }

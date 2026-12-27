@@ -273,11 +273,12 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
         // The bridge in front of a hosted agent's browser. Only that
         // session's own connection can speak for it.
         "provider.begin_use" => {
-            use unterm_services::browser_lease::{begin, Begun};
+            use unterm_services::browser_lease::{begin_with, Begun};
             let session = a_hosted_session()?;
             let tool = params.get("tool").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing 'tool'"))?;
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            Ok(match begin(&session, tool, &arguments)? {
+            let provider = params.get("provider").and_then(Value::as_str).unwrap_or(unterm_providers::unzoo::ID);
+            Ok(match begin_with(&session, provider, tool, &arguments)? {
                 Begun::Go { lease, call } => json!({"allowed": true, "lease": lease, "call": call}),
                 Begun::Refused(why) => json!({"allowed": false, "reason": why}),
             })

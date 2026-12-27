@@ -667,6 +667,10 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         ("POST", "/api/console/tasks/skipped") => super::console_tasks::api_skipped(handler, &req.body),
         ("POST", "/api/console/tasks/copy") => super::console_tasks::api_copy(&req.body),
         ("POST", "/api/console/stop-all") => super::console_tasks::api_stop_all(&req.body),
+        ("GET", "/api/console/own-data") => super::console_tasks::answer(super::own_data::view()),
+        ("POST", "/api/console/own-data/restore") => super::console_tasks::answer(
+            super::own_data::restore(&serde_json::from_slice(&req.body).unwrap_or_default()),
+        ),
         ("GET", "/api/console/usage-today") => super::console_tasks::api_usage_today(),
         ("POST", "/api/console/memory") => super::console_tasks::api_memory(&req.body),
         ("POST", "/api/console/hook-key") => super::console_tasks::api_hook_key(),

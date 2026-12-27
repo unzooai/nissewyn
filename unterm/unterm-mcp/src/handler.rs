@@ -5988,8 +5988,15 @@ impl McpHandler {
             run_id: standing.as_ref().and_then(|s| s.context.run_id.clone()),
             ..Default::default()
         };
-        let cwd = standing.and_then(|s| s.cwd);
-        let refused = unterm_services::routing::judge_command(&line, cwd.as_deref(), &who);
+        let cwd = standing.as_ref().and_then(|s| s.cwd.clone());
+        let refused = standing
+            .as_ref()
+            .and_then(|s| s.context.confines.as_ref())
+            .and_then(|c| match unterm_services::confine::judge_command(c, &line, cwd.as_deref()) {
+                Some(unterm_services::confine::Verdict::Refuse(why)) => Some(why),
+                _ => None,
+            })
+            .or_else(|| unterm_services::routing::judge_command(&line, cwd.as_deref(), &who));
         if typing && refused.is_none() {
             // Only what reaches the pane is on its line.
             let kept = line.rfind(['\r', '\n', '\u{3}', '\u{15}']).map_or(line.as_str(), |at| &line[at + 1..]);
@@ -7515,6 +7522,7 @@ impl McpHandler {
         // own autonomy level, and put to a person when that is not enough.
         let mut session_ceiling = None;
         let mut unattended = false;
+        let mut reaches_out = false;
         if let Some(session) = Self::hosted_session() {
             // The same judgement the host makes, at the door itself: a host
             // that never saw the command cannot have made it.
@@ -7525,6 +7533,9 @@ impl McpHandler {
                 Some(standing) => {
                     session_ceiling = Some(standing.autonomy);
                     unattended = standing.context.unattended;
+                    reaches_out = standing.context.confines.as_ref().is_some_and(|c| {
+                        unterm_services::confine::judge_command(c, input, standing.cwd.as_deref()).is_some()
+                    });
                 }
                 None => {
                     self.audit(
@@ -7570,7 +7581,7 @@ impl McpHandler {
             // not count here: an "always allow" is a grant at its risk.
             if matches!(policy, unterm_services::settings::McpInputConfirmation::Never) {
                 false
-            } else if level.allows(risk) {
+            } else if level.allows(risk) && !reaches_out {
                 self.audit(
                     "mcp.confirm.autonomy",
                     Some(&pane_id.to_string()),

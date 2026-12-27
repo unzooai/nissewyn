@@ -267,7 +267,9 @@ server: open a terminal with its session.create tool when you need one, run comm
 exec.run_wait and read their output from the result. For anything in a web browser use the \
 unzoo MCP tools. Prefer the terminal for work on this computer (files, documents, installed programs \
 through their command line or scripting), the browser for websites, and never drive the screen when \
-a command can do it. If the browser tools do not answer or cannot do something, say so or hand over; never install or \
+a command can do it. If the browser tools are missing or do not answer, finish what does not need them and end your last \
+reply with a line that says only WAITING_FOR_BROWSER: the work goes on when the browser is back. If they cannot do \
+something, say so or hand over; never install or \
 start another browser or browser automation (Playwright, Puppeteer, Selenium and the like), which would bypass \
 the user's sign-ins and approvals. Sending, publishing, paying and deleting in a browser are checked against what \
 the user asked for and may be shown to them first; do each once, and if you are unsure whether it \
@@ -691,6 +693,9 @@ pub(crate) fn start_session(handler: &McpHandler, body: &Value) -> Result<Value,
     }
     if hosted && body.get("unattended").and_then(Value::as_bool) == Some(true) {
         params.insert("unattended".into(), json!(true));
+    }
+    if let Some(confines) = body.get("confines").filter(|c| hosted && c.is_object()) {
+        params.insert("confines".into(), confines.clone());
     }
     // Where the agent works: the workspace the console has open. Only an
     // existing directory -- it decides where the agent reads and writes, not

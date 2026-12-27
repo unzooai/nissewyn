@@ -80,13 +80,14 @@ fn task_context(params: &Value) -> unterm_services::agent_session::TaskContext {
         lease_id: field("lease_id"),
         person_words: field("person_words"),
         unattended: params.get("unattended").and_then(Value::as_bool).unwrap_or(false),
+        confines: params.get("confines").and_then(|c| serde_json::from_value(c.clone()).ok()),
     }
 }
 
 /// Fields only the console may set: what the person said, and that they
 /// chose not to be waited for. An agent that starts or feeds a session over
 /// MCP cannot speak for the person.
-const PERSON_FIELDS: &[&str] = &["person_words", "from_person", "unattended"];
+const PERSON_FIELDS: &[&str] = &["person_words", "from_person", "unattended", "confines"];
 
 fn text(params: &Value, key: &str) -> Result<String> {
     params
@@ -600,7 +601,8 @@ pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
                 || context.run_id.is_some()
                 || context.step_id.is_some()
                 || context.person_words.is_some()
-                || context.unattended;
+                || context.unattended
+                || context.confines.is_some();
             let id = unterm_services::agent_session::resume(
                 &text(params, "session_id")?,
                 params.get("prompt").and_then(Value::as_str),

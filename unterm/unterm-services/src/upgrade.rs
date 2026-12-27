@@ -34,6 +34,10 @@ pub struct Snapshot {
     /// The version that produced this data. What a rollback restores *to*.
     pub version: String,
     pub files: Vec<String>,
+    /// Taken by the program itself when its version changed; only these are
+    /// ever cleared away by it.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// The state that is worth putting back.
@@ -41,10 +45,20 @@ pub struct Snapshot {
 /// The task store and the identity pins, not the caches: a snapshot that
 /// copies everything is one nobody takes because it is slow, and a snapshot
 /// nobody takes protects nothing.
-const PRECIOUS: &[&str] = &["tasks.db", "settings.json", "instances", "providers"];
+const PRECIOUS: &[&str] = &[
+    "tasks.db", "settings.json", "instances", "providers",
+    // What the person set up and what tasks are in the middle of.
+    "console_run.json", "spaces.json", "memory.json", "tell-rules.json", "agent_policy.json", "trusted_agents.json",
+    "artifact_policy.json", "connectors", "plugins", "skills", "skills.json", "dev_work.json", "agent_resume",
+    "console_queue", "console_watch", "projects.json", "prompts.json", "proxy.json", "unterm.conf",
+];
 
 /// Copy the data aside, and say what was copied.
 pub fn snapshot(version: &str) -> Result<Snapshot> {
+    take(version, false)
+}
+
+fn take(version: &str, automatic: bool) -> Result<Snapshot> {
     let state = unterm_protocol::state_dir()
         .ok_or_else(|| anyhow!("there is no state directory to snapshot"))?;
     let root = snapshot_dir().ok_or_else(|| anyhow!("there is nowhere to put a snapshot"))?;
@@ -53,6 +67,12 @@ pub fn snapshot(version: &str) -> Result<Snapshot> {
         version.replace(['.', ' '], "-"),
         chrono::Utc::now().format("%Y%m%d%H%M%S")
     );
+    // Two in one second are two snapshots: going back takes one of today's
+    // data just before it reads the older one.
+    let id = std::iter::once(id.clone())
+        .chain((2..).map(|n| format!("{id}-{n}")))
+        .find(|id| !root.join(id).exists())
+        .expect("one of them is free");
     let destination = root.join(&id);
     std::fs::create_dir_all(&destination)
         .with_context(|| format!("create {}", destination.display()))?;
@@ -87,6 +107,7 @@ pub fn snapshot(version: &str) -> Result<Snapshot> {
         taken_at: chrono::Utc::now().to_rfc3339(),
         version: version.to_string(),
         files,
+        automatic,
     };
     // The manifest goes in last: a snapshot directory without one is one
     // whose copy was interrupted, and restoring from it would be restoring
@@ -144,7 +165,8 @@ pub fn restore(id: &str, current_version: &str) -> Result<Snapshot> {
     let state = unterm_protocol::state_dir()
         .ok_or_else(|| anyhow!("there is no state directory to restore into"))?;
 
-    let _ = self::snapshot(current_version);
+    // Without a way forward again there is no going back.
+    take(current_version, true)?;
 
     for name in &snapshot.files {
         let source = PathBuf::from(&snapshot.path).join(name);
@@ -174,6 +196,93 @@ pub fn restore(id: &str, current_version: &str) -> Result<Snapshot> {
         }
     }
     Ok(snapshot)
+}
+
+/// Which version this data last ran under.
+const LAST_VERSION: &str = "last_version";
+/// A snapshot the person asked to go back to, at the next start.
+const RESTORE_NEXT: &str = "restore_next";
+const KEEP_AUTOMATIC: usize = 5;
+
+/// What was done to the data before anything opened it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Prepared {
+    pub snapshot: Option<String>,
+    pub restored: Option<String>,
+    /// What did not work. The program starts anyway: refusing to start over
+    /// a full disk helps nobody.
+    pub problems: Vec<String>,
+}
+
+/// To be called while holding the instance lock and before any store is
+/// open -- the only moment the files are nobody's.
+///
+/// - The version changed: the data is copied aside first, named for the
+///   version that wrote it.
+/// - The person asked to go back to a snapshot: it is put back.
+/// - An older version was installed over a newer one, and cannot read what
+///   the newer one wrote: its own last snapshot is put back, and the newer
+///   data kept as a snapshot too.
+pub fn prepare_start(version: &str) -> Prepared {
+    let mut done = Prepared::default();
+    let Some(state) = unterm_protocol::state_dir().filter(|dir| dir.exists()) else { return done };
+    let read = |name: &str| std::fs::read_to_string(state.join(name)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let db = state.join("tasks.db");
+    let last = read(LAST_VERSION);
+    let changed = last.as_deref() != Some(version);
+    let wrote_it = last.unwrap_or_else(|| "earlier".into());
+
+    let wanted = read(RESTORE_NEXT);
+    // Once, whether or not it works.
+    let _ = std::fs::remove_file(state.join(RESTORE_NEXT));
+    let too_new = unterm_tasks::is_newer_than_this_build(&db).unwrap_or(false);
+    let back_to = wanted.or_else(|| {
+        let own = || snapshots().into_iter().find(|s| s.version == version && s.files.iter().any(|f| f == "tasks.db")).map(|s| s.id);
+        too_new.then(own).flatten()
+    });
+    match back_to {
+        // It copies today's data aside itself.
+        Some(id) => match restore(&id, &wrote_it) {
+            Ok(_) => done.restored = Some(id),
+            Err(error) => done.problems.push(format!("could not go back to {id}: {error:#}")),
+        },
+        None if changed && db.exists() => match take(&wrote_it, true) {
+            Ok(taken) => done.snapshot = Some(taken.id),
+            Err(error) => done.problems.push(format!("could not copy the data aside: {error:#}")),
+        },
+        None => {}
+    }
+    if changed && done.problems.is_empty() {
+        if let Err(error) = std::fs::write(state.join(LAST_VERSION), version) {
+            done.problems.push(format!("could not note the version: {error}"));
+        }
+    }
+    for old in snapshots().into_iter().filter(|s| s.automatic).skip(KEEP_AUTOMATIC) {
+        let _ = std::fs::remove_dir_all(&old.path);
+    }
+    done
+}
+
+/// The snapshot waiting to be put back, if the person chose one.
+pub fn restore_next() -> Option<String> {
+    let text = std::fs::read_to_string(unterm_protocol::state_path(RESTORE_NEXT)?).ok()?;
+    Some(text.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// Go back to a snapshot at the next start. The running program has the
+/// files open; it cannot put others in their place.
+pub fn restore_at_next_start(id: Option<&str>) -> Result<()> {
+    let state = unterm_protocol::state_dir().ok_or_else(|| anyhow!("there is no state directory"))?;
+    match id {
+        Some(id) => {
+            anyhow::ensure!(snapshots().iter().any(|s| s.id == id), "no such snapshot: {id}");
+            std::fs::write(state.join(RESTORE_NEXT), id)?;
+        }
+        None => {
+            let _ = std::fs::remove_file(state.join(RESTORE_NEXT));
+        }
+    }
+    Ok(())
 }
 
 /// Keep the last `keep` snapshots and delete the rest.
@@ -304,6 +413,76 @@ mod tests {
         let taken = PathBuf::from(&snapshot.path);
         assert_eq!(std::fs::read_to_string(taken.join("tasks.db")).unwrap(), "the tasks");
         assert!(taken.join("snapshot.json").exists());
+    }
+
+    fn a_store(dir: &tempfile::TempDir) -> PathBuf {
+        let path = dir.path().join("tasks.db");
+        drop(unterm_tasks::TaskStore::open(&path).unwrap());
+        path
+    }
+
+    #[test]
+    fn a_new_version_starts_by_copying_the_data_aside() {
+        let dir = isolate();
+        assert_eq!(prepare_start("0.1.16"), Prepared::default(), "nothing to keep on a new computer");
+        a_store(&dir);
+        write_state(&dir, "spaces.json", "[1]");
+        let first = prepare_start("0.1.17");
+        let kept = snapshots().into_iter().find(|s| Some(&s.id) == first.snapshot.as_ref()).unwrap();
+        assert_eq!((kept.version.as_str(), kept.automatic), ("0.1.16", true));
+        assert!(kept.files.contains(&"spaces.json".to_string()));
+        assert_eq!(prepare_start("0.1.17"), Prepared::default(), "the same version again: nothing to do");
+        assert_eq!(prepare_start("0.1.18").problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn going_back_waits_for_the_next_start_and_can_be_undone() {
+        let dir = isolate();
+        a_store(&dir);
+        prepare_start("0.1.17");
+        write_state(&dir, "spaces.json", "old");
+        let old = snapshot("0.1.17").unwrap();
+        write_state(&dir, "spaces.json", "new");
+        assert!(restore_at_next_start(Some("snap_none")).is_err());
+        restore_at_next_start(Some(&old.id)).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("spaces.json")).unwrap(), "new", "not under a running program");
+        assert_eq!(prepare_start("0.1.17").restored, Some(old.id));
+        assert_eq!(std::fs::read_to_string(dir.path().join("spaces.json")).unwrap(), "old");
+        // Once; and what was there a moment ago is a snapshot too.
+        assert_eq!(prepare_start("0.1.17"), Prepared::default());
+        assert!(snapshots().iter().any(|s| std::fs::read_to_string(Path::new(&s.path).join("spaces.json")).is_ok_and(|t| t == "new")));
+    }
+
+    #[test]
+    fn an_older_version_put_back_finds_its_own_data_again() {
+        let dir = isolate();
+        let db = a_store(&dir);
+        prepare_start("0.1.16");
+        write_state(&dir, "spaces.json", "by 16");
+        let before = prepare_start("0.1.17").snapshot.unwrap();
+        // 0.1.17 changes the tables in a way 0.1.16 cannot read.
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.pragma_update(None, "user_version", 9999).unwrap();
+        drop(raw);
+        write_state(&dir, "spaces.json", "by 17");
+        assert!(unterm_tasks::TaskStore::open(&db).is_err());
+
+        assert_eq!(prepare_start("0.1.16").restored, Some(before));
+        assert!(unterm_tasks::TaskStore::open(&db).is_ok());
+        assert_eq!(std::fs::read_to_string(dir.path().join("spaces.json")).unwrap(), "by 16");
+        assert!(snapshots().iter().any(|s| s.version == "0.1.17"), "the newer data is kept");
+    }
+
+    #[test]
+    fn only_its_own_snapshots_are_cleared_away() {
+        let dir = isolate();
+        a_store(&dir);
+        let mine = snapshot("0.0.1").unwrap();
+        for n in 0..8 {
+            prepare_start(&format!("0.2.{n}"));
+        }
+        assert_eq!(snapshots().iter().filter(|s| s.automatic).count(), KEEP_AUTOMATIC);
+        assert!(snapshots().iter().any(|s| s.id == mine.id));
     }
 
     #[test]

@@ -65,6 +65,11 @@ impl SdkAdapter {
             .get("input_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        // Written to the prompt cache: fresh input, as the CLI adapters count it.
+        self.usage.input_tokens += value
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         self.usage.output_tokens += value
             .get("output_tokens")
             .and_then(Value::as_u64)
@@ -262,6 +267,11 @@ impl BrainAdapter for SdkAdapter {
                         .unwrap_or("the sdk reported an error")
                         .to_string(),
                 });
+                // What was spent before it failed was still spent.
+                let usage = self.take_usage();
+                if usage != Usage::default() {
+                    events.push(BrainEvent::Usage(usage));
+                }
                 events.push(BrainEvent::TurnEnded {
                     reason: StopReason::Error,
                 });
@@ -349,6 +359,86 @@ data: [DONE]
         let sdk = replay(&mut SdkAdapter::new(), SDK_STREAM);
         let cli = replay(&mut ClaudeAdapter::new(), CLI_STREAM);
         assert_eq!(sorted(&sdk), sorted(&cli), "\nsdk: {sdk:#?}\ncli: {cli:#?}");
+    }
+
+    /// Whatever can happen in a turn, told by both. A case added for one
+    /// adapter has to say what the other sends for it.
+    #[test]
+    fn every_kind_of_turn_reads_the_same_from_the_sdk_and_the_cli() {
+        const START: &str = r#"{"type":"message_start","message":{"model":"m","session_id":"s","usage":{"input_tokens":7,"cache_creation_input_tokens":3}}}"#;
+        const INIT: &str = r#"{"type":"system","subtype":"init","model":"m","session_id":"s"}"#;
+        let cases: &[(&str, String, String)] = &[
+            (
+                "an answer, no tools",
+                format!(
+                    "{START}\n{}",
+                    r#"{"type":"content_block_start","content_block":{"type":"text"}}
+{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}
+{"type":"content_block_stop"}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}
+{"type":"message_stop"}"#
+                ),
+                format!(
+                    "{INIT}\n{}",
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}
+{"type":"result","subtype":"success","usage":{"input_tokens":7,"cache_creation_input_tokens":3,"output_tokens":2}}"#
+                ),
+            ),
+            (
+                "two tools at once, one fails",
+                format!(
+                    "{START}\n{}",
+                    r#"{"type":"content_block_start","content_block":{"type":"tool_use","id":"a","name":"Read"}}
+{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"x\"}"}}
+{"type":"content_block_stop"}
+{"type":"content_block_start","content_block":{"type":"tool_use","id":"b","name":"Glob"}}
+{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"pattern\":\"*\"}"}}
+{"type":"content_block_stop"}
+{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}
+{"type":"message_stop"}
+{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"no such file"}
+{"type":"tool_result","tool_use_id":"b","content":"y"}
+{"type":"message_start","message":{"model":"m"}}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+{"type":"message_stop"}"#
+                ),
+                format!(
+                    "{INIT}\n{}",
+                    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x"}},{"type":"tool_use","id":"b","name":"Glob","input":{"pattern":"*"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"no such file"},{"type":"tool_result","tool_use_id":"b","content":"y"}]}}
+{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":5}}"#
+                ),
+            ),
+            (
+                "the service fails",
+                format!("{START}\n{}", r#"{"type":"error","error":{"message":"overloaded"}}"#),
+                format!(
+                    "{INIT}\n{}",
+                    r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"overloaded","usage":{"input_tokens":10}}"#
+                ),
+            ),
+            (
+                "cut off by a limit",
+                format!(
+                    "{START}\n{}",
+                    r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}
+{"type":"message_stop"}"#
+                ),
+                format!("{INIT}\n{}", r#"{"type":"result","subtype":"error_max_turns","usage":{"input_tokens":10,"output_tokens":9}}"#),
+            ),
+        ];
+        for (what, sdk, cli) in cases {
+            let sdk = replay(&mut SdkAdapter::new(), sdk);
+            let cli = replay(&mut ClaudeAdapter::new(), cli);
+            assert_eq!(sorted(&sdk), sorted(&cli), "{what}\nsdk: {sdk:#?}\ncli: {cli:#?}");
+            assert_eq!(sdk.iter().filter(|e| matches!(e, BrainEvent::TurnEnded { .. })).count(), 1, "{what}");
+        }
+        // Cut off with nothing said about the end. The CLI's tokens come with
+        // its last line, so only the SDK can still tell them.
+        let kinds = |events: Vec<BrainEvent>| -> Vec<String> {
+            events.iter().filter(|e| !matches!(e, BrainEvent::Usage(_))).map(|e| serde_json::to_string(e).unwrap()).collect()
+        };
+        assert_eq!(kinds(replay(&mut SdkAdapter::new(), START)), kinds(replay(&mut ClaudeAdapter::new(), INIT)));
     }
 
     #[test]

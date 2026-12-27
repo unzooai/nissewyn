@@ -260,7 +260,9 @@ export function StopEverything({ more, busy, onChanged }: { more: RuntimeMore; b
             <p role="status">
               {usage.reached === "runs"
                 ? t("今天的运行次数到上限了，自动任务明天再继续。")
-                : t("今天的 token 用量到上限了，自动任务明天再继续。")}
+                : usage.reached === "cost"
+                  ? t("今天的花费到上限了，自动任务明天再继续。")
+                  : t("今天的 token 用量到上限了，自动任务明天再继续。")}
             </p>
           )}
           {busy && (

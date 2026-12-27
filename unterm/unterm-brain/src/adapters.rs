@@ -320,6 +320,9 @@ pub struct ClaudeAdapter {
     /// `error_during_execution` result that follows is that interruption,
     /// not a failure.
     stopped_by_host: bool,
+    /// What it said this process had cost by the end of the last turn: the
+    /// figure is a running total, and a turn's cost is what it added.
+    cost_so_far: u64,
 }
 
 impl ClaudeAdapter {
@@ -481,7 +484,13 @@ impl BrainAdapter for ClaudeAdapter {
             "result" => {
                 self.turn_open = false;
                 if let Some(usage) = value.get("usage") {
-                    events.push(BrainEvent::Usage(usage_from(usage)));
+                    let total = crate::dollars_to_micros(value.get("total_cost_usd").and_then(Value::as_f64));
+                    let cost_micros = total.map(|total| {
+                        let added = total.checked_sub(self.cost_so_far).unwrap_or(total);
+                        self.cost_so_far = total;
+                        added
+                    });
+                    events.push(BrainEvent::Usage(Usage { cost_micros, ..usage_from(usage) }));
                 }
                 let errored = value
                     .get("is_error")
@@ -582,6 +591,7 @@ fn gemini_usage(stats: &Value) -> Usage {
         input_tokens: fresh,
         output_tokens: u64_at(stats, &["output_tokens"]),
         cached_input_tokens: cached,
+        ..Usage::default()
     }
 }
 
@@ -797,6 +807,9 @@ impl BrainAdapter for OpenCodeAdapter {
                         .map(|cache| u64_at(cache, &["read"]))
                         .unwrap_or(0);
                 }
+                if let Some(cost) = crate::dollars_to_micros(part.get("cost").and_then(Value::as_f64)) {
+                    *self.usage.cost_micros.get_or_insert(0) += cost;
+                }
                 self.last_finish = text_at(&part, &[&["reason"]]).map(str::to_string);
             }
             "text" => {
@@ -1003,6 +1016,7 @@ impl BrainAdapter for AgyAdapter {
                         input_tokens: prompt.saturating_sub(cached),
                         output_tokens: u64_at(usage, &["output_tokens"]),
                         cached_input_tokens: cached,
+                        ..Usage::default()
                     }));
                 }
                 let status = payload.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
@@ -1104,6 +1118,7 @@ fn usage_from(value: &Value) -> Usage {
                 "cached_tokens",
             ],
         ),
+        ..Usage::default()
     }
 }
 
@@ -1282,6 +1297,7 @@ mod tests {
             input_tokens: 17362,
             output_tokens: 4,
             cached_input_tokens: 14517,
+            ..Usage::default()
         })), "{events:?}");
     }
 
@@ -1349,7 +1365,7 @@ mod tests {
             &mut OpenCodeAdapter::new(),
             r#"{"type":"step_finish","sessionID":"s","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":2,"reasoning":0,"cache":{"read":5,"write":7}}}}"#,
         );
-        assert!(events.contains(&BrainEvent::Usage(Usage { input_tokens: 17, output_tokens: 2, cached_input_tokens: 5 })), "{events:?}");
+        assert!(events.contains(&BrainEvent::Usage(Usage { input_tokens: 17, output_tokens: 2, cached_input_tokens: 5, ..Usage::default() })), "{events:?}");
     }
 
     /// The same turn as `agy -p … --output-format stream-json` prints it.
@@ -1421,7 +1437,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(usage, [Usage { input_tokens: 120, output_tokens: 30, cached_input_tokens: 100 }]);
+        assert_eq!(usage, [Usage { input_tokens: 120, output_tokens: 30, cached_input_tokens: 100, ..Usage::default() }]);
     }
 
     #[test]
@@ -1715,7 +1731,7 @@ mod tests {
         assert!(events.iter().any(|event| matches!(
             event,
             // 24763 prompt tokens, 24448 of them cache hits: 315 fresh.
-            BrainEvent::Usage(Usage { input_tokens: 315, cached_input_tokens: 24448, output_tokens: 122 })
+            BrainEvent::Usage(Usage { input_tokens: 315, cached_input_tokens: 24448, output_tokens: 122, .. })
         )));
         assert_eq!(adapter.external_id(), Some("th_1"));
     }
@@ -1993,5 +2009,21 @@ mod tests {
         );
         assert_eq!(events.len(), 1);
         assert!(events[0].is_tool_request());
+    }
+
+    #[test]
+    fn a_turn_costs_what_it_added_to_the_total_the_cli_reports() {
+        let mut claude = ClaudeAdapter::new();
+        let mut cost = |line: &str| {
+            claude.on_line(line).into_iter().find_map(|event| match event {
+                BrainEvent::Usage(usage) => Some(usage.cost_micros),
+                _ => None,
+            })
+        };
+        assert_eq!(cost(r#"{"type":"result","usage":{"input_tokens":1},"total_cost_usd":0.25}"#), Some(Some(250_000)));
+        assert_eq!(cost(r#"{"type":"result","usage":{"input_tokens":1},"total_cost_usd":0.4}"#), Some(Some(150_000)));
+        // Said nothing, or the zero that means "no price known": unknown, not free.
+        assert_eq!(cost(r#"{"type":"result","usage":{"input_tokens":1}}"#), Some(None));
+        assert_eq!(cost(r#"{"type":"result","usage":{"input_tokens":1},"total_cost_usd":0}"#), Some(None));
     }
 }

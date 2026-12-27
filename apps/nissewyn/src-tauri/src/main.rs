@@ -538,6 +538,29 @@ async fn service_replace(state: tauri::State<'_, Connection>, close_terminals: b
     Ok(status)
 }
 
+/// Stop the service and start it again, for what only a start can do (going
+/// back to a data snapshot). Same terms as replacing it: never under a run,
+/// and over open terminals only when the person said so.
+#[tauri::command]
+async fn service_restart(state: tauri::State<'_, Connection>, close_terminals: bool) -> Result<bool, String> {
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let _one = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(found) = read_discovery().filter(|found| live(found).is_some()) else {
+            return launch_core().map(|_| true);
+        };
+        if !service::work(&found).is_some_and(|work| work.may_stop(close_terminals)) {
+            return Ok(false);
+        }
+        replace_core(&found).map(|_| true)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if done {
+        *state.0.lock().unwrap() = None;
+    }
+    Ok(done)
+}
+
 // ---- Settings › Organization (see org.rs) ---------------------------------------
 
 /// One membership change at a time: a join, a check and a leave never
@@ -665,6 +688,7 @@ fn main() {
             autostart_set,
             service_status,
             service_replace,
+            service_restart,
             release::app_version,
             release::release_check,
             release::release_open,

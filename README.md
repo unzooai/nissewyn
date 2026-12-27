@@ -73,6 +73,26 @@ Next for the personal edition:
 - Turning a recording into a skill.
 - Letting agents use desktop apps as well as the terminal and browser.
 
+## Uninstalling, and going back
+
+Uninstalling removes the program only. What stays:
+
+- `~/.nissewyn`: your tasks, conversations, memory, settings and copies of
+  results. Reinstall and they are there; delete the folder if you are done.
+- `%LOCALAPPDATA%\Nissewyn` (Windows; the matching folder on macOS and Linux):
+  the background service's run records. Safe to delete.
+- Connector sign-ins, in your system's credential store. Disconnect them in
+  Settings › Capabilities › Connectors first and they are deleted.
+- The "run in the background after sign-in" entry, if you turned it on. Turn it
+  off before uninstalling.
+
+Your own folders, your agent programs and Unzoo Browser are not touched.
+Settings › Data lists all of this with sizes.
+
+Each time the version changes, the service copies your tasks and settings aside
+before it starts (the last 5 are kept). Settings › Data can put one back. An
+older version installed over a newer one finds its own copy by itself.
+
 ## Repository layout
 
 | Path | What it is |

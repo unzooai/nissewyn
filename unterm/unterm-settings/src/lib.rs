@@ -17,6 +17,7 @@ pub mod tell_rules;
 pub use console_tasks::{run_settings, set_run_settings, RunSettings};
 mod console_watch;
 mod memory;
+mod own_data;
 mod own_copy;
 mod page_pick;
 mod run_queue;

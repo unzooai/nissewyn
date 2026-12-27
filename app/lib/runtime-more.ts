@@ -76,12 +76,24 @@ export type SpaceFile = {
 };
 type SpacesView<Changed = string | null> = { spaces: Space[]; connectors?: { id: string; name: string }[]; changed?: Changed };
 
-export type RunLimits = { runs_per_day: number; tokens_per_day: number; at_once: number };
+export type RunLimits = { runs_per_day: number; tokens_per_day: number; cost_per_day: number; at_once: number };
 export type UsageToday = {
   limits: RunLimits;
-  today: { runs: number; tokens: number; running: number };
-  reached: "runs" | "tokens" | null;
+  today: { runs: number; tokens: number; cost: number; cost_unknown: number; running: number };
+  reached: "runs" | "tokens" | "cost" | null;
   held: boolean;
+};
+
+/** 这台电脑上存着什么、在哪，和升级前留的底。 */
+export type OwnData = {
+  version: string;
+  folder: string;
+  service_folder: string | null;
+  kinds: { kind: "tasks" | "results" | "memory" | "records" | "snapshots" | "setup" | "other"; bytes: number }[];
+  /** 登录和密钥存在系统的凭据库里的那些服务。 */
+  keys: string[];
+  snapshots: { id: string; version: string; taken_at: string; automatic: boolean }[];
+  restore_next: string | null;
 };
 
 export type RunExtras = { fallback_agent: string; accepted_agents: string[] };
@@ -165,6 +177,9 @@ export function makeRuntimeMore(post: Post, get: Get) {
         },
       }),
     deleteSpace: async (id: string) => (await spaces({ op: "delete", id })).spaces,
+    ownData: () => get<OwnData>("/api/console/own-data"),
+    /** 下次后台服务启动时回到这一份；null 是不回了。 */
+    restoreAtNextStart: (id: string | null) => post<OwnData>("/api/console/own-data/restore", { id: id ?? "" }),
     usageToday: () => get<UsageToday>("/api/console/usage-today"),
     stopAll: (resume = false) => post<{ held: boolean; stopped?: number }>("/api/console/stop-all", { resume }),
     extras: async () => extras((await get<{ settings: Partial<RunExtras> }>("/api/console/run-settings")).settings),
@@ -183,7 +198,9 @@ export function explainRuntime(message: string): string {
     case "daily_limit":
       return code[2].startsWith("runs")
         ? t("今天的运行次数到上限了。可以在 设置 › 用量 里调高，或者明天再做。")
-        : t("今天的 token 用量到上限了。可以在 设置 › 用量 里调高，或者明天再做。");
+        : code[2].startsWith("cost")
+          ? t("今天的花费到上限了。可以在 设置 › 用量 里调高，或者明天再做。")
+          : t("今天的 token 用量到上限了。可以在 设置 › 用量 里调高，或者明天再做。");
     case "space_not_trusted":
       return t("还没有信任工作区“{name}”的文件夹。先到 设置 › 能力 › 工作区 里确认。", { name: code[2] });
     case "space_archived":

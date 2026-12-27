@@ -276,6 +276,8 @@ fn start(handler: &McpHandler, hub: &str, agent: &str, prompt: &str) -> Result<S
     // get round that by asking a helper.
     body["autonomy"] = json!(standing.autonomy.unwrap_or_default().as_str());
     body["unattended"] = json!(standing.context.unattended);
+    // Kept to what its hub is kept to.
+    body["confines"] = json!(standing.context.confines);
     if let Some(cwd) = &standing.cwd {
         body["cwd"] = json!(cwd);
     }

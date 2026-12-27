@@ -121,6 +121,26 @@ pub fn ensure_reserved() -> Result<bool> {
 ///
 /// Looking is also when the reserved profile is made, if there is room and
 /// the person has not chosen another.
+/// Whether Unzoo Browser answers right now.
+pub fn reachable() -> bool {
+    call("GET", "/api/v1/tabs", None).is_ok()
+}
+
+/// The line an agent ends with when its work needs the browser and the
+/// browser is not there.
+pub const WAITING_MARK: &str = "WAITING_FOR_BROWSER";
+
+/// The reply without that line, and whether it was there.
+pub fn take_waiting_mark(reply: &str) -> (String, bool) {
+    let is_mark = |line: &str| line.trim().trim_matches(['*', '`', '.', ':', '_']) == WAITING_MARK.trim_matches('_');
+    let last = reply.lines().rev().find(|line| !line.trim().is_empty());
+    if !last.is_some_and(is_mark) {
+        return (reply.to_string(), false);
+    }
+    let end = reply.trim_end().rfind('\n').unwrap_or(0);
+    (reply[..end].trim_end().to_string(), true)
+}
+
 pub fn status(installed: bool, chosen: &str) -> Value {
     if !installed {
         return json!({"installed": false, "reachable": false});
@@ -339,6 +359,16 @@ mod tests {
     #[test]
     fn the_reserved_profile_is_the_one_unzoo_keeps_for_the_client() {
         assert_eq!(reserved_profile(), format!("mcp-{}", client()));
+    }
+
+    #[test]
+    fn waiting_for_the_browser_is_said_on_the_last_line_only() {
+        let (reply, waits) = take_waiting_mark("Files are sorted.\n\n**WAITING_FOR_BROWSER**\n");
+        assert!(waits);
+        assert_eq!(reply, "Files are sorted.");
+        assert_eq!(take_waiting_mark("WAITING_FOR_BROWSER"), (String::new(), true));
+        let talk = "The log says WAITING_FOR_BROWSER twice.";
+        assert_eq!(take_waiting_mark(talk), (talk.to_string(), false));
     }
 
     #[test]

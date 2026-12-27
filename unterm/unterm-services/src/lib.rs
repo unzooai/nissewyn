@@ -11,6 +11,7 @@ pub mod audit_store;
 pub mod brain_tools;
 pub mod bridge_registry;
 pub mod clash_api;
+pub mod confine;
 pub mod consequence;
 pub mod reviewer;
 pub mod cockpit;
