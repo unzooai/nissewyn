@@ -410,6 +410,8 @@ export function devNoteText(note: DevNote): string {
       return t("到了这一项的 token 限额（用了 {detail}）。接着做就再点开始", { detail });
     case "hook":
       return t("仓库自己的提交检查没过：{detail}", { detail });
+    case "cannot_run":
+      return t("这条命令在这台电脑上跑不起来。装好它，或者在设置里改掉：{detail}", { detail });
     case "gate":
       return t("检查没通过：{detail}", { detail });
     case "step":

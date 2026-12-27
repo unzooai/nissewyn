@@ -575,6 +575,14 @@ const AGENT_BROWSER_TOOLS: &[&str] = &[
 const CODEX_OWN_TOOLS: &[&str] =
     &["shell_tool", "unified_exec", "browser_use", "browser_use_external", "in_app_browser", "computer_use"];
 
+/// Where its own sandbox is not set up (Windows), Codex is told the folder
+/// is read-only. That is about its shell, which is off here; taken for more,
+/// it writes files through the terminal, or not at all.
+const CODEX_FILES_NOTE: &str = "Your environment notes may call this workspace read-only: that is about your own shell, which is \
+switched off here, and not about your task. To add or change files, use apply_patch, with paths inside the folder you work in; each patch is \
+decided on by the person's rules and then applied. Do not write files by commands in a terminal. Open a terminal by giving only its cwd, \
+without argv: the right shell starts by itself.";
+
 /// What Codex passes on to the MCP servers it starts. It hands them only a
 /// short list of its own environment; these say which session a call is
 /// from (`UNTERM_HOSTED_GRANT`, without which every write waits for a
@@ -663,7 +671,7 @@ fn governed_args(agent_id: &str, terms: &Terms) -> Result<Vec<String>, String> {
             for tool in CODEX_OWN_TOOLS {
                 out.extend(["--disable".to_string(), tool.to_string()]);
             }
-            out.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&prompt))]);
+            out.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&format!("{prompt} {CODEX_FILES_NOTE}")))]);
             Ok(out)
         }
         "agy" => agy_home_args(&agy_home_name(terms), &agy_settings(false), Some(&servers), &prompt),

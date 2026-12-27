@@ -15,6 +15,9 @@ use unterm_mcp::handler::McpHandler;
 use super::*;
 
 /// Holds an agent can do something about by itself.
+/// For work no agent did: nobody to give it back to, nothing to review.
+pub(super) const BY_CODE: u32 = u32::MAX;
+
 const REPAIRABLE: &[&str] = &["test", "gate", "hook", "review", "verify", "step"];
 
 pub(super) fn trouble(code: &'static str) -> impl Fn(anyhow::Error) -> Note {
@@ -84,6 +87,21 @@ fn mark_of(holds: &[Note], said: &str) -> String {
     hex::encode(&sha2::Sha256::digest(format!("{codes:?}{words}").as_bytes())[..8])
 }
 
+/// The command itself could not start: that is about the computer or the
+/// settings, and no change to the code mends it.
+fn cannot_run(words: &str, said: &str) -> Option<String> {
+    let first = words.split_whitespace().next()?.trim_matches('"').to_lowercase();
+    let module = words.split_once(" -m ").and_then(|(_, m)| m.split_whitespace().next());
+    said.lines()
+        .find(|l| {
+            let low = l.to_lowercase();
+            module.is_some_and(|m| low.trim_end().ends_with(&format!("no module named {}", m.to_lowercase())))
+                || (low.contains(&first)
+                    && ["is not recognized as an internal", "不是内部或外部命令", "command not found", ": not found"].iter().any(|w| low.contains(w)))
+        })
+        .map(|l| clip(l.trim(), 300))
+}
+
 /// Hold it for the person, or give it back to the agent when it can mend it.
 fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &str) -> Result<()> {
     let mark = mark_of(&holds, said);
@@ -145,7 +163,10 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     // Nothing new to show: the agent asked something, or found nothing to do.
     if looked.files.is_empty() || (looked.print == item.seen && !item.push_anyway) {
         let code = if looked.files.is_empty() { "no_change" } else { "nothing_new" };
-        if code == "no_change" && item.goal.is_some() && goal::step_was_done_already(&project, &item).map_err(trouble("check"))? {
+        // A step that an earlier one took care of. With nothing changed at
+        // all, or after a check that failed, a passing command proves little.
+        if code == "nothing_new" && item.trouble.is_empty() && item.goal.is_some() && goal::step_was_done_already(&project, &item).map_err(trouble("check"))? {
+            trace::finish(id, json!({"outcome": "passed"}));
             return Ok(());
         }
         trace::finish(id, json!({"outcome": code}));
@@ -166,7 +187,9 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         let mut run = |code: &str, name: &str, words: &str, holds: &mut Vec<Note>, required: bool| -> Result<bool, Note> {
             let (ok, output) = run_in(&project, &dir, words).map_err(trouble("test"))?;
             trace::event(id, if code == "test" { "test" } else { "gate" }, json!({"ok": ok, "command": words, "text": tail(&output, 6_000)}));
-            if !ok && required {
+            if let Some(why) = cannot_run(words, &output).filter(|_| !ok && required) {
+                holds.push(note("cannot_run", format!("{words}: {why}")));
+            } else if !ok && required {
                 holds.push(note(code, name));
                 said.push_str(&format!("\n$ {words}\n{output}\n"));
             }
@@ -207,7 +230,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         }
         // A second agent, once it is worth its while.
         let mut review = Value::Null;
-        if let (Some(handler), true, true) = (handler, holds.is_empty(), project.review == "on") {
+        if let (Some(handler), true, true) = (handler, holds.is_empty(), project.review == "on" && item.repairs != BY_CODE) {
             match review::go_over(handler, &project, &item) {
                 Ok(told) => {
                     if !told.fine {
@@ -391,6 +414,16 @@ pub(super) fn tidy_env(command: &mut Command, project: &Project) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_command_that_is_not_there_is_not_the_agents_to_mend() {
+        use super::cannot_run;
+        assert!(cannot_run("python -m pytest", "C:\\x\\python.exe: No module named pytest").is_some());
+        assert!(cannot_run("python -m pytest", "E   ModuleNotFoundError: No module named stats").is_none());
+        assert!(cannot_run("cargo test", "'cargo' is not recognized as an internal or external command,").is_some());
+        assert!(cannot_run("cargo test", "sh: 1: cargo: not found").is_some());
+        assert!(cannot_run("npm test", "error: page: not found").is_none());
+    }
+
     use super::*;
 
     #[test]

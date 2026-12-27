@@ -38,6 +38,7 @@ pub(super) struct Entry {
 
 /// Which part of whose work a task was, by its id.
 fn part_of(book: &Book, task: &str) -> Option<(String, String, &'static str)> {
+    let task = task.trim_start_matches("tsk_");
     if let Some(rest) = task.strip_prefix("dev-item-") {
         let (id, stage) = match rest.strip_suffix("-review") {
             Some(id) => (id, "review"),

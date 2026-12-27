@@ -386,7 +386,10 @@ pub(super) fn detect(dir: &Path) -> Result<Found> {
         } else if files.contains(&"go.mod") {
             "go test ./...".into()
         } else if files.contains(&"pyproject.toml") && own.iter().any(|f| f.contains("test_")) {
-            "python -m pytest".into()
+            // pytest where the project says so: Python itself has the other.
+            let named = |f: &&str| matches!(f.rsplit('/').next(), Some("pyproject.toml" | "setup.cfg" | "tox.ini" | "Pipfile" | "conftest.py")) || f.contains("requirements");
+            let pytest = files.iter().filter(|f| named(f)).any(|f| f.ends_with("conftest.py") || read(dir, f).contains("pytest"));
+            format!("{} -m {}", if cfg!(windows) { "python" } else { "python3" }, if pytest { "pytest" } else { "unittest" })
         } else if files.contains(&"Makefile") && read(dir, "Makefile").lines().any(|l| l.starts_with("test:")) {
             "make test".into()
         } else {

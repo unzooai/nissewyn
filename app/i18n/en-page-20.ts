@@ -255,4 +255,5 @@ export const enPage20: Record<string, string> = {
   "去开发维护看": "Open Development",
   "快到期了": "Expires soon",
   "改动要你看一眼": "A change needs your look",
+  "这条命令在这台电脑上跑不起来。装好它，或者在设置里改掉：{detail}": "This command cannot run on this computer. Install it, or change it in Settings: {detail}",
 };

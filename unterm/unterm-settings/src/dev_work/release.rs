@@ -212,6 +212,7 @@ pub(super) fn begin(id: &str, version: &str) -> Result<()> {
             kind: "request".into(),
             title: if zh { format!("版本号改为 {version}") } else { format!("Raise the version to {version}") },
             mine: true,
+            repairs: check::BY_CODE,
             status: "talking".into(),
             at: now(),
             updated_at: now(),
