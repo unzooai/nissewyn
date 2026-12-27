@@ -8,6 +8,8 @@
 
 mod agent_run;
 mod away;
+mod gone;
+pub use gone::watch_program;
 pub mod api_agent;
 mod browser;
 pub mod clients;

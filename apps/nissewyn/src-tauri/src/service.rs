@@ -104,6 +104,31 @@ fn get_json(port: u16, token: &str, path: &str) -> Option<Value> {
     answer.starts_with(b"HTTP/1.1 200").then(|| serde_json::from_slice(&answer[body..]).ok())?
 }
 
+/// Have the service take back the address on the person's Tailscale network,
+/// if it put one there.
+#[cfg(windows)]
+pub fn end_away(found: &Discovery) {
+    let Some(port) = found.http_port else { return };
+    if get_json(port, &found.token, "/api/remote/away").is_none_or(|away| away["on"] != true) {
+        return;
+    }
+    let body = r#"{"on":false}"#;
+    let ask = || -> std::io::Result<()> {
+        let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(800))?;
+        stream.set_read_timeout(Some(Duration::from_secs(25)))?;
+        write!(
+            stream,
+            "POST /api/remote/away HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            found.token,
+            body.len()
+        )?;
+        stream.read_to_end(&mut Vec::new()).map(|_| ())
+    };
+    if let Err(error) = ask() {
+        eprintln!("nissewyn: the address on Tailscale stays: {error}");
+    }
+}
+
 /// Ask the service to stop and wait until its process is gone.
 pub fn stop(found: &Discovery) -> Result<(), String> {
     const FAILED: &str = "The previous background service did not stop.";

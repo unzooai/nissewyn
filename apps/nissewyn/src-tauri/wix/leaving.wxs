@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The installer knows the files. It does not know the background service that
+  is running from them, the sign-in entry the person turned on in Settings, or
+  the address on their Tailscale network. The program does, so it is asked,
+  before Windows looks at which files are in use (InstallValidate).
+
+  Run as the person, not as the system: all of that is theirs. Whatever comes
+  of it, the uninstall goes on.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <!-- What makes the bundle take this fragment in. -->
+      <Component Id="LeavingComponent" Guid="7d0e2c4c-6f0b-4a57-9c1e-52b0a1f6d3c9">
+        <RegistryValue Root="HKCU" Key="Software\Unzoo\Nissewyn" Name="Leaves cleanly" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <CustomAction Id="NissewynLeaving" FileKey="Path" ExeCommand="--leaving" Execute="immediate" Return="ignore" />
+    <CustomAction Id="NissewynLeavingQuietly" FileKey="Path" ExeCommand="--leaving --quiet" Execute="immediate" Return="ignore" />
+    <CustomAction Id="NissewynMakingWay" FileKey="Path" ExeCommand="--making-way" Execute="immediate" Return="ignore" />
+
+    <!-- An installed version that understands these. An earlier one would open
+         its window instead, so it is not asked. The id is the
+         product's upgrade code, as in the generated main.wxs. -->
+    <Upgrade Id="48501451-b41a-56ec-89aa-f4e08882838c">
+      <UpgradeVersion Minimum="0.1.19" IncludeMinimum="yes" OnlyDetect="yes" Property="NISSEWYNKNOWSLEAVING" />
+    </Upgrade>
+
+    <InstallExecuteSequence>
+      <Custom Action="NissewynLeaving" Before="InstallValidate"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel > 2]]></Custom>
+      <Custom Action="NissewynLeavingQuietly" Before="InstallValidate"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel = 2]]></Custom>
+      <!-- Another version is taking its place. Asked twice: by the new
+           installer, before it looks at which files are in use, and by the old
+           one on its way out, for when the new one is too early a version. -->
+      <Custom Action="NissewynMakingWay" Before="InstallValidate"><![CDATA[(NISSEWYNKNOWSLEAVING AND NOT REMOVE) OR (REMOVE="ALL" AND UPGRADINGPRODUCTCODE)]]></Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
