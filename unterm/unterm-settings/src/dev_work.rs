@@ -3044,6 +3044,28 @@ mod tests {
     }
 
     #[test]
+    fn too_many_lines_wait_for_the_person_and_generated_ones_do_not_count() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string(), "most_lines": 5})).unwrap();
+        let item = with_copy(&project);
+        let dir = Path::new(&item.worktree);
+        std::fs::write(dir.join("Cargo.lock"), "x\n".repeat(400)).unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x\n".repeat(4)).unwrap();
+        let held = after(&item.id);
+        let why: Vec<_> = held.holds.iter().map(|h| (h.code.as_str(), h.detail.as_str())).collect();
+        assert_eq!((held.status.as_str(), why), ("held", vec![("many_lines", "6")]), "one out, one in, four new");
+        act(&json!({"id": item.id, "action": "push"})).unwrap();
+        assert_eq!(after(&item.id).status, "branch", "the person looked");
+
+        let small = with_copy(&project);
+        std::fs::write(Path::new(&small.worktree).join("a.txt"), "two\n").unwrap();
+        std::fs::write(Path::new(&small.worktree).join("Cargo.lock"), "x\n".repeat(400)).unwrap();
+        assert_eq!(after(&small.id).status, "branch");
+    }
+
+    #[test]
     fn a_project_without_a_remote_ends_on_a_local_branch() {
         let (_env, root) = isolated();
         let (_, mine) = repositories(root.path());

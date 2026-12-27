@@ -152,7 +152,10 @@ pub(super) fn keep_time(book: &Book) -> Result<()> {
 // ---- what the person is told ------------------------------------------------
 
 /// Asked of every agent that works on its own.
-pub(super) const SAY_WHY: &str = "If you have to stop before it is settled, end your last reply with these three lines, so that the person can decide at once:
+pub(super) const SAY_WHY: &str = "
+
+Whenever you leave it unsettled (you changed nothing, you miss an answer, you are blocked, or only part is done), your last reply has to end with \
+exactly these three lines, labels in English as written here, even if you said the same above. They are read by a program and put before the person:
 Tried: what you tried, in a sentence or two
 Stuck on: the one thing in the way
 Decide: the one question only the person can answer, with the choices there are and the one you would take";
@@ -170,7 +173,8 @@ pub struct Stuck {
 /// The label a line begins with, and what comes after it.
 fn labelled(line: &str) -> Option<(usize, &str)> {
     let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*#>_".contains(c));
-    ["tried", "stuck on", "decide"].iter().enumerate().find_map(|(at, label)| {
+    // An agent may put the labels in the language of the rest.
+    [(0, "tried"), (1, "stuck on"), (2, "decide"), (0, "试过"), (1, "卡在"), (2, "要你定")].into_iter().find_map(|(at, label)| {
         let start = line.get(..label.len()).filter(|s| s.eq_ignore_ascii_case(label))?;
         let rest = line[start.len()..].trim_start_matches(['*', '_', ' ']);
         let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：'))?;
@@ -267,6 +271,7 @@ mod tests {
         let (rest, why) = why_it_stopped("I looked.\nTried: nothing yet, just a word\n\nMore text.\n\n**Tried:** a cache\nand a lock\n- **Stuck on**: the API has no paging\nDecide：分页还是一次取完？我会选分页\n");
         assert_eq!(rest, "I looked.\nTried: nothing yet, just a word\n\nMore text.");
         assert_eq!((why.tried.as_str(), why.on.as_str(), why.decide.as_str()), ("a cache\nand a lock", "the API has no paging", "分页还是一次取完？我会选分页"));
+        assert_eq!(why_it_stopped("看了。\n试过：找号码\n卡在：没有号码\n要你定：号码是多少？").1.decide, "号码是多少？");
         for plain in ["Done.", "Tried: it, and it works", "I decided: nothing", ""] {
             assert_eq!(why_it_stopped(plain), (plain.to_string(), Stuck::default()), "{plain}");
         }
