@@ -163,11 +163,19 @@ pub const PRODUCT_FILE: &str = "unterm-product.txt";
 /// The version of the product shipping this program: the second line of
 /// [`PRODUCT_FILE`], else this program's own. The two move apart: a product
 /// release may carry the same terminal.
+///
+/// Read once: an upgrade replaces the file under a running service, which
+/// stays the version it was started as.
 pub fn host_version() -> String {
-    bundled_resource(PRODUCT_FILE)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| host_version_in(&text))
-        .unwrap_or_else(|| PRODUCT_VERSION.to_string())
+    static STARTED_AS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    STARTED_AS
+        .get_or_init(|| {
+            bundled_resource(PRODUCT_FILE)
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| host_version_in(&text))
+                .unwrap_or_else(|| PRODUCT_VERSION.to_string())
+        })
+        .clone()
 }
 
 fn host_version_in(text: &str) -> Option<String> {

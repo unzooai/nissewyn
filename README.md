@@ -94,7 +94,8 @@ Settings › Data lists all of this with sizes.
 
 Each time the version changes, the service copies your tasks and settings aside
 before it starts (the last 5 are kept). Settings › Data can put one back. An
-older version installed over a newer one finds its own copy by itself.
+older version installed over a newer one finds its own copy by itself; on a Mac,
+restart the computer after putting an older version in place.
 
 ## Repository layout
 

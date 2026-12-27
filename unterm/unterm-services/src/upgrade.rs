@@ -225,7 +225,13 @@ pub struct Prepared {
 ///   data kept as a snapshot too.
 pub fn prepare_start(version: &str) -> Prepared {
     let mut done = Prepared::default();
-    let Some(state) = unterm_protocol::state_dir().filter(|dir| dir.exists()) else { return done };
+    let Some(state) = unterm_protocol::state_dir() else { return done };
+    // On a new computer too: a first version that goes unnoted leaves its
+    // data without a name at the first upgrade, and going back cannot find it.
+    if let Err(error) = std::fs::create_dir_all(&state) {
+        done.problems.push(format!("could not create {}: {error}", state.display()));
+        return done;
+    }
     let read = |name: &str| std::fs::read_to_string(state.join(name)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let db = state.join("tasks.db");
     let last = read(LAST_VERSION);
@@ -433,6 +439,17 @@ mod tests {
         assert!(kept.files.contains(&"spaces.json".to_string()));
         assert_eq!(prepare_start("0.1.17"), Prepared::default(), "the same version again: nothing to do");
         assert_eq!(prepare_start("0.1.18").problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_very_first_version_is_noted() {
+        let dir = isolate();
+        let state = dir.path().join("not there yet");
+        std::env::set_var("UNTERM_STATE_DIR", &state);
+        assert_eq!(prepare_start("0.1.19"), Prepared::default());
+        drop(unterm_tasks::TaskStore::open(&state.join("tasks.db")).unwrap());
+        prepare_start("0.1.20");
+        assert_eq!(snapshots()[0].version, "0.1.19");
     }
 
     #[test]
