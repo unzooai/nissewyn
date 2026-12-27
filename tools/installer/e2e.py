@@ -114,6 +114,8 @@ def uninstall():
         check("one Nissewyn is installed", len(codes) == 1, str(codes))
         check("uninstall", (code := msiexec("/x", codes[0])) == 0, f"exit {code}")
         return
+    # Finder does not take an open app; its service goes on, and has to notice.
+    close_app()
     trash = LOGS / f"trash-{int(time.time())}"
     PROGRAM.rename(trash)
 
