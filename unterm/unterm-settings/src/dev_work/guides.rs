@@ -48,8 +48,9 @@ pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
         ));
     }
     out.extend(ways_in(profile).map(|told| format!("- {told}")));
-    let most = project.most_files.unwrap_or(MANY_FILES);
-    out.push(format!("- Change no more than {most} files. If it takes more, stop and say what the parts would be."));
+    let most = bounds::Size::of(project);
+    let lines = if most.lines > 0 { format!(" and {} lines, added and removed together", most.lines) } else { String::new() };
+    out.push(format!("- Change no more than {} files{lines}. If it takes more, stop and say what the parts would be.", most.files));
     if profile.kinds.iter().any(|k| k == "rust") {
         if let Ok(dir) = state("dev/cache") {
             out.push(format!("- Build into the folder shared by all copies: set CARGO_TARGET_DIR to {}.", dir.join(&project.id).join("target").display()));
@@ -69,8 +70,8 @@ mod tests {
     #[test]
     fn a_project_gets_the_rules_of_its_kind_only() {
         let p = Profile { kinds: vec!["rust".into()], ..Profile::default() };
-        let told = for_project(&Project { most_files: Some(7), ..Project::default() }, &p);
-        assert!(told.contains("clippy") && told.contains("no more than 7 files") && !told.contains("versionCode"));
+        let told = for_project(&Project { most_files: Some(7), most_lines: Some(90), ..Project::default() }, &p);
+        assert!(told.contains("clippy") && told.contains("no more than 7 files and 90 lines") && !told.contains("versionCode"));
         assert!(!told.contains("also used through"), "nobody asked for it");
         let told = ways_in(&Profile { ways_in: vec!["api".into(), "mcp".into()], ..Profile::default() }).unwrap();
         assert!(told.contains("through an MCP server and an API:"), "{told}");

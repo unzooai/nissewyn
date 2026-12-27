@@ -119,7 +119,7 @@ If it really has to go, try once more, and the person is asked. That is meant fo
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If the step makes no sense any more, change nothing and say why.\n\n\
-In your last reply, say in {} what you changed and how you checked it.",
+In your last reply, say in {} what you changed and how you checked it. {}",
         goal.at + 1,
         goal.steps.len(),
         project.name,
@@ -130,6 +130,7 @@ In your last reply, say in {} what you changed and how you checked it.",
         step.proof,
         item.worktree,
         language(project),
+        bounds::SAY_WHY,
     )
 }
 
@@ -208,6 +209,7 @@ pub(super) fn agree(id: &str, body: &Value) -> Result<()> {
         (goal.at, goal.rounds) = (0, 0);
         item.holds.clear();
         item.say.clear();
+        item.worked = 0;
         queue(item);
         Ok(())
     })
@@ -243,6 +245,7 @@ pub(super) fn step_passed(id: &str) -> Result<()> {
             goal.state = "done".into();
             return Ok(());
         }
+        item.worked = 0;
         queue(item);
         Ok(())
     })

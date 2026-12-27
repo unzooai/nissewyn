@@ -42,6 +42,7 @@ use unterm_mcp::handler::McpHandler;
 use super::console_tasks::{self, DevTask, Schedule};
 use super::server::Response;
 
+mod bounds;
 mod check;
 mod checklist;
 mod goal;
@@ -181,6 +182,12 @@ pub struct Project {
     /// More files changed than this is held.
     #[serde(default)]
     pub most_files: Option<usize>,
+    /// The same for lines, added and removed; nought means no limit.
+    #[serde(default)]
+    pub most_lines: Option<usize>,
+    /// Minutes an agent may be at one item; nought means no limit.
+    #[serde(default)]
+    pub item_minutes: Option<u64>,
     /// Issues with one of these labels are left alone, separated by commas.
     #[serde(default)]
     pub skip_labels: String,
@@ -350,6 +357,12 @@ pub struct Item {
     pub trouble: String,
     #[serde(default)]
     pub repairs: u32,
+    /// Seconds an agent or a check was at it, since the person last sent it on.
+    #[serde(default)]
+    pub worked: u64,
+    /// What the agent said about why it stopped.
+    #[serde(default)]
+    pub stuck: bounds::Stuck,
     /// Started by the schedule.
     #[serde(default)]
     pub auto: bool,
@@ -882,6 +895,12 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(n) = number("most_files") {
         project.most_files = Some(n.clamp(1, 2_000) as usize);
+    }
+    if let Some(n) = number("most_lines") {
+        project.most_lines = Some(n.min(1_000_000) as usize);
+    }
+    if let Some(n) = number("item_minutes") {
+        project.item_minutes = Some(n.min(24 * 60));
     }
     if let Some(n) = number("backoff_hours") {
         project.backoff_hours = Some(n.min(24 * 30));
@@ -1705,6 +1724,7 @@ fn tell(item: &mut Item, words: &str) {
         "queued" => add(&mut item.say),
         _ => {
             queue(item);
+            item.worked = 0;
             item.say = words.into();
             item.push_anyway = false;
         }
@@ -1809,7 +1829,8 @@ If it really has to go, try once more, and the person is asked. That is meant fo
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If you cannot do it without an answer from the person, change nothing and ask in your last reply.\n\n\
-In your last reply, say in {language} what you changed, why, and how you checked it.",
+In your last reply, say in {language} what you changed, why, and how you checked it. {why}",
+        why = bounds::SAY_WHY,
         name = project.name,
         title = item.title,
         brief = item.brief,
@@ -1949,7 +1970,8 @@ fn follow_work(id: &str) -> Result<()> {
 
 /// An agent's turn has ended, one way or another.
 fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()> {
-    let reply = clip(reply, 20_000);
+    let (reply, stuck) = if item.talk { (reply.to_string(), bounds::Stuck::default()) } else { bounds::why_it_stopped(reply) };
+    let reply = clip(&reply, 20_000);
     let changed = changed_files(item);
     change(|b| {
         let back_off = b.project(&item.project).ok().and_then(|p| p.backoff_hours).unwrap_or(6);
@@ -1974,6 +1996,7 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
                 return Ok(());
             }
         }
+        i.stuck = stuck;
         i.reply = if reply.is_empty() { std::mem::take(&mut i.reply) } else { reply.clone() };
         (i.status, i.error) = match ended {
             "succeeded" => {
@@ -2122,6 +2145,11 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             log::warn!("dev work: reading for {}: {e:#}", project.name);
         }
     }
+    // Before the turns are looked at: one stopped here did not fail.
+    if let Err(e) = bounds::keep_time(&book) {
+        log::warn!("dev work: keeping time: {e:#}");
+    }
+    let book = read()?;
     for item in &book.items {
         let id = item.id.clone();
         if !item.more.is_empty() && RESTING.contains(&item.status.as_str()) {
@@ -2170,11 +2198,16 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
                 i.status = "held".into();
                 i.holds = vec![note("budget", i.tokens.to_string())];
             })?;
+        } else if let Some(why) = bounds::out_of_time(&book, item) {
+            update_item(&item.id, |i| {
+                i.status = "held".into();
+                i.holds = vec![why];
+            })?;
         }
     }
     let starting = change(|b| {
         let all = b.clone();
-        let ids = to_start(b, &|i| i.auto && (waits_for.is_some() || ledger::over(&all, i, &used).is_some()));
+        let ids = to_start(b, &|i| i.auto && (waits_for.is_some_and(|w| worker::keeps_back(w, i)) || ledger::over(&all, i, &used).is_some()));
         for id in &ids {
             let item = b.item_mut(id)?;
             item.status = "working".into();
@@ -2326,13 +2359,14 @@ fn act(body: &Value) -> Result<()> {
         "start" => change(|b| {
             let item = b.item_mut(id)?;
             allowed(item, &["listed", "failed", "held"])?;
-            if item.status == "held" && !item.holds.iter().any(|h| matches!(h.code.as_str(), "budget" | "rounds")) {
+            if item.status == "held" && !item.holds.iter().any(|h| matches!(h.code.as_str(), "budget" | "rounds" | "time")) {
                 bail!("look at why it is held first");
             }
             // The person starts it: it has its budget and its rounds again.
             item.auto = false;
             item.failures = 0;
             item.tokens = 0;
+            item.worked = 0;
             if let Some(goal) = &mut item.goal {
                 goal.rounds = 0;
             }
@@ -2748,7 +2782,7 @@ pub(crate) fn waiting() -> Vec<Value> {
             let steps: Vec<Value> = g.steps.iter().map(|s| json!({"title": s.title, "what": s.what, "check": s.check})).collect();
             json!({"summary": g.summary, "steps": steps})
         });
-        out.push(json!({"plan": plan, "id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "at": i.updated_at}));
+        out.push(json!({"plan": plan, "id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "ask": i.stuck.decide, "at": i.updated_at}));
     }
     for p in &book.projects {
         if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {

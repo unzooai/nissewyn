@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
-use super::{git, note, Note};
+use super::{bounds, git, note, Note};
 
 /// A new file larger than this is looked at before it is committed.
 const LARGE: u64 = 5 * 1024 * 1024;
@@ -123,6 +123,8 @@ pub(super) struct Changes {
     pub added: String,
     /// The same for the same content, whatever is committed of it.
     pub print: String,
+    /// Lines added and removed, but for files a tool writes.
+    pub lines: usize,
     /// New files that are unusually large.
     pub large: Vec<String>,
 }
@@ -149,6 +151,7 @@ pub(super) fn changes(dir: &Path, base: &str) -> Result<Changes> {
         files: names(dir, &["diff", "--name-only", "--no-renames", "-z", base])?,
         new: names(dir, &["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", base])?,
         added: git(dir, &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", base])?,
+        lines: bounds::lines(&git(dir, &["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--no-renames", "-z", base])?),
         ..Changes::default()
     };
     out.files.extend(others.iter().cloned());
@@ -177,6 +180,9 @@ pub(super) fn changes(dir: &Path, base: &str) -> Result<Changes> {
         }
         if others.contains(name) {
             if let Some(text) = text_of_new(&path) {
+                if !bounds::generated(name) {
+                    out.lines += text.lines().count();
+                }
                 out.added.push('\n');
                 for line in text.lines() {
                     out.added.push('+');
@@ -229,11 +235,12 @@ pub(super) fn committed(dir: &Path, base: &str, head: &str) -> Result<Changes> {
         added.push('\n');
         added.push_str(&git(dir, &["log", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", "--format=", &range])?);
     }
-    Ok(Changes { files: names(dir, &["diff", "--name-only", "--no-renames", "-z", &range])?, new, added, large, print: String::new() })
+    let lines = bounds::lines(&git(dir, &["diff", "--numstat", "--no-ext-diff", "--no-textconv", "--no-renames", "-z", &range])?);
+    Ok(Changes { lines, files: names(dir, &["diff", "--name-only", "--no-renames", "-z", &range])?, new, added, large, print: String::new() })
 }
 
 /// Why this change is one to look at before it leaves the computer.
-pub(super) fn reasons(change: &Changes, most: usize) -> Vec<Note> {
+pub(super) fn reasons(change: &Changes, most: bounds::Size) -> Vec<Note> {
     let mut out = Vec::new();
     let few = |list: Vec<&String>| list.iter().take(8).map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
     let which = |f: &dyn Fn(&str) -> bool, of: &'static str| -> Vec<&String> {
@@ -254,8 +261,11 @@ pub(super) fn reasons(change: &Changes, most: usize) -> Vec<Note> {
     if !stray.is_empty() {
         out.push(note("stray", few(stray)));
     }
-    if change.files.len() > most {
+    if change.files.len() > most.files {
         out.push(note("many_files", change.files.len().to_string()));
+    }
+    if most.lines > 0 && change.lines > most.lines {
+        out.push(note("many_lines", change.lines.to_string()));
     }
     out
 }

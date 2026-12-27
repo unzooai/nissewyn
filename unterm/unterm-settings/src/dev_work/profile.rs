@@ -633,6 +633,12 @@ pub(super) fn import(text: &str, profile: &mut Profile) -> Result<Value> {
             "maxFiles" | "writeCap" => {
                 project.insert("most_files".into(), value.clone());
             }
+            "maxLines" => {
+                project.insert("most_lines".into(), value.clone());
+            }
+            "maxMinutes" => {
+                project.insert("item_minutes".into(), value.clone());
+            }
             // Never taken over as yes: nothing is merged without the person.
             "allowExternalPrAutoMerge" | "autoMerge" => {
                 if value == true {

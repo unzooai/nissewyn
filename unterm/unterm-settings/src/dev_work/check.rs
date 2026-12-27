@@ -129,7 +129,7 @@ Find the cause and mend it in your folder; do not weaken or skip a check to get 
             for h in &holds {
                 words.push_str(&format!("\n{}: {}", h.code, h.detail));
             }
-            words.push_str(&format!("\n\n{}", tail(said, 5_000)));
+            words.push_str(&format!("\n\n{}\n\n{}", tail(said, 5_000), bounds::SAY_WHY));
             queue(i);
             i.say = words;
             return;
@@ -183,7 +183,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     let mut verdict = String::new();
     live::fresh(id);
     if !item.push_anyway {
-        let mut holds = guard::reasons(&looked, project.most_files.unwrap_or(MANY_FILES));
+        let mut holds = guard::reasons(&looked, bounds::Size::so_far(&project, &item));
         let mut said = String::new();
         let mut run = |code: &str, name: &str, words: &str, holds: &mut Vec<Note>, required: bool| -> Result<bool, Note> {
             let stage = match code {
@@ -231,7 +231,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         // The tests ran the project's own code: look again.
         let after = guard::changes(&dir, &item.base_commit).map_err(trouble("commit"))?;
         if after.print != looked.print {
-            for h in guard::reasons(&after, project.most_files.unwrap_or(MANY_FILES)) {
+            for h in guard::reasons(&after, bounds::Size::so_far(&project, &item)) {
                 if !holds.iter().any(|x| x.code == h.code) {
                     holds.push(h);
                 }
@@ -291,7 +291,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     // have added to them, and an agent may have made some of its own.
     let leaving = guard::committed(&dir, &item.base_commit, &head).map_err(trouble("commit"))?;
     if !item.push_anyway {
-        let holds = guard::reasons(&leaving, project.most_files.unwrap_or(MANY_FILES));
+        let holds = guard::reasons(&leaving, bounds::Size::so_far(&project, &item));
         if !holds.is_empty() {
             return hold(&item, &project, holds, "", &looked.print).map_err(trouble("check"));
         }

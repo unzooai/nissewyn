@@ -54,6 +54,8 @@ export type DevProject = {
   hooks?: boolean;
   repairs?: number | null;
   most_files?: number | null;
+  most_lines?: number | null;
+  item_minutes?: number | null;
   skip_labels?: string;
   tokens_per_day?: number;
   item_tokens?: number;
@@ -179,6 +181,11 @@ export type DevItem = {
   tokens?: number;
   /** 值得知道，但不为它停下。 */
   warns?: DevNote[];
+  /** 没通过、自己改过几次；一共干了多少秒。 */
+  repairs?: number;
+  worked?: number;
+  /** 停下来时它自己说的：试过什么、卡在哪、要你定什么。 */
+  stuck?: { tried: string; on: string; decide: string };
 };
 
 export type DevStage = {
@@ -259,6 +266,7 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
       const empty = item.holds.some((hold) => hold.code === "no_change");
       // 等你同意计划的，还没有东西可推；用完了限额的，再开始就是。
       if (item.holds.some((hold) => hold.code === "plan")) return ["revise", "open", "dismiss"];
+      if (item.holds.some((hold) => hold.code === "time")) return ["start", "revise", "open", ...copy, "dismiss"];
       if (item.holds.some((hold) => hold.code === "budget" || hold.code === "rounds")) return ["start", "open", ...copy, "dismiss"];
       return empty ? ["open", "revise", "dismiss"] : ["revise", "push", "open", ...copy, "dismiss"];
     }
@@ -272,6 +280,35 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
     default:
       return [];
   }
+}
+
+/** 停下来等你的：试过什么、卡在哪、要你定什么。它自己说了就用它的话，没说就按记录说。 */
+export function decision(item: Pick<DevItem, "status" | "holds" | "error" | "repairs" | "worked" | "stuck">): { tried: string; on: string; decide: string } | null {
+  if (item.status !== "held" && item.status !== "failed") return null;
+  const codes = item.status === "failed" ? [item.error?.code ?? ""] : item.holds.map((hold) => hold.code);
+  // 等你看计划的，步骤就在下面。
+  if (codes.includes("plan") && item.status === "held") return null;
+  const minutes = Math.round((item.worked ?? 0) / 60);
+  // 太大的数是运行时的记号，不是次数。
+  const repairs = (item.repairs ?? 0) < 100 ? (item.repairs ?? 0) : 0;
+  const did = [minutes > 0 ? t("做了 {count} 分钟", { count: minutes }) : "", repairs > 0 ? t("没通过后自己改了 {count} 次", { count: repairs }) : ""].filter(Boolean);
+  const said = item.stuck;
+  return { tried: said?.tried || did.join(" · "), on: said?.on ?? "", decide: said?.decide || toDecide(codes) };
+}
+
+function toDecide(codes: string[]): string {
+  const has = (...any: string[]) => any.some((code) => codes.includes(code));
+  if (has("secret")) return t("看看里面是不是真的密钥。是就让它拿掉，不是再推送。");
+  if (has("cannot_run")) return "";
+  if (has("test", "gate", "hook", "step", "verify", "no_progress")) return t("告诉它换个什么办法，还是看过改动照样推送？");
+  if (has("review")) return t("挑出来的问题要不要改？要改就说一声，不用改就推送。");
+  if (has("many_files", "many_lines")) return t("看过改动就推送，还是让它拆小、先做一部分？");
+  if (has("pipeline")) return t("这些文件会影响构建和发布。看过没问题就推送。");
+  if (has("stray")) return t("这些文件要留吗？不要就让它删掉。");
+  if (has("time", "budget", "rounds")) return t("接着做，还是改小一点再做？");
+  if (has("no_change", "nothing_new")) return t("回答它，换个说法再试，还是不做了？");
+  if (has("agent", "interrupted", "stopped")) return t("再试一次，还是先不做？");
+  return "";
 }
 
 /** 停在人这里的。 */
@@ -430,6 +467,10 @@ export function devNoteText(note: DevNote): string {
       return detail ? t("像是包含密钥的文件：{detail}", { detail }) : t("改动里有像密钥的内容");
     case "many_files":
       return t("一次改了 {detail} 个文件", { detail });
+    case "many_lines":
+      return t("一次改了 {detail} 行", { detail });
+    case "time":
+      return t("做了 {detail} 分钟还没做完，先停下", { detail });
     case "plan":
       return detail ? t("没列出能用的步骤：{detail}", { detail }) : t("步骤列好了，看看要不要这样做");
     case "rounds":
