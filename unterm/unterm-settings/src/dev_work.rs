@@ -126,13 +126,19 @@ pub struct Project {
     /// requests here; the connected one when none is named.
     #[serde(default)]
     pub account: Option<String>,
-    /// After a scheduled collecting, see which issues the code already
-    /// settles: `tell` the person, `mark` them, or `close` the person's own.
-    /// Not at all when empty.
+    /// After collecting, see what the code already does: `tell` the person
+    /// (also when empty), `mark` the finished issues, `close` the person's
+    /// own, or `off`.
     #[serde(default)]
     pub tidy: String,
     #[serde(default)]
     pub tidied_at: Option<String>,
+    /// Something new came in: compare it with the code once it is sorted.
+    #[serde(default)]
+    pub tidy_after: bool,
+    /// It is time to start work, once that comparing is over.
+    #[serde(default)]
+    pub start_after: bool,
 }
 
 /// Starting work at set times, on what the person vouched for.
@@ -204,9 +210,27 @@ pub struct Item {
     /// Lower goes first in the queue.
     #[serde(default)]
     pub rank: i64,
-    /// listed | queued | working | checking | held | branch | pr | failed |
-    /// dismissed | done
+    /// listed | queued | working | checking | talking | held | branch | pr |
+    /// failed | dismissed | done
     pub status: String,
+    /// How it ended: closed (its issues were) | merged | found (the code did
+    /// it already).
+    #[serde(default)]
+    pub ended: String,
+    /// Developed together with the person, turn by turn: what it changed
+    /// leaves the copy when they say so, not when a turn ends.
+    #[serde(default)]
+    pub talk: bool,
+    /// The person went on to something else; what they say next is not for
+    /// this one.
+    #[serde(default)]
+    pub topic_over: bool,
+    /// Said while its agent was at work: handed over when the turn ends.
+    #[serde(default)]
+    pub more: String,
+    /// Files that differ from where the work started.
+    #[serde(default)]
+    pub changed: usize,
     pub at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -713,7 +737,7 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
         }
     }
     if let Some(tidy) = text("tidy") {
-        if !matches!(tidy, "" | "tell" | "mark" | "close") {
+        if !matches!(tidy, "" | "off" | "tell" | "mark" | "close") {
             bail!("tidy: {tidy}?");
         }
         project.tidy = tidy.into();
@@ -1022,7 +1046,8 @@ fn collect(id: &str) -> Result<()> {
     let account = project.account.as_deref();
     let mut login = None;
     let mut trusted: Vec<(Report, bool, &'static str)> = Vec::new();
-    let mut open: Option<HashSet<String>> = None;
+    // Issues in the list, by key: open now, and known to be closed.
+    let (mut open, mut closed): (HashSet<String>, HashSet<String>) = Default::default();
     let gathered = (|| -> Result<(Vec<Report>, Vec<Pull>, Vec<(String, bool)>), Note> {
         if super::connectors::is_on("github") {
             // Not every kind of key may ask; then nothing counts as theirs.
@@ -1034,10 +1059,23 @@ fn collect(id: &str) -> Result<()> {
             &format!("/repos/{repo}/issues?state=open&sort=created&direction=desc&per_page=100"),
             None,
         )?;
-        // All of them fit on the page: whatever is not here is closed.
-        open = listed.as_array().filter(|l| l.len() < 100).map(|l| {
-            l.iter().filter_map(|i| i.get("number")?.as_u64()).map(|n| format!("issue-{n}")).collect()
-        });
+        let page = listed.as_array().map(Vec::as_slice).unwrap_or_default();
+        open = page.iter().filter_map(|i| i.get("number")?.as_u64()).map(|n| format!("issue-{n}")).collect();
+        // Issues waiting in the list that are not on the page: all the open
+        // ones fit on it, or GitHub is asked about each.
+        let gone: HashSet<&String> = book
+            .items
+            .iter()
+            .filter(|i| i.project == id && i.status == "listed")
+            .flat_map(|i| &i.sources)
+            .filter(|s| s.starts_with("issue-") && !open.contains(*s))
+            .collect();
+        for key in gone.into_iter().take(50) {
+            let path = format!("/repos/{repo}/issues/{}", &key["issue-".len()..]);
+            if page.len() < 100 || github(account, reqwest::Method::GET, &path, None).is_ok_and(|i| text_of(&i, "state") == "closed") {
+                closed.insert(key.clone());
+            }
+        }
         let known: HashSet<&str> = book.reports.iter().filter(|r| r.project == id).map(|r| r.key.as_str()).collect();
         let (mut reports, mut pulls) = (Vec::new(), Vec::new());
         for raw in listed.as_array().into_iter().flatten() {
@@ -1115,7 +1153,7 @@ fn collect(id: &str) -> Result<()> {
             });
         }
         let mut ended = Vec::new();
-        for item in book.items.iter().filter(|i| i.project == id && i.status == "pr") {
+        for item in book.items.iter().filter(|i| i.project == id && (i.status == "pr" || (i.status == "talking" && i.pr.is_some() && untouched(i)))) {
             let Some(number) = item.pr else { continue };
             if pulls.iter().any(|p| p.number == number) {
                 continue;
@@ -1141,9 +1179,8 @@ fn collect(id: &str) -> Result<()> {
         project.pulls = pulls;
         project.reading_failed = false;
         project.login = login;
-        if let Some(open) = &open {
-            tidy::settle(book, id, |source| source.starts_with("issue-") && !open.contains(source));
-        }
+        tidy::settle(book, id, |source| closed.contains(source));
+        tidy::reopen(book, id, &open);
         for (report, mine, kind) in trusted {
             take_vouched(book, id, report, mine, kind);
         }
@@ -1161,6 +1198,7 @@ fn collect(id: &str) -> Result<()> {
         for (item_id, merged) in ended {
             let item = book.item_mut(&item_id)?;
             item.status = if merged { "done".into() } else { "dismissed".into() };
+            item.ended = if merged { "merged".into() } else { String::new() };
             item.updated_at = now();
             done.push(item.clone());
         }
@@ -1170,6 +1208,12 @@ fn collect(id: &str) -> Result<()> {
         clear_worktree(Some(&project), item);
     }
     Ok(())
+}
+
+/// Nothing in the copy that is not in what was pushed from it.
+fn untouched(item: &Item) -> bool {
+    let dir = Path::new(&item.worktree);
+    git(dir, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty()) && git(dir, &["rev-parse", "HEAD"]).is_ok_and(|h| h == item.head)
 }
 
 // ---- reading the reports -------------------------------------------------
@@ -1353,7 +1397,7 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
         return Ok(());
     }
     let open: Vec<&Item> =
-        book.items.iter().filter(|i| i.project == id && !matches!(i.status.as_str(), "done" | "dismissed")).collect();
+        book.items.iter().filter(|i| i.project == id && !i.talk && !matches!(i.status.as_str(), "done" | "dismissed")).collect();
     let prompt = reading_prompt(project, &unread, &open);
     let keys: Vec<String> = unread.iter().map(|r| r.key.clone()).collect();
     let dir = state("dev/reading")?;
@@ -1379,9 +1423,10 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
 // ---- doing an item -------------------------------------------------------
 
 /// Which queued items start now: under both limits, the project with the
-/// least under way first, then the longest waiting.
+/// least under way first, then the longest waiting. What the person is
+/// talking about does not wait for other work, nor count against it.
 fn to_start(book: &Book) -> Vec<String> {
-    let under_way = |i: &&Item| matches!(i.status.as_str(), "working" | "checking");
+    let under_way = |i: &&Item| !i.talk && matches!(i.status.as_str(), "working" | "checking");
     let mut total = book.items.iter().filter(under_way).count();
     let mut each: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for item in book.items.iter().filter(under_way) {
@@ -1392,8 +1437,9 @@ fn to_start(book: &Book) -> Vec<String> {
         .iter()
         .filter(|i| i.status == "queued" && book.projects.iter().any(|p| p.id == i.project && !p.preparing))
         .collect();
+    let mut out: Vec<String> = waiting.iter().filter(|i| i.talk).map(|i| i.id.clone()).collect();
+    waiting.retain(|i| !i.talk);
     waiting.sort_by(|a, b| (a.rank, &a.updated_at).cmp(&(b.rank, &b.updated_at)));
-    let mut out = Vec::new();
     while total < book.max_running.max(1) {
         let next = waiting
             .iter()
@@ -1438,6 +1484,27 @@ fn queue(item: &mut Item) {
     item.rank = 0;
     item.attempts = 0;
     item.error = None;
+    item.updated_at = now();
+}
+
+/// Something more from the person about an item in hand: now when its agent
+/// rests, otherwise when the turn it is on ends.
+fn tell(item: &mut Item, words: &str) {
+    let add = |to: &mut String| {
+        if !to.is_empty() {
+            to.push_str("\n\n");
+        }
+        to.push_str(words);
+    };
+    match item.status.as_str() {
+        "working" | "checking" => add(&mut item.more),
+        "queued" => add(&mut item.say),
+        _ => {
+            queue(item);
+            item.say = words.into();
+            item.push_anyway = false;
+        }
+    }
     item.updated_at = now();
 }
 
@@ -1564,11 +1631,18 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         .map_err(failed("start"))?;
         (item.worktree, item.branch, item.base_commit) = (dir, branch, commit);
     }
-    let follow_up = !fresh && !item.say.is_empty();
+    if item.talk && !fresh {
+        if let Err(e) = bring_up_to_date(&project, &mut item) {
+            log::warn!("dev work: the copy for {id} stays where it was: {e:#}");
+        }
+    }
+    // One that never got a word in has no conversation to go on with.
+    let follow_up = !fresh && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let first = || if item.talk { talk::develop_prompt(&project, &item) } else { work_prompt(&project, &item) };
     let prompt = match (follow_up, item.say.is_empty()) {
         (true, _) => item.say.clone(),
-        (false, true) => work_prompt(&project, &item),
-        (false, false) => format!("{}\n\nAlso:\n{}", work_prompt(&project, &item), item.say),
+        (false, true) => first(),
+        (false, false) => format!("{}\n\nAlso:\n{}", first(), item.say),
     };
     let task = DevTask {
         id: item_task(id),
@@ -1585,6 +1659,29 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     Ok(())
 }
 
+/// A conversation goes on for days: while nothing is changed in its copy, the
+/// copy follows the project.
+fn bring_up_to_date(project: &Project, item: &mut Item) -> Result<()> {
+    let dir = Path::new(&item.worktree);
+    if !git(dir, &["status", "--porcelain"])?.is_empty() || git(dir, &["rev-parse", "HEAD"])? != item.base_commit {
+        return Ok(());
+    }
+    let commit = newest_base(project)?;
+    if commit != item.base_commit {
+        git(dir, &["reset", "--hard", &commit])?;
+        update_item(&item.id, |i| (i.base_commit, i.head) = (commit.clone(), commit.clone()))?;
+        item.base_commit = commit;
+    }
+    Ok(())
+}
+
+/// How many files differ from where the work started, new ones included.
+fn changed_files(item: &Item) -> usize {
+    let dir = Path::new(&item.worktree);
+    let count = |args: &[&str]| git(dir, args).map(|t| t.lines().filter(|l| !l.is_empty()).count()).unwrap_or(0);
+    count(&["diff", "--name-only", "--no-renames", &item.base_commit]) + count(&["ls-files", "--others", "--exclude-standard"])
+}
+
 /// Look in on an item whose agent is at work.
 fn follow_work(id: &str) -> Result<()> {
     let turn = console_tasks::latest_turn(&item_task(id)).ok().flatten();
@@ -1594,41 +1691,72 @@ fn follow_work(id: &str) -> Result<()> {
             i.error = Some(note("gone", ""));
         });
     };
-    let reply = clip(&text_of(&turn, "reply"), 20_000);
-    match text_of(&turn, "state").as_str() {
-        "pending" | "running" => Ok(()),
-        "succeeded" => update_item(id, |i| {
-            i.status = "checking".into();
-            i.reply = reply;
-            i.say.clear();
-            i.attempts = 0;
-        }),
-        "interrupted" => update_item(id, |i| {
+    let ended = text_of(&turn, "state");
+    if matches!(ended.as_str(), "pending" | "running") {
+        return Ok(());
+    }
+    let item = read()?.item(id)?.clone();
+    turn_over(&item, &ended, &text_of(&turn, "reply"), text_of(&turn, "error"))
+}
+
+/// An agent's turn has ended, one way or another.
+fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()> {
+    let reply = clip(reply, 20_000);
+    let changed = changed_files(item);
+    change(|b| {
+        let i = b.item_mut(&item.id)?;
+        if i.status != "working" {
+            return Ok(());
+        }
+        i.updated_at = now();
+        i.changed = changed;
+        if ended == "interrupted" {
             // The service went away under it, which is not the agent's
             // doing. Carried on, but not for ever.
             i.attempts += 1;
             if i.attempts < 3 {
                 i.status = "queued".into();
+                let words = std::mem::take(&mut i.more);
+                let before = if i.talk { std::mem::take(&mut i.say) } else { String::new() };
                 i.say = "You were cut off in the middle of this. Look at what is already done in your folder, and finish it.".into();
-            } else {
-                i.status = "failed".into();
-                i.error = Some(note("interrupted", ""));
+                for words in [before, words].iter().filter(|w| !w.is_empty()) {
+                    tell(i, words);
+                }
+                return Ok(());
             }
-        }),
-        "cancelled" => update_item(id, |i| {
-            i.status = "failed".into();
-            i.reply = reply;
-            i.error = Some(note("stopped", ""));
-        }),
-        _ => {
-            let why = text_of(&turn, "error");
-            update_item(id, |i| {
-                i.status = "failed".into();
-                i.reply = reply;
-                i.error = Some(note("agent", why));
-            })
         }
-    }
+        i.reply = if reply.is_empty() { std::mem::take(&mut i.reply) } else { reply.clone() };
+        (i.status, i.error) = match ended {
+            "succeeded" => {
+                i.say.clear();
+                i.attempts = 0;
+                (if i.talk { "talking" } else { "checking" }.into(), None)
+            }
+            "interrupted" => ("failed".into(), Some(note("interrupted", ""))),
+            "cancelled" => (if i.talk { "talking" } else { "failed" }.into(), Some(note("stopped", ""))),
+            _ => ("failed".into(), Some(note("agent", error))),
+        };
+        let said = i.talk.then(|| talk::Said {
+            id: short_id(),
+            project: i.project.clone(),
+            at: now(),
+            text: reply,
+            item: i.id.clone(),
+            changed,
+            error: i.error.clone(),
+            ..talk::Said::default()
+        });
+        // Said in the meantime: goes before anything is committed.
+        if ended == "succeeded" && !i.more.is_empty() {
+            let more = std::mem::take(&mut i.more);
+            i.status = "talking".into();
+            tell(i, &more);
+        }
+        if let Some(said) = said {
+            talk::push(b, said);
+        }
+        Ok(())
+    })
 }
 
 // ---- after the agent -----------------------------------------------------
@@ -1770,7 +1898,10 @@ fn check_and_push(id: &str) -> Result<(), Note> {
         .map_err(failed("push"))
     };
     let Some(repo) = &project.repo else { return pushed(String::new(), None) };
-    if item.pr.is_some() {
+    let over = |n: u64| {
+        github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls/{n}"), None).is_ok_and(|p| text_of(&p, "state") == "closed")
+    };
+    if item.pr.is_some_and(|n| !over(n)) {
         // The new commits are on it already.
         return update_item(id, |i| {
             i.status = "pr".into();
@@ -1837,8 +1968,9 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             // Collected first, for what was written or labelled since.
             work_now(&id);
         } else if due {
-            collect_then_tidy(&id);
+            collect_now(&id);
         }
+        next_after_collecting(project)?;
         if book.findings.iter().any(|f| f.project == id && tidy::under_way(f)) {
             let (handler, id) = (Arc::clone(handler), id.clone());
             // Searching a large project takes a moment.
@@ -1857,6 +1989,14 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     }
     for item in &book.items {
         let id = item.id.clone();
+        if !item.more.is_empty() && RESTING.contains(&item.status.as_str()) {
+            // Said while it was being committed.
+            update_item(&id, |i| {
+                let more = std::mem::take(&mut i.more);
+                tell(i, &more);
+            })?;
+            continue;
+        }
         match item.status.as_str() {
             "working" if !is_busy(&format!("start:{id}")) => follow_work(&id)?,
             "checking" => {
@@ -1897,60 +2037,81 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     Ok(())
 }
 
+/// Collect; what came in is sorted, and then compared with the code.
 fn collect_now(id: &str) -> bool {
     let id = id.to_string();
     in_background(format!("collect:{id}"), move || {
         if let Err(e) = collect(&id) {
             log::warn!("dev work: collecting for {id}: {e:#}");
         }
-    })
-}
-
-fn tidy_unasked(id: &str) {
-    if read().is_ok_and(|b| b.project(id).is_ok_and(|p| !p.tidy.is_empty() && p.repo.is_some())) {
-        if let Err(e) = tidy::survey(id, false) {
-            log::warn!("dev work: looking over {id}: {e:#}");
-        }
-    }
-}
-
-/// On schedule: collect, then see what is already done.
-fn collect_then_tidy(id: &str) -> bool {
-    let id = id.to_string();
-    in_background(format!("collect:{id}"), move || {
-        if let Err(e) = collect(&id) {
-            log::warn!("dev work: collecting for {id}: {e:#}");
-        }
-        tidy_unasked(&id);
+        let _ = change(|b| {
+            b.project_mut(&id)?.tidy_after = true;
+            Ok(())
+        });
     })
 }
 
 /// The person asks what is already done.
 fn tidy_now(id: &str) -> Result<bool> {
-    if read()?.project(id)?.repo.is_none() {
-        bail!("this project is not on GitHub");
-    }
-    let id = id.to_string();
-    Ok(in_background(format!("tidy:{id}"), move || {
-        if let Err(e) = tidy::survey(&id, true) {
-            log::warn!("dev work: looking over {id}: {e:#}");
-        }
-    }))
+    read()?.project(id)?;
+    Ok(survey_now(id, true))
 }
 
-/// Collect, then start what the schedule may.
-fn work_now(id: &str) -> bool {
+fn survey_now(id: &str, asked: bool) -> bool {
     let id = id.to_string();
-    in_background(format!("collect:{id}"), move || {
-        // Out of reach of GitHub, what is already marked can still be done.
-        if let Err(e) = collect(&id) {
-            log::warn!("dev work: collecting for {id}: {e:#}");
+    in_background(format!("tidy:{id}"), move || {
+        if let Err(e) = tidy::survey(&id, asked) {
+            log::warn!("dev work: looking over {id}: {e:#}");
         }
-        if let Err(e) = change(|b| start_ready(b, &id)) {
-            log::warn!("dev work: starting for {id}: {e:#}");
-        }
-        tidy_unasked(&id);
     })
+}
+
+/// Collect, then start what the schedule may, once it is known which of it
+/// the code already does.
+fn work_now(id: &str) -> bool {
+    let marked = change(|b| {
+        let project = b.project_mut(id)?;
+        project.start_after = true;
+        if let Some(auto) = &mut project.auto {
+            auto.last = Some(now());
+        }
+        Ok(())
+    });
+    if let Err(e) = marked {
+        log::warn!("dev work: starting for {id}: {e:#}");
+        return false;
+    }
+    collect_now(id)
+}
+
+/// The steps after a collecting, each when the one before is over: sorting
+/// (elsewhere), comparing with the code, starting work.
+fn next_after_collecting(project: &Project) -> Result<()> {
+    let id = &project.id;
+    if !(project.tidy_after || project.start_after) || is_busy(&format!("collect:{id}")) || is_busy(&format!("tidy:{id}")) {
+        return Ok(());
+    }
+    let compare = change(|b| {
+        let unread = b.reports.iter().any(|r| r.project == *id && !r.read);
+        let judging = b.findings.iter().any(|f| f.project == *id && tidy::under_way(f));
+        let p = b.project_mut(id)?;
+        // Sorting that failed waits for the person; this does not.
+        if !p.reading.is_empty() || (unread && !p.reading_failed) {
+            return Ok(false);
+        }
+        if std::mem::take(&mut p.tidy_after) {
+            return Ok(p.tidy != "off");
+        }
+        if p.start_after && !judging {
+            p.start_after = false;
+            start_ready(b, id)?;
+        }
+        Ok(false)
+    })?;
+    if compare {
+        survey_now(id, false);
+    }
+    Ok(())
 }
 
 /// Start looking after the projects. Once per process.
@@ -1979,7 +2140,7 @@ pub fn start(handler: Arc<McpHandler>) {
 /// Whether something here needs the runtime with no window open.
 pub fn has_work() -> bool {
     read().is_ok_and(|b| {
-        b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || !p.reading.is_empty())
+        b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || !p.reading.is_empty())
             || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking"))
             || b.talk.iter().any(talk::Said::unanswered)
             || b.findings.iter().any(tidy::under_way)
@@ -1987,6 +2148,9 @@ pub fn has_work() -> bool {
 }
 
 // ---- what the person does ------------------------------------------------
+
+/// Its agent is not at work, and there is a copy to go on with.
+const RESTING: &[&str] = &["talking", "held", "failed", "branch", "pr"];
 
 fn act(body: &Value) -> Result<()> {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1998,7 +2162,6 @@ fn act(body: &Value) -> Result<()> {
         }
         Ok(())
     };
-    const RESTING: &[&str] = &["held", "failed", "branch", "pr"];
     match action {
         "start" => change(|b| {
             let item = b.item_mut(id)?;
@@ -2022,7 +2185,7 @@ fn act(body: &Value) -> Result<()> {
         }),
         "save" => change(|b| {
             let item = b.item_mut(id)?;
-            allowed(item, &["listed", "queued", "failed"])?;
+            allowed(item, &["listed", "queued", "failed", "talking"])?;
             let title = said("title").split_whitespace().collect::<Vec<_>>().join(" ");
             if title.is_empty() {
                 bail!("a title is needed");
@@ -2039,10 +2202,10 @@ fn act(body: &Value) -> Result<()> {
             }
             change(|b| {
                 let item = b.item_mut(id)?;
-                allowed(item, RESTING)?;
-                queue(item);
-                item.say = words;
-                item.push_anyway = false;
+                if !matches!(item.status.as_str(), "queued" | "working" | "checking") {
+                    allowed(item, RESTING)?;
+                }
+                tell(item, &words);
                 Ok(())
             })
         }
@@ -2069,7 +2232,10 @@ fn act(body: &Value) -> Result<()> {
                 let item = b.item_mut(id)?;
                 allowed(item, &["queued", "working"])?;
                 let queued = item.status == "queued";
-                if queued {
+                if queued && item.talk {
+                    item.status = if item.worktree.is_empty() { "dismissed".into() } else { "talking".into() };
+                    item.say.clear();
+                } else if queued {
                     item.status = if item.worktree.is_empty() { "listed".into() } else { "failed".into() };
                     item.error = (item.status == "failed").then(|| note("stopped", ""));
                 }
@@ -2084,7 +2250,7 @@ fn act(body: &Value) -> Result<()> {
             let (project, item) = change(|b| {
                 let project = b.project(&b.item(id)?.project).ok().cloned();
                 let item = b.item_mut(id)?;
-                allowed(item, &["listed", "queued", "held", "failed", "branch", "pr"])?;
+                allowed(item, &["listed", "queued", "talking", "held", "failed", "branch", "pr"])?;
                 let before = item.clone();
                 item.status = "dismissed".into();
                 item.worktree.clear();
@@ -2129,7 +2295,9 @@ fn paste(body: &Value) -> Result<()> {
         bail!("too_long:{MAX_PASTE}");
     }
     change(|b| {
-        b.project_mut(project)?.reading_failed = false;
+        let p = b.project_mut(project)?;
+        p.reading_failed = false;
+        p.tidy_after = true;
         // Long chats in pieces, cut between lines where there are any.
         let mut pieces = vec![String::new()];
         for line in text.lines() {
@@ -2163,8 +2331,11 @@ fn difference(id: &str) -> Result<Value> {
     if item.worktree.is_empty() || !Path::new(&item.worktree).is_dir() {
         bail!("there is no working copy");
     }
+    let dir = Path::new(&item.worktree);
+    // New files are part of it: git shows them once it is told of them.
+    let _ = git(dir, &["add", "--intent-to-add", "--all"]);
     let text = git(
-        Path::new(&item.worktree),
+        dir,
         &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", &item.base_commit],
     )?;
     let max = 300_000;
@@ -2193,6 +2364,7 @@ fn view() -> Result<Value> {
         .map(|i| {
             let mut v = json!(i);
             v["task"] = json!(item_task(&i.id));
+            v["check"] = tidy::of_item(&book.findings, i);
             v["sources"] = i
                 .sources
                 .iter()
@@ -2258,6 +2430,7 @@ pub fn api(method: &str, path: &str, body: &Value) -> Response {
         ("POST", "/api/dev/finding") => tidy::act(body).map(done),
         ("POST", "/api/dev/paste") => paste(body).map(done),
         ("POST", "/api/dev/say") => talk::say(body).map(done),
+        ("POST", "/api/dev/topic") => talk::new_topic(body.get("project").and_then(Value::as_str).unwrap_or("")).map(done),
         ("POST", "/api/dev/say/decide") => talk::decide(body).map(done),
         ("POST", "/api/dev/item") => act(body).map(done),
         ("POST", "/api/dev/diff") => difference(id),
@@ -2776,7 +2949,8 @@ mod tests {
         let book = read().unwrap();
         assert_eq!(book.projects[0].error, None);
         let verdicts: Vec<(u64, &str, &str)> = book.findings.iter().map(|f| (f.number, f.verdict.as_str(), f.state.as_str())).collect();
-        assert_eq!(verdicts, [(11, "already_in", ""), (12, "conflict", ""), (5, "", "waiting")]);
+        assert_eq!(verdicts, [(11, "already_in", ""), (12, "conflict", ""), (5, "", "waiting"), (0, "", "waiting")]);
+        assert_eq!(book.findings[3].item, "issue-6", "its issue is not open: judged by itself");
         assert!(sh(&mine, &["for-each-ref", "refs/pull"]).is_empty(), "nothing left in the person's copy");
         tidy::survey(&p, true).unwrap();
         let again = read().unwrap();
@@ -2799,6 +2973,175 @@ mod tests {
         let book = read().unwrap();
         assert_eq!((issue(&book).decided.as_str(), book.item("issue-5").unwrap().status.as_str()), ("closed", "done"));
         assert!(said(&issue(&book).id, "close").is_err(), "once");
+    }
+
+    /// What came from a chat has no issue to close; it is compared all the same.
+    #[test]
+    fn what_the_code_already_does_does_not_wait_in_the_list() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        std::fs::write(mine.join("b.rs"), "fn export_as_csv() {}\n").unwrap();
+        sh(&mine, &["add", "-A"]);
+        sh(&mine, &["commit", "-q", "-m", "export"]);
+        sh(&mine, &["push", "-q", "origin", "main"]);
+        let p = add_project(&json!({"path": mine.display().to_string(),
+            "auto": {"schedule": {"kind": "every", "minutes": 60}, "label": "", "most": 5}}))
+        .unwrap();
+        let id = listed(&p);
+        change(|b| {
+            b.item_mut(&id)?.ready = true;
+            let project = b.project_mut(&p)?;
+            (project.repo, project.tidy_after, project.start_after) = (None, true, true);
+            Ok(())
+        })
+        .unwrap();
+        let next = || {
+            let project = read().unwrap().project(&p).unwrap().clone();
+            next_after_collecting(&project).unwrap();
+            while is_busy(&format!("tidy:{p}")) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            read().unwrap()
+        };
+        let book = next();
+        assert_eq!((book.findings.len(), book.findings[0].state.as_str(), book.projects[0].tidy_after), (1, "waiting", false));
+        let book = next();
+        assert_eq!((book.item(&id).unwrap().status.as_str(), book.projects[0].start_after), ("listed", true), "not started before it is judged");
+        assert_eq!(view().unwrap()["items"][0]["check"]["state"], "waiting");
+        let mut f = book.findings[0].clone();
+        tidy::weigh(&book.projects[0], &mut f, tidy::answered(r#"{"verdict":"done","points":[{"what":"csv","met":true,"file":"b.rs","quote":"fn export_as_csv() {}"}]}"#).unwrap());
+        let (finding, seen) = (f.id.clone(), f.seen.clone());
+        change(|b| {
+            b.findings = vec![f];
+            Ok(())
+        })
+        .unwrap();
+        let book = next();
+        assert_eq!((book.item(&id).unwrap().status.as_str(), book.projects[0].start_after), ("listed", false), "done already: not started");
+        assert_eq!(view().unwrap()["items"][0]["check"]["verdict"], "done");
+
+        // Nothing moved: not judged again. Other words: judged again.
+        tidy::survey(&p, true).unwrap();
+        assert_eq!(read().unwrap().findings[0].id, finding);
+        act(&json!({"id": id, "action": "save", "title": "Fix it", "brief": "and in blue"})).unwrap();
+        tidy::survey(&p, false).unwrap();
+        let again = read().unwrap().findings[0].clone();
+        assert!(again.id != finding && again.seen != seen && again.state == "waiting");
+        change(|b| {
+            (b.findings[0].state, b.findings[0].verdict) = (String::new(), "done".into());
+            Ok(())
+        })
+        .unwrap();
+        tidy::act(&json!({"id": again.id, "action": "close"})).unwrap();
+        let book = read().unwrap();
+        let item = book.item(&id).unwrap();
+        assert_eq!((item.status.as_str(), item.ended.as_str(), book.findings.len()), ("done", "found", 0));
+    }
+
+    #[test]
+    fn an_issue_opened_again_comes_back() {
+        let mut book = Book::default();
+        for (id, source) in [("a", "issue-1"), ("b", "issue-2"), ("c", "paste-1")] {
+            book.items.push(Item { id: id.into(), project: "p".into(), sources: vec![source.into()], status: "listed".into(), ..Item::default() });
+        }
+        tidy::settle(&mut book, "p", |s| s.starts_with("issue-"));
+        let status = |b: &Book| b.items.iter().map(|i| i.status.clone()).collect::<Vec<_>>();
+        assert_eq!(status(&book), ["done", "done", "listed"]);
+        tidy::reopen(&mut book, "p", &HashSet::from(["issue-2".to_string()]));
+        assert_eq!(status(&book), ["done", "listed", "listed"]);
+    }
+
+    /// Asked, answered, said more in the middle of it, changed, delivered.
+    #[test]
+    fn the_person_and_the_developer_go_back_and_forth() {
+        let (_env, root) = isolated();
+        let (origin, mine) = repositories(root.path());
+        let p = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let develop = r#"{"reply":"","actions":[{"do":"develop"}]}"#;
+        let say = |words: &str| {
+            talk::say(&json!({"project": p, "text": words})).unwrap();
+            let said = read().unwrap().talk.iter().rfind(|t| t.mine).unwrap().clone();
+            talk::take(&said, talk::understood(develop).unwrap()).unwrap();
+            read().unwrap().items.last().unwrap().clone()
+        };
+        let item = say("why is a.txt like this");
+        assert_eq!((item.talk, item.status.as_str(), item.brief.as_str()), (true, "queued", "why is a.txt like this"));
+        // Other work under way does not hold it up.
+        change(|b| {
+            for n in 0..3 {
+                b.items.insert(0, Item { id: format!("w{n}"), project: p.clone(), status: "working".into(), ..Item::default() });
+            }
+            assert_eq!(to_start(b), [item.id.clone()]);
+            b.items.retain(|i| i.talk);
+            Ok(())
+        })
+        .unwrap();
+        let (dir, branch, commit) = make_worktree(read().unwrap().project(&p).unwrap(), &item).unwrap();
+        let working = || {
+            update_item(&item.id, |i| i.status = "working".into()).unwrap();
+        };
+        update_item(&item.id, |i| (i.worktree, i.branch, i.base_commit, i.head) = (dir.clone(), branch, commit.clone(), commit)).unwrap();
+        working();
+        let now_it_is = || read().unwrap().item(&item.id).unwrap().clone();
+        assert_eq!(say("and look at b too").more, "and look at b too");
+        turn_over(&now_it_is(), "succeeded", "because", String::new()).unwrap();
+        let i = now_it_is();
+        assert_eq!((i.status.as_str(), i.say.as_str(), i.more.as_str()), ("queued", "and look at b too", ""), "said in the middle: goes on with it");
+        let last = read().unwrap().talk.last().unwrap().clone();
+        assert_eq!((last.text.as_str(), last.item.as_str(), last.changed), ("because", item.id.as_str(), 0));
+
+        // While nothing is changed in the copy, it follows the project.
+        std::fs::write(mine.join("later.txt"), "x\n").unwrap();
+        sh(&mine, &["add", "-A"]);
+        sh(&mine, &["commit", "-q", "-m", "later"]);
+        sh(&mine, &["push", "-q", "origin", "main"]);
+        let mut i = now_it_is();
+        let project = read().unwrap().project(&p).unwrap().clone();
+        bring_up_to_date(&project, &mut i).unwrap();
+        assert!(Path::new(&dir).join("later.txt").exists() && now_it_is().base_commit == i.base_commit);
+        std::fs::write(Path::new(&dir).join("a.txt"), "two\n").unwrap();
+        std::fs::write(Path::new(&dir).join("new.txt"), "n\n").unwrap();
+        bring_up_to_date(&project, &mut i).unwrap();
+        assert_eq!(std::fs::read_to_string(Path::new(&dir).join("a.txt")).unwrap(), "two\n", "work in it is never touched");
+        working();
+        turn_over(&now_it_is(), "succeeded", "changed it", String::new()).unwrap();
+        let i = now_it_is();
+        assert_eq!((i.status.as_str(), i.changed), ("talking", 2));
+        assert!(!sh(&origin, &["branch", "--list"]).contains(&i.branch), "nothing leaves before the person says so");
+
+        let diff = difference(&i.id).unwrap()["diff"].as_str().unwrap().to_string();
+        assert!(diff.contains("+two") && diff.contains("+n"), "a new file is shown too: {diff}");
+        assert_eq!(changed_files(&i), 2, "and still counted once");
+        act(&json!({"id": i.id, "action": "save", "title": "Two", "brief": "b"})).unwrap();
+        act(&json!({"id": i.id, "action": "check"})).unwrap();
+        let done = after(&i.id);
+        assert_eq!((done.status.as_str(), done.pushed), ("branch", true));
+        assert_eq!(sh(&origin, &["log", "-1", "--format=%s", &done.branch]), "Two");
+        // Said after that: the same conversation; then another one.
+        let again = say("one more thing");
+        assert_eq!((again.id.as_str(), again.status.as_str(), again.say.as_str()), (item.id.as_str(), "queued", "one more thing"));
+        talk::new_topic(&p).unwrap();
+        assert_ne!(say("something else").id, item.id);
+        // Stopped by the person: rests, with what it did.
+        working();
+        turn_over(&now_it_is(), "cancelled", "", String::new()).unwrap();
+        assert_eq!(now_it_is().status, "talking");
+    }
+
+    #[test]
+    fn words_for_work_under_way_are_kept_for_its_agent() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let p = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let item = with_copy(&p);
+        update_item(&item.id, |i| i.status = "working".into()).unwrap();
+        for words in ["not in the header", "and add a test"] {
+            act(&json!({"id": item.id, "action": "revise", "say": words})).unwrap();
+        }
+        turn_over(&read().unwrap().item(&item.id).unwrap().clone(), "succeeded", "ok", String::new()).unwrap();
+        let i = read().unwrap().item(&item.id).unwrap().clone();
+        assert_eq!((i.status.as_str(), i.say.as_str()), ("queued", "not in the header\n\nand add a test"), "before anything is pushed");
+        assert!(read().unwrap().talk.is_empty(), "not part of the conversation");
     }
 
     #[test]

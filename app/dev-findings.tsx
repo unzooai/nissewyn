@@ -10,13 +10,12 @@ type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
 type Props = { project: DevProject; findings: DevFinding[]; runtime: Pick<RuntimeTaskPort, "devPost">; busy: boolean; act: Act };
 
 /**
- * 可以收尾的：代码里已经做完的 Issue、不用再留的 PR。
+ * 可以收尾的：代码里已经做完的 Issue 和清单里的事、不用再留的 PR。
  *
- * 每个 Issue 都列出对照到了哪一行；关闭之前先看到要留的话，能改。
+ * 每一个都列出对照到了哪一行；关闭 Issue 之前先看到要留的话，能改。
  */
 export function DevFindings({ project, findings, runtime, busy, act }: Props) {
   const [showRest, setShowRest] = useState(false);
-  if (!project.repo) return null;
   const groups = groupFindings(findings);
   const looking = project.tidying || groups.looking.length > 0;
   const card = (finding: DevFinding) => (
@@ -35,12 +34,12 @@ export function DevFindings({ project, findings, runtime, busy, act }: Props) {
             onClick={() => void act(() => runtime.devPost("tidy", { id: project.id }), t("开始检查了，有结果会列在这里"))}
           >
             <SearchCheck size={14} aria-hidden="true" />
-            {t("检查 Issue 和 PR")}
+            {t("对照代码检查")}
           </button>
         </h3>
         {looking ? (
           <p className="dev-notice" aria-live="polite">
-            {groups.looking.length > 0 ? t("正在对照代码，还有 {count} 个 Issue", { count: groups.looking.length }) : t("正在读 GitHub 上开着的 Issue 和 PR…")}
+            {groups.looking.length > 0 ? t("正在对照代码，还有 {count} 个", { count: groups.looking.length }) : t("正在取最新的代码…")}
           </p>
         ) : null}
         {groups.ready.map(card)}
@@ -48,7 +47,7 @@ export function DevFindings({ project, findings, runtime, busy, act }: Props) {
           <p className="plugins-empty">
             {project.tidied_at
               ? t("没有可以收尾的。")
-              : t("对照最新代码，找出已经做完的 Issue、不用再留的 PR。关不关由你定。")}
+              : t("每次收集后，会拿清单和开着的 Issue 对照最新代码，已经做完的列在这里，由你定。")}
           </p>
         ) : null}
         {groups.rest.length > 0 ? (
@@ -66,23 +65,22 @@ function FindingCard({ project, finding, runtime, busy, act }: Omit<Props, "find
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState<string | null>(null);
   const issue = finding.kind === "issue";
+  const item = finding.kind === "item";
   const settled = finding.decided === "closed" || finding.decided === "keep";
   const send = (action: "close" | "mark" | "keep", done: string, more: Record<string, unknown> = {}) =>
     act(() => runtime.devPost("finding", { id: finding.id, action, ...more }), done);
-  const code = `https://github.com/${project.repo}/blob/${finding.commit}/`;
+  const code = project.repo ? `https://github.com/${project.repo}/blob/${finding.commit}/` : null;
 
   return (
     <article className="dev-item">
       <div className="dev-item-head">
         <button type="button" className="dev-item-title" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className={`dev-kind${issue ? "" : " is-request"}`}>{issue ? "Issue" : "PR"}</span>
-          <strong>
-            #{finding.number} {finding.title}
-          </strong>
+          <span className={`dev-kind${issue ? "" : " is-request"}`}>{item ? t("清单") : issue ? "Issue" : "PR"}</span>
+          <strong>{item ? finding.title : `#${finding.number} ${finding.title}`}</strong>
         </button>
         <span className="dev-item-status">{findingText(finding)}</span>
       </div>
-      {open && issue ? (
+      {open && (issue || item) ? (
         <div className="dev-item-body">
           {finding.why ? <p className="dev-brief">{finding.why}</p> : null}
           <ul className="dev-points">
@@ -91,7 +89,11 @@ function FindingCard({ project, finding, runtime, busy, act }: Omit<Props, "find
                 <span>
                   {point.met ? t("有了") : t("没找到")}：{point.what}
                 </span>
-                {point.met ? (
+                {point.met && !code ? (
+                  <code>
+                    {point.file}:{point.line}
+                  </code>
+                ) : point.met ? (
                   <a href={`${code}${point.file.split("/").map(encodeURIComponent).join("/")}#L${point.line}`} target="_blank" rel="noreferrer">
                     {point.file}:{point.line}
                   </a>
@@ -124,11 +126,24 @@ function FindingCard({ project, finding, runtime, busy, act }: Omit<Props, "find
         </form>
       ) : (
         <div className="dev-row dev-item-actions">
-          <a className="dev-button" href={finding.url} target="_blank" rel="noreferrer">
-            <ExternalLink size={13} aria-hidden="true" />
-            {t("在 GitHub 上看")}
-          </a>
-          {settled ? null : (
+          {item ? null : (
+            <a className="dev-button" href={finding.url} target="_blank" rel="noreferrer">
+              <ExternalLink size={13} aria-hidden="true" />
+              {t("在 GitHub 上看")}
+            </a>
+          )}
+          {settled ? null : item ? (
+            finding.verdict === "done" ? (
+              <>
+                <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("close", t("好，算做完了"))}>
+                  {t("确实做完了")}
+                </button>
+                <button type="button" className="dev-button" disabled={busy} onClick={() => void send("keep", t("放回待选了"))}>
+                  {t("还没有，放回待选")}
+                </button>
+              </>
+            ) : null
+          ) : (
             <>
               <button type="button" className="dev-button" disabled={busy} onClick={() => setComment(finding.comment)}>
                 {t("关闭…")}

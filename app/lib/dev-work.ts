@@ -39,20 +39,23 @@ export type DevProject = {
   login: string | null;
   /** 用 gh 的哪个账号；没有就是连接的那个。 */
   account: string | null;
-  /** 每次自动收集后，对照代码看哪些 Issue 做完了：不看、告诉我、打标签、关闭。 */
+  /** 每次收集后，对照代码看哪些已经做完了：告诉我、打标签、关闭、不看。 */
   tidy: DevTidy;
   tidied_at: string | null;
   /** 正在看 GitHub 上有哪些开着。 */
   tidying: boolean;
 };
 
-export type DevTidy = "" | "tell" | "mark" | "close";
+/** 空的和 tell 一样：以前的项目没有选过。 */
+export type DevTidy = "" | "off" | "tell" | "mark" | "close";
 
-/** 一个开着的 Issue 或 PR，对照代码的结果。 */
+/** 一个开着的 Issue、PR，或清单里的一项，对照代码的结果。 */
 export type DevFinding = {
   id: string;
   project: string;
-  kind: "issue" | "pull";
+  /** item：清单里的一项，自己没有对应的 Issue。 */
+  kind: "issue" | "pull" | "item";
+  item: string;
   number: number;
   title: string;
   url: string;
@@ -79,6 +82,10 @@ export type DevSaid = {
   state: "" | "waiting" | "asked" | "failed";
   error: DevNote | null;
   did: DevDid[];
+  /** 开发智能体说的：属于哪一项的对话；空的就不是。 */
+  item: string;
+  /** 说完时副本里改了几个文件。 */
+  changed: number;
 };
 
 export type DevDid = {
@@ -95,6 +102,8 @@ export type DevItemStatus =
   | "queued"
   | "working"
   | "checking"
+  /** 和你一起开发的：说完一轮，等你下一句。 */
+  | "talking"
   | "held"
   | "branch"
   | "pr"
@@ -129,6 +138,17 @@ export type DevItem = {
   url: string;
   /** 它在“任务”里的那段对话。 */
   task: string;
+  /** 怎么结束的：Issue 关了、PR 合并了、代码里本来就有。 */
+  ended: "" | "closed" | "merged" | "found";
+  /** 和你一起开发的那种；说到别的去了就算说完。 */
+  talk: boolean;
+  topic_over: boolean;
+  /** 它做事时你插的话，做完手上这一轮就交给它。 */
+  more: string;
+  /** 副本里改了几个文件。 */
+  changed: number;
+  /** 对照代码的结果；没对照过、不在待选里的没有。 */
+  check: { state: "" | "waiting" | "asked"; verdict: DevFinding["verdict"]; met: number; all: number } | null;
   /** 智能体正等人批准一步。 */
   waiting?: boolean;
 };
@@ -167,7 +187,9 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
     case "queued":
       return ["first", "save", "stop", "dismiss"];
     case "working":
-      return ["open", "stop"];
+      return ["revise", "open", "stop"];
+    case "talking":
+      return ["revise", "save", ...copy, "open", "dismiss"];
     case "checking":
       return ["open"];
     case "held": {
@@ -197,12 +219,27 @@ export function groupItems(items: DevItem[]) {
   const newest = (a: DevItem, b: DevItem) => b.updated_at.localeCompare(a.updated_at);
   return {
     attention: items.filter(needsYou).sort(newest),
-    // 紧急的在前，其余按进来的顺序。
-    listed: is("listed").sort((a, b) => Number(b.urgent) - Number(a.urgent)),
-    active: is("queued", "working", "checking").filter((item) => !needsYou(item)),
+    // 代码里已经有了的，列在「可以收尾的」里。紧急的在前，其余按进来的顺序。
+    listed: is("listed").filter((item) => item.check?.verdict !== "done").sort((a, b) => Number(b.urgent) - Number(a.urgent)),
+    active: is("queued", "working", "checking", "talking").filter((item) => !needsYou(item)),
     delivered: is("branch", "pr").sort(newest),
     ended: is("done", "dismissed").sort(newest),
   };
+}
+
+/** 正在和你一起开发的那一项：你说的话都交给它。 */
+export function currentTalk<T extends Pick<DevItem, "talk" | "topic_over" | "status">>(items: T[]): T | null {
+  return items.findLast((item) => item.talk && !item.topic_over && item.status !== "done" && item.status !== "dismissed") ?? null;
+}
+
+/** 待选的一项旁边写什么：对照代码的结果。没有就不写。 */
+export function checkText(check: DevItem["check"]): string {
+  if (!check) return "";
+  if (check.state) return t("正在对照代码");
+  if (check.verdict === "partly") return t("代码里有一部分（{met}/{all}）", { met: check.met, all: check.all });
+  if (check.verdict === "not_done") return t("代码里还没有");
+  if (check.verdict === "unsure") return t("看不出做没做");
+  return "";
 }
 
 /** 可以收尾的在前；其余的收着。 */
@@ -216,9 +253,9 @@ export function groupFindings(findings: DevFinding[]) {
   };
 }
 
-export function findingText(finding: Pick<DevFinding, "verdict" | "decided" | "why" | "points">): string {
+export function findingText(finding: Pick<DevFinding, "kind" | "verdict" | "decided" | "why" | "points">): string {
   if (finding.decided === "closed") return t("已关闭");
-  if (finding.decided === "keep") return t("你说先留着");
+  if (finding.decided === "keep") return finding.kind === "item" ? t("你说还要做") : t("你说先留着");
   if (finding.decided === "marked") return t("做完了，已打标签");
   switch (finding.verdict) {
     case "done":
@@ -244,7 +281,7 @@ export function findingText(finding: Pick<DevFinding, "verdict" | "decided" | "w
 export function didText(did: DevDid): string {
   const title = did.title;
   if (did.what === "check") {
-    return did.state === "refused" ? t("没能检查：{why}", { why: did.why }) : t("正在对照代码检查 Issue 和 PR，结果列在「可以收尾的」里");
+    return did.state === "refused" ? t("没能检查：{why}", { why: did.why }) : t("正在对照代码检查，已经做完的会列在「可以收尾的」里");
   }
   if (did.state === "refused") return t("没能做到（{title}）：{why}", { title, why: did.why });
   if (did.state === "no") return t("没有动：{title}", { title });
@@ -293,7 +330,7 @@ export function devNoteText(note: DevNote): string {
     case "base":
       return t("没能取到最新代码：{detail}", { detail });
     case "checking":
-      return t("没能检查 Issue：{detail}", { detail });
+      return t("没能对照代码检查：{detail}", { detail });
     case "tidying":
       return t("做完的 Issue 没能自动处理：{detail}", { detail: devErrorText(detail) });
     case "changed_since":
