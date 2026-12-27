@@ -107,8 +107,8 @@ This step: {}\n{}\nDone when: {}\n\n\
 How to work:\n\
 - Your folder, {}, is a copy of the project made for this goal; the steps before are in it. Work only inside it, and open terminals in it.\n\
 - Only this step. What you find besides it, say in your last reply.\n{test}{check}\
-- Change files in place. Never delete a file to write it anew: the first deletion is turned down by itself, and you update the file instead. \
-If a file really has to go, try once more, and the person is asked.\n\
+- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
+If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If the step makes no sense any more, change nothing and say why.\n\n\
