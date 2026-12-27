@@ -29021,3 +29021,19 @@ body {
 .conversation-popover-row input {
   min-width: 0;
 }
+
+.terminal-page-servers {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  color: var(--clarity-soft);
+}
+.terminal-page-servers select {
+  max-width: 160px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}

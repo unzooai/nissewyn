@@ -965,12 +965,23 @@ fn on_path(program: &str) -> bool {
 
 // ---- what agents see -------------------------------------------------------
 
+fn given(id: &str, only: Option<&[String]>) -> bool {
+    only.is_none_or(|only| only.iter().any(|o| o == id))
+}
+
+/// The ids and names of the connected ones, for choosing among them.
+pub fn connected_names() -> Vec<(String, String)> {
+    load().iter().filter(|e| is_ready(e)).map(|e| (e.id.clone(), display_name(e))).collect()
+}
+
 /// The connected, enabled connectors, mounted for governed agents through
 /// `cli connector-stdio <id>`.
-pub fn mcp_servers(cli: &str) -> Vec<super::plugins::McpMount> {
+///
+/// `only`: the ones a space was given; `None`: all of them.
+pub fn mcp_servers(cli: &str, only: Option<&[String]>) -> Vec<super::plugins::McpMount> {
     load()
         .into_iter()
-        .filter(|e| e.enabled && is_ready(e))
+        .filter(|e| given(&e.id, only) && e.enabled && is_ready(e))
         .map(|e| super::plugins::McpMount {
             name: server_name(&e.id),
             command: cli.to_string(),
@@ -981,10 +992,10 @@ pub fn mcp_servers(cli: &str) -> Vec<super::plugins::McpMount> {
 }
 
 /// One sentence for the governed prompt.
-pub fn prompt() -> String {
+pub fn prompt(only: Option<&[String]>) -> String {
     let named: Vec<String> = load()
         .into_iter()
-        .filter(|e| e.enabled && is_ready(e))
+        .filter(|e| given(&e.id, only) && e.enabled && is_ready(e))
         .map(|e| format!("{} (tools {}__*)", display_name(&e), server_name(&e.id)))
         .collect();
     if named.is_empty() {

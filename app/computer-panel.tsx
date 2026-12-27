@@ -3,6 +3,7 @@
 import { ExternalLink, Eye, Globe2, HandGrab, LoaderCircle, Maximize2, Monitor, SquareMousePointer, SquareTerminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
+import { shortcutHeld } from "./lib/platform";
 import type { TabView, TerminalScreen } from "./lib/provider";
 import { describeAttached, explainRuntime, type Attached, type PickedElement, type RuntimeMore, type ShownTab } from "./lib/runtime-more";
 import { continueReplay, startReplay, type ReplayState, type ReplayStep } from "./lib/terminal-replay";
@@ -226,7 +227,7 @@ function TerminalView({ id, live, loadScreen, sendKeys, onOpenTerminal }: Comput
         // Ctrl+C with text selected copies it; without, it goes to the terminal.
         if (
           event.type === "keydown" &&
-          (event.ctrlKey || event.metaKey) &&
+          shortcutHeld(event) &&
           event.key.toLowerCase() === "c" &&
           created.hasSelection()
         ) {

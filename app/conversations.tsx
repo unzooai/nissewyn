@@ -580,6 +580,7 @@ type WatchSeed = { url: string; selector: string; part: string };
 function ThreadHeader({
   task,
   watchSeed,
+  more,
   spaces = [],
   onOptions,
   thread,
@@ -636,6 +637,20 @@ function ThreadHeader({
   const [mailHost, setMailHost] = useState(task.watch?.kind === "mail" ? task.watch.host : "");
   const [mailFilter, setMailFilter] = useState(task.watch?.kind === "mail" ? task.watch.filter : "");
   const [calendarBefore, setCalendarBefore] = useState(task.watch?.kind === "calendar" ? task.watch.minutesBefore : 15);
+  const [hookHash, setHookHash] = useState(task.watch?.kind === "hook" ? task.watch.keyHash : "");
+  /** 刚做好的地址：只显示这一次。 */
+  const [hookAddresses, setHookAddresses] = useState<string[]>([]);
+  const [hookError, setHookError] = useState<string | null>(null);
+  async function newHook() {
+    try {
+      const made = await more.hookKey();
+      setHookHash(made.key_hash);
+      setHookAddresses(made.addresses);
+      setHookError(null);
+    } catch (failure) {
+      setHookError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }
   const [secret, setSecret] = useState("");
   const [helperAgent, setHelperAgent] = useState(task.helperAgent ?? "");
   const [keepConversation, setKeepConversation] = useState(task.keepConversation === true);
@@ -651,7 +666,9 @@ function ThreadHeader({
           ? { kind: "mail", address: mailAddress.trim(), host: mailHost.trim(), filter: mailFilter.trim() }
           : watchKind === "calendar"
             ? { kind: "calendar", minutesBefore: calendarBefore }
-            : null;
+            : watchKind === "hook"
+              ? { kind: "hook", keyHash: hookHash }
+              : null;
   // 换了监视的种类，之前存的密码或地址就不算数了。
   const secretKept = task.watchHasSecret === true && task.watch?.kind === watchKind;
   const needsSecret = (watchKind === "mail" || watchKind === "calendar") && !secretKept && !secret.trim();
@@ -661,6 +678,7 @@ function ThreadHeader({
     (watch?.kind === "folder" && !watch.path) ||
     (watch?.kind === "mail" && (!/^[^@\s]+@[^@\s]+$/.test(watch.address) || (!watch.host && !guessedHost))) ||
     (watch?.kind === "calendar" && secret.trim() !== "" && !/^(https?|webcal):\/\//i.test(secret.trim())) ||
+    (watch?.kind === "hook" && !watch.keyHash) ||
     needsSecret;
   const atInvalid = schedule === "定时一次" && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at);
 
@@ -798,6 +816,7 @@ function ThreadHeader({
               <option value="folder">{t("文件夹里有新文件")}</option>
               <option value="mail">{t("收到新邮件")}</option>
               <option value="calendar">{t("日历里的日程快开始了")}</option>
+              <option value="hook">{t("别的程序发来通知（Webhook）")}</option>
             </select>
             {watchKind === "calendar" && (
               <select value={calendarBefore} aria-label={t("提前多久")} onChange={(event) => setCalendarBefore(Number(event.target.value))}>
@@ -906,6 +925,32 @@ function ThreadHeader({
               <p className="conversation-popover-note">
                 {t("在 Google 日历的“设置和共享”里复制“iCal 格式的私密地址”，Outlook 和 iCloud 用发布或共享出来的日历链接。地址只存在这台电脑的凭据库里。")}
               </p>
+            </>
+          )}
+          {watchKind === "hook" && (
+            <>
+              {hookAddresses.map((address) => (
+                <div className="conversation-popover-row" key={address}>
+                  <input readOnly value={address} aria-label={t("通知地址")} onFocus={(event) => event.target.select()} />
+                  <button type="button" className="link-button" onClick={() => void navigator.clipboard?.writeText(address)}>
+                    {t("复制")}
+                  </button>
+                </div>
+              ))}
+              <p className="conversation-popover-note">
+                {hookAddresses.length
+                  ? t("现在就复制好：地址只显示这一次，保存后才生效。知道地址的人就能让这个任务运行，别贴到公开的地方。")
+                  : hookHash
+                    ? t("地址已经做好，不会再显示。忘了就换一个，旧的随即作废。")
+                    : t("做一个只属于这个任务的地址，让别的程序（构建工具、脚本、家里的设备）用 POST 发消息过来就运行。")}{" "}
+                <button type="button" className="link-button" onClick={() => void newHook()}>
+                  {hookHash ? t("换一个地址") : t("生成地址")}
+                </button>
+              </p>
+              <p className="conversation-popover-note">
+                {t("只有这台电脑能用 127.0.0.1 的地址；打开“手机访问”后，同一局域网和 Tailscale 里的设备也能发，不经过我们的服务器。")}
+              </p>
+              {hookError && <p className="conversation-popover-error">{t("没能做成：{error}", { error: hookError })}</p>}
             </>
           )}
           {watchKind && (

@@ -1,9 +1,10 @@
 "use client";
 
-import { ArrowDownToLine, ArrowUpToLine, Bot, ChevronDown, ChevronUp, CircleAlert, FolderOpen, LoaderCircle, Plus, Search, SquareTerminal, X } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, Bot, ChevronDown, ChevronUp, CircleAlert, FolderOpen, LoaderCircle, Plus, Search, Server, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 import { inDesktopApp, pickFolder } from "./lib/core-connection";
+import { onMac, shortcutHeld } from "./lib/platform";
 import { readTerminalCwd } from "./lib/terminal-settings";
 import type { RuntimeTerminal, WorkspaceProvider } from "./lib/provider";
 import { continueReplay, startReplay, type ReplayState, type ReplayStep } from "./lib/terminal-replay";
@@ -60,11 +61,11 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
 
   // Opens where Settings › Terminal says (the person's folder by default), or in `cwd`.
   const create = useCallback(
-    async (cwd?: string) => {
+    async (cwd?: string, server?: string) => {
       setCreating(true);
       const where = cwd ?? readTerminalCwd();
       try {
-        const id = await runtime.createTerminal(where ? { cwd: where } : undefined);
+        const id = await runtime.createTerminal(where || server ? { ...(where ? { cwd: where } : {}), ...(server ? { server } : {}) } : undefined);
         await load();
         setSelected(id);
       } catch (failure) {
@@ -82,6 +83,12 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
 
   const [desktop, setDesktop] = useState(false);
   useEffect(() => setDesktop(inDesktopApp()), []);
+
+  // The servers the person's SSH settings name: a terminal on one is `ssh` typed for them.
+  const [servers, setServers] = useState<string[]>([]);
+  useEffect(() => {
+    runtime.more.servers().then(setServers, () => undefined);
+  }, [runtime]);
 
   const createElsewhere = async () => {
     try {
@@ -185,6 +192,26 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
             <FolderOpen size={15} aria-hidden="true" />
           </button>
         )}
+        {servers.length > 0 && (
+          <label className="terminal-page-servers" title={t("用 SSH 连到自己的服务器")}>
+            <Server size={14} aria-hidden="true" />
+            <select
+              value=""
+              disabled={creating}
+              aria-label={t("用 SSH 连到自己的服务器")}
+              onChange={(event) => {
+                if (event.target.value) void create(undefined, event.target.value);
+              }}
+            >
+              <option value="">{t("服务器")}</option>
+              {servers.map((server) => (
+                <option key={server} value={server}>
+                  {server}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <span className="terminal-page-tabs-gap" />
       </div>
 
@@ -208,7 +235,7 @@ export function TerminalPage({ runtime, notify, focus, newRequest, onAskAgent }:
             <span>{shellName(currentInfo?.shell) || t("终端")}</span>
             {size && <span>{size}</span>}
             <span className="terminal-page-status-gap" />
-            <span>{t("选中文字后 Ctrl+C 复制")}</span>
+            <span>{onMac() ? t("选中文字后 ⌘C 复制") : t("选中文字后 Ctrl+C 复制")}</span>
           </footer>
         </>
       ) : (
@@ -524,7 +551,7 @@ function LiveTerminal({
       }
       created.attachCustomKeyEventHandler((event) => {
         if (event.type !== "keydown") return true;
-        const mod = event.ctrlKey || event.metaKey;
+        const mod = shortcutHeld(event);
         const key = event.key.toLowerCase();
         if (mod && key === "c" && created.hasSelection()) {
           void navigator.clipboard?.writeText(created.getSelection());

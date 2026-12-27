@@ -297,12 +297,39 @@ pub(crate) fn with_deliverables_note(prompt: &str) -> String {
 /// may not).
 const HELPERS_PROMPT: &str = "Another agent on this machine can take a self-contained piece of the work, for example a long coding job while you work the browser, or when the user names one: hand it over with the unterm MCP tool agent_session.delegate (agent: codex-cli, claude-code, opencode or agy; the call says so if one is not installed). Write its prompt so it stands on its own, since the helper has not seen this conversation. It works in the same folder under the same approvals and its report comes back to you; when the call says it is still working, call again with its session_id. Wait for every helper before you finish, because they stop when your turn ends. Never start agents yourself with agent_session.start.";
 
+/// What a governed session is started under, besides which agent it is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Terms {
+    /// The browser identity chosen for it.
+    pub browser_profile: Option<String>,
+    /// Started by another agent.
+    pub helper: bool,
+    /// The connectors its space was given; `None`: every connected one.
+    pub connectors: Option<Vec<String>>,
+    /// That space: only its standing helpers are named to it.
+    pub space: Option<String>,
+}
+
+impl Terms {
+    pub(crate) fn of(body: &Value) -> Self {
+        Self {
+            browser_profile: string_field(body, "browser_profile").map(str::to_string),
+            helper: body.get("helper").and_then(Value::as_bool).unwrap_or(false),
+            connectors: body
+                .get("connectors")
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+            space: string_field(body, "space").map(str::to_string),
+        }
+    }
+}
+
 /// What a governed agent is told: how to work here, what it delivers, the
 /// browser profile chosen for it, and (unless it is a helper) that it may
 /// hand work on.
-fn governed_prompt(browser_profile: Option<&str>, helper: bool) -> String {
+fn governed_prompt(terms: &Terms) -> String {
     let mut prompt = format!("{GOVERNED_PROMPT} {DELIVERABLES_NOTE} {}", super::server::shells_prompt());
-    if let Some(profile) = browser_profile.map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(profile) = terms.browser_profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         if unzoo_service_path().is_some() && profile != super::browser::reserved_profile() {
             prompt.push(' ');
             prompt.push_str(&super::browser::profile_instructions(profile));
@@ -313,15 +340,15 @@ fn governed_prompt(browser_profile: Option<&str>, helper: bool) -> String {
         prompt.push(' ');
         prompt.push_str(&plugins);
     }
-    let connectors = super::connectors::prompt();
+    let connectors = super::connectors::prompt(terms.connectors.as_deref());
     if !connectors.is_empty() {
         prompt.push(' ');
         prompt.push_str(&connectors);
     }
-    if !helper {
+    if !terms.helper {
         prompt.push(' ');
         prompt.push_str(HELPERS_PROMPT);
-        let standing = super::console_tasks::standing_helpers().unwrap_or_default();
+        let standing = super::console_tasks::standing_helpers(terms.space.as_deref()).unwrap_or_default();
         if !standing.is_empty() {
             prompt.push(' ');
             prompt.push_str(&standing_prompt(&standing));
@@ -357,12 +384,12 @@ it continues its own conversation and its report comes back to you.",
 /// [`AGENT_BROWSER_TOOLS`]): every tool listed is described to the model on
 /// every request, and all of them together came to some 50,000 tokens.
 /// A helper is not given `agent_session.delegate`: it does not hand on.
-fn governed_servers(helper: bool) -> Result<Vec<super::plugins::McpMount>, String> {
+fn governed_servers(terms: &Terms) -> Result<Vec<super::plugins::McpMount>, String> {
     let cli = unterm_cli_path()
         .ok_or("governed mode needs unterm-cli next to this Unterm (or UNTERM_CLI) to mount Unterm's MCP")?;
     let cli = cli.display().to_string();
     let terminal: Vec<&str> =
-        AGENT_TERMINAL_TOOLS.iter().copied().filter(|tool| !helper || *tool != "agent_session.delegate").collect();
+        AGENT_TERMINAL_TOOLS.iter().copied().filter(|tool| !terms.helper || *tool != "agent_session.delegate").collect();
     let mount = |name: &str, command: String, args: Vec<String>| super::plugins::McpMount {
         name: name.to_string(),
         command,
@@ -380,7 +407,7 @@ fn governed_servers(helper: bool) -> Result<Vec<super::plugins::McpMount>, Strin
     servers.extend(super::plugins::mcp_servers());
     // The services the person connected, each through the CLI's bridge,
     // which holds the key so the agent never does.
-    servers.extend(super::connectors::mcp_servers(&cli));
+    servers.extend(super::connectors::mcp_servers(&cli, terms.connectors.as_deref()));
     Ok(servers)
 }
 
@@ -439,14 +466,14 @@ const SECRET_FILES: &[&str] = &["**/.env", "**/.env.*", "**/*.pem", "**/*.key", 
 /// - Codex (`codex app-server`): `--disable` its own tools, `-c mcp_servers.*`
 ///   and `-c developer_instructions`, for this session only.
 /// - OpenCode takes all of it as inline configuration ([`session_env`]).
-fn governed_args(agent_id: &str, browser_profile: Option<&str>, helper: bool) -> Result<Vec<String>, String> {
+fn governed_args(agent_id: &str, terms: &Terms) -> Result<Vec<String>, String> {
     if !supports_governed(agent_id) {
         return Err(format!(
             "{agent_id} has no governed mode yet: Claude Code, Codex and OpenCode can have their own shell switched off and Unterm mounted in its place"
         ));
     }
-    let servers = governed_servers(helper)?;
-    let prompt = governed_prompt(browser_profile, helper);
+    let servers = governed_servers(terms)?;
+    let prompt = governed_prompt(terms);
     match agent_id {
         "claude-code" => {
             let mut mounted = serde_json::Map::new();
@@ -514,13 +541,13 @@ fn governed_args(agent_id: &str, browser_profile: Option<&str>, helper: bool) ->
 /// OpenCode's governed preset, as inline configuration: its own shell and
 /// fetching off, [`governed_servers`] mounted, and [`governed_prompt`] as an
 /// instructions file (OpenCode takes instructions only from files).
-fn opencode_governed(browser_profile: Option<&str>, helper: bool) -> Result<Value, String> {
+fn opencode_governed(terms: &Terms) -> Result<Value, String> {
     let mut mcp = serde_json::Map::new();
     // OpenCode runs MCP tools without asking unless told to, so a command
     // in Unterm's terminal would never reach the inbox: ask for every tool
     // of the mounted servers, and the host judges each by its risk.
     let mut permission = serde_json::Map::new();
-    for server in governed_servers(helper)? {
+    for server in governed_servers(terms)? {
         let mut words = vec![server.command.clone()];
         words.extend(server.args.iter().cloned());
         let mut spec = json!({"type": "local", "command": words, "enabled": true});
@@ -532,13 +559,13 @@ fn opencode_governed(browser_profile: Option<&str>, helper: bool) -> Result<Valu
     }
     let file = unterm_protocol::state_path(format!(
         "governed/opencode-{}.md",
-        if helper { "helper" } else { "agent" }
+        if terms.helper { "helper" } else { "agent" }
     ))
     .ok_or("there is no state directory to keep OpenCode's instructions in")?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&file, governed_prompt(browser_profile, helper)).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::write(&file, governed_prompt(terms)).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(json!({
         "mcp": mcp,
         "tools": {"bash": false, "webfetch": false},
@@ -551,7 +578,7 @@ fn opencode_governed(browser_profile: Option<&str>, helper: bool) -> Result<Valu
 /// environment (Codex `skills/extraRoots/set`, OpenCode inline config), and
 /// for a governed OpenCode its whole preset ([`opencode_governed`]) -- one
 /// inline configuration, so both go into the same variable.
-pub(crate) fn session_env(adapter: &str, governed: bool, browser_profile: Option<&str>, helper: bool) -> Option<Value> {
+pub(crate) fn session_env(adapter: &str, governed: bool, terms: &Terms) -> Option<Value> {
     if adapter != "codex" && adapter != "opencode" {
         return None;
     }
@@ -567,7 +594,7 @@ pub(crate) fn session_env(adapter: &str, governed: bool, browser_profile: Option
         return dir.map(|dir| json!({ unterm_services::agent_session::SKILL_ROOTS_ENV: dir }));
     }
     let mut config = if governed {
-        opencode_governed(browser_profile, helper)
+        opencode_governed(terms)
             .map_err(|why| log::warn!("OpenCode runs without its governed preset: {why}"))
             .unwrap_or_else(|_| json!({}))
     } else {
@@ -646,7 +673,7 @@ pub(crate) fn start_session(handler: &McpHandler, body: &Value) -> Result<Value,
     params.insert("command".into(), Value::Array(command));
     params.insert("prompt".into(), json!(prompt));
     let helper = body.get("helper").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(env) = session_env(adapter_of(agent_id), governed, string_field(body, "browser_profile"), helper) {
+    if let Some(env) = session_env(adapter_of(agent_id), governed, &Terms::of(body)) {
         params.insert("env".into(), env);
     }
     if hosted {
@@ -720,8 +747,7 @@ pub(crate) fn session_command(agent_id: &str, body: &Value) -> Result<Vec<Value>
     let governed_args = if text_only {
         Some(text_only_args(agent_id).map_err(|why| (400, "Bad Request", why))?)
     } else if governed {
-        let helper = body.get("helper").and_then(Value::as_bool).unwrap_or(false);
-        match governed_args(agent_id, string_field(body, "browser_profile"), helper) {
+        match governed_args(agent_id, &Terms::of(body)) {
             Ok(mut governed) => {
                 // Claude and built-in API presets carry their full command line.
                 if agent_id != "claude-code" && agent_id != "api" {
@@ -1007,6 +1033,11 @@ pub fn api_policy_remove(body: &[u8]) -> Response {
 mod tests {
     use super::*;
 
+    fn terms(profile: Option<&str>, helper: bool) -> Terms {
+        Terms { browser_profile: profile.map(str::to_string), helper, ..Terms::default() }
+    }
+
+
     #[test]
     fn only_agents_with_a_known_headless_mode_are_runnable() {
         assert!(headless_args("claude-code").is_some());
@@ -1078,7 +1109,7 @@ mod tests {
             assert!(supports_governed(agent), "{agent}");
         }
         assert!(!supports_governed("agy"));
-        assert!(governed_args("agy", None, false).is_err());
+        assert!(governed_args("agy", &terms(None, false)).is_err());
     }
 
     #[test]
@@ -1101,7 +1132,7 @@ mod tests {
         let registry = json!({"plugins": [{"id": "notes", "dir": plugin.display().to_string(), "enabled": true}]});
         std::fs::write(dir.path().join("plugins/registry.json"), registry.to_string()).unwrap();
 
-        let args = governed_args("claude-code", None, false).unwrap();
+        let args = governed_args("claude-code", &terms(None, false)).unwrap();
         let at = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
         let config: Value = serde_json::from_str(&at("--mcp-config").unwrap()).unwrap();
         let mounted = &config["mcpServers"]["plugin_notes"];
@@ -1111,14 +1142,14 @@ mod tests {
         assert_eq!(mounted["env"]["UNZOO_PLUGIN_ID"], "notes");
         assert!(mounted["env"]["UNZOO_PLUGIN_DATA"].as_str().unwrap().replace('\\', "/").ends_with("plugins/notes/data"));
         assert!(at("--append-system-prompt").unwrap().contains("Notes (tools plugin_notes__*): keeps notes"));
-        let codex = governed_args("codex-cli", None, false).unwrap();
+        let codex = governed_args("codex-cli", &terms(None, false)).unwrap();
         assert!(codex.iter().any(|a| a.starts_with("mcp_servers.plugin_notes.command=")));
         assert!(codex.iter().any(|a| a.starts_with("mcp_servers.plugin_notes.env={UNZOO_PLUGIN_ID = \"notes\"")));
 
         // Turned off, it is gone.
         let registry = json!({"plugins": [{"id": "notes", "dir": plugin.display().to_string(), "enabled": false}]});
         std::fs::write(dir.path().join("plugins/registry.json"), registry.to_string()).unwrap();
-        let args = governed_args("claude-code", None, false).unwrap();
+        let args = governed_args("claude-code", &terms(None, false)).unwrap();
         assert!(!args.iter().any(|a| a.contains("plugin_notes")));
         std::env::remove_var("UNTERM_STATE_DIR");
     }
@@ -1130,7 +1161,7 @@ mod tests {
         let cli = dir.path().join(if cfg!(windows) { "unterm-cli.exe" } else { "unterm-cli" });
         std::fs::write(&cli, b"").unwrap();
         std::env::set_var("UNTERM_CLI", &cli);
-        let args = governed_args("claude-code", None, false).unwrap();
+        let args = governed_args("claude-code", &terms(None, false)).unwrap();
         let at = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
         let off = at("--disallowedTools").unwrap();
         for tool in ["Bash", "PowerShell", "WebFetch"] {
@@ -1148,7 +1179,7 @@ mod tests {
         assert!(at("--append-system-prompt").unwrap().contains("exec.run_wait"));
         assert!(args.contains(&"-p".to_string()));
         std::env::set_var("UNTERM_CLI", dir.path().join("missing"));
-        assert!(governed_args("claude-code", None, false).is_err(), "no unterm-cli, no governed mode");
+        assert!(governed_args("claude-code", &terms(None, false)).is_err(), "no unterm-cli, no governed mode");
         std::env::remove_var("UNTERM_CLI");
     }
 
@@ -1171,7 +1202,7 @@ mod tests {
             serde_json::from_str::<Value>(&args[at + 1]).unwrap()["mcpServers"]["unzoo"]["args"].clone()
         };
 
-        let own = governed_args("claude-code", None, false).unwrap();
+        let own = governed_args("claude-code", &terms(None, false)).unwrap();
         // Not the person's own Claude Code's profile.
         let browser = mounted(&own);
         assert_eq!(browser[0], "mcp-trim", "behind the trim, so only the agent's tools are listed");
@@ -1183,10 +1214,10 @@ mod tests {
         assert_eq!(browser.as_array().unwrap()[5..].to_vec(), vec![json!("--mcp"), json!("stdio"), json!("--client"), json!(super::super::browser::client())]);
         assert!(!prompt_of(&own).contains("profile_id"));
         // Its own reserved profile needs no instructions either.
-        let reserved = governed_args("claude-code", Some(super::super::browser::reserved_profile().as_str()), false).unwrap();
+        let reserved = governed_args("claude-code", &terms(Some(super::super::browser::reserved_profile().as_str()), false)).unwrap();
         assert!(!prompt_of(&reserved).contains("profile_id"));
         // A chosen one is named on every call, in tabs the agent opened.
-        let chosen = governed_args("claude-code", Some("default"), false).unwrap();
+        let chosen = governed_args("claude-code", &terms(Some("default"), false)).unwrap();
         assert!(prompt_of(&chosen).contains("profile_id=\"default\""), "{}", prompt_of(&chosen));
 
         std::env::remove_var("UNTERM_CLI");
@@ -1203,7 +1234,7 @@ mod tests {
         std::fs::write(&unzoo, b"").unwrap();
         std::env::set_var("UNTERM_CLI", &cli);
         std::env::set_var("UNZOO_SERVICE", &unzoo);
-        let args = governed_args("codex-cli", Some("default"), false).unwrap();
+        let args = governed_args("codex-cli", &terms(Some("default"), false)).unwrap();
         let settings: Vec<&str> =
             args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str()).collect();
         let disabled: Vec<&str> =
@@ -1225,7 +1256,7 @@ mod tests {
         assert_eq!(browser[4..], [unzoo.display().to_string(), "--mcp".into(), "stdio".into(), "--client".into(), super::super::browser::client()]);
         let told: String = serde_json::from_str(&value("developer_instructions")).unwrap();
         assert!(told.contains("exec.run_wait") && told.contains("profile_id=\"default\"") && told.contains("agent_session.delegate"));
-        assert!(!governed_args("codex-cli", None, true).unwrap().iter().any(|a| a.contains("agent_session.delegate")),
+        assert!(!governed_args("codex-cli", &terms(None, true)).unwrap().iter().any(|a| a.contains("agent_session.delegate")),
             "a helper is not told it may hand work on");
 
         // Started hosted: the app server, then the preset.
@@ -1246,16 +1277,16 @@ mod tests {
         std::fs::write(&cli, b"").unwrap();
         std::env::set_var("UNTERM_CLI", &cli);
         std::env::set_var("UNZOO_SERVICE", dir.path().join("no-unzoo-here.exe"));
-        let config = opencode_governed(None, false).unwrap();
+        let config = opencode_governed(&terms(None, false)).unwrap();
         assert_eq!(config["mcp"]["unterm"]["command"].as_array().unwrap()[..2].to_vec(), vec![json!(cli.display().to_string()), json!("mcp-stdio")]);
         assert_eq!(config["tools"], json!({"bash": false, "webfetch": false}));
         assert_eq!(config["permission"], json!({"unterm_*": "ask"}), "its terminal's commands come to the inbox");
         let file = config["instructions"][0].as_str().unwrap();
         assert!(std::fs::read_to_string(file).unwrap().contains("exec.run_wait"));
-        let env = session_env("opencode", true, None, false).unwrap();
+        let env = session_env("opencode", true, &terms(None, false)).unwrap();
         let inline: Value = serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
         assert_eq!(inline["tools"]["bash"], false);
-        assert!(governed_args("opencode", None, false).unwrap().is_empty(), "nothing on its command line");
+        assert!(governed_args("opencode", &terms(None, false)).unwrap().is_empty(), "nothing on its command line");
         std::env::remove_var("UNTERM_CLI");
         std::env::remove_var("UNZOO_SERVICE");
         std::env::remove_var("UNTERM_STATE_DIR");

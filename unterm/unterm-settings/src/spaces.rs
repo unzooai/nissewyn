@@ -1,7 +1,8 @@
 //! Spaces: separate places to work, for one person's separate lives.
 //!
 //! A space has its own folder, its own browser identity (so its own
-//! sign-ins) and its own memories. A task belongs to one, or to none: then
+//! sign-ins), its own memories, the connected services it was given, and
+//! perhaps a server of the person's that its work is on. A task belongs to one, or to none: then
 //! the run settings say where it works, as before. A conversation does not
 //! carry over from one space to another.
 //!
@@ -34,12 +35,65 @@ pub struct Space {
     pub trusted_folder: String,
     #[serde(default)]
     pub archived: bool,
+    /// The connected services its tasks may use; absent: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connectors: Option<Vec<String>>,
+    /// The person's own server its work is on: a name from their SSH
+    /// settings, or user@host. Empty: this computer.
+    #[serde(default)]
+    pub server: String,
 }
 
 impl Space {
     pub fn trusted(&self) -> bool {
         self.folder.is_empty() || self.folder == self.trusted_folder
     }
+}
+
+/// A name `ssh` can be given as it is: never an option, never a command.
+pub fn check_server(server: &str) -> Result<()> {
+    let ok = !server.is_empty()
+        && server.len() <= 200
+        && !server.starts_with('-')
+        && server.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | ':'));
+    if !ok {
+        bail!("not a server's name: {server}");
+    }
+    Ok(())
+}
+
+/// The servers the person's own SSH settings name.
+pub fn known_servers() -> Vec<String> {
+    let text = dirs_next::home_dir().and_then(|home| std::fs::read_to_string(home.join(".ssh").join("config")).ok());
+    servers_in(text.as_deref().unwrap_or_default())
+}
+
+fn servers_in(config: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in config.lines() {
+        let line = line.trim();
+        let Some(at) = line.find(|c: char| c.is_whitespace() || c == '=') else { continue };
+        if !line[..at].eq_ignore_ascii_case("host") {
+            continue;
+        }
+        let names = line[at..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+        for name in names.split_whitespace().map(|w| w.trim_matches('"')) {
+            if check_server(name).is_ok() && !found.iter().any(|f| f == name) && found.len() < 200 {
+                found.push(name.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// What the agent is told of the server its work is on.
+pub fn server_note(server: &str) -> String {
+    format!(
+        "(This work is on the person's own server, which their SSH settings on this computer know as {server}. \
+Run each command there from a terminal here with: ssh {server} \"<command>\", and copy files with scp. \
+The files and programs meant are the ones on that server, unless they say otherwise. \
+Do not change their SSH settings, keys or known hosts. When it asks for a password, a passphrase or whether to trust the server, hand over to the person.)"
+    )
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -87,8 +141,12 @@ pub fn put(mut next: Space, trust: bool) -> Result<Space> {
     next.name = next.name.trim().chars().take(60).collect();
     next.folder = next.folder.trim().to_string();
     next.browser_profile = next.browser_profile.trim().to_string();
+    next.server = next.server.trim().to_string();
     if next.name.is_empty() {
         bail!("a space needs a name");
+    }
+    if !next.server.is_empty() {
+        check_server(&next.server)?;
     }
     if !next.folder.is_empty() && !Path::new(&next.folder).is_dir() {
         bail!("not a folder: {}", next.folder);
@@ -125,6 +183,21 @@ pub fn delete(id: &str) -> Result<()> {
     })
 }
 
+/// The name, or the first of "name 2", "name 3"... nobody has.
+fn free_name(name: &str) -> Result<String> {
+    let taken: Vec<String> = load()?.iter().map(|s| s.name.to_lowercase()).collect();
+    let name: String = name.trim().chars().take(50).collect();
+    let mut tries = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}")));
+    tries.find(|n| !taken.contains(&n.to_lowercase())).ok_or_else(|| anyhow!("no name is free"))
+}
+
+/// One brought from a file. Its folder and its browser identity are of the
+/// computer it came from: they are chosen again here.
+pub fn bring_in(space: Space) -> Result<Space> {
+    let name = if space.name.trim().is_empty() { bail!("the file names no space") } else { free_name(&space.name)? };
+    put(Space { name, connectors: space.connectors, server: space.server, ..Space::default() }, false)
+}
+
 /// Every space, with what goes and stays if it is deleted. `tasks` counts a
 /// space's tasks.
 pub fn view(tasks: impl Fn(&str) -> usize) -> Result<Value> {
@@ -145,6 +218,17 @@ pub fn view(tasks: impl Fn(&str) -> usize) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_is_a_name_and_nothing_else() {
+        let config = "Host web db-1 *.lan !x\n  HostName 10.0.0.2\nhost=build\nMatch all\nHost -oProxyCommand=x\n";
+        assert_eq!(servers_in(config), ["web", "db-1", "build"]);
+        for bad in ["", "-oProxyCommand=calc", "a b", "a;b", "$(x)", "a\"b", "a`b", "a|b"] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        assert!(check_server("me@host.example.com").is_ok());
+        assert!(server_note("web").contains("ssh web \"<command>\""));
+    }
 
     #[test]
     fn a_folder_is_trusted_by_name_and_a_changed_one_is_not() {

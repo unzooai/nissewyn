@@ -25,7 +25,8 @@ export type RuntimeWatch =
   | { kind: "web"; url: string; every_minutes: number; selector?: string | null; part?: string | null }
   | { kind: "folder"; path: string }
   | { kind: "mail"; address: string; host: string; port?: number; filter: string }
-  | { kind: "calendar"; minutes_before: number };
+  | { kind: "calendar"; minutes_before: number }
+  | { kind: "hook"; key_hash: string };
 
 /** 运行时里一次运行：引擎的 run 加上它那一步 agent_turn 的记录。 */
 export type RuntimeRun = {
@@ -258,6 +259,7 @@ export function planFromRuntime(
   if (task.watch?.kind === "mail")
     plan.watch = { kind: "mail", address: task.watch.address, host: task.watch.host ?? "", filter: task.watch.filter ?? "" };
   if (task.watch?.kind === "calendar") plan.watch = { kind: "calendar", minutesBefore: task.watch.minutes_before };
+  if (task.watch?.kind === "hook") plan.watch = { kind: "hook", keyHash: task.watch.key_hash };
   if (task.agent) plan.helperAgent = task.agent;
   if (task.keep_conversation) plan.keepConversation = true;
   if (task.triage) plan.triage = true;
@@ -288,6 +290,7 @@ export function watchOf(task: Pick<TaskItem, "watch">): RuntimeWatch | null {
   if (watch.kind === "calendar") {
     return { kind: "calendar", minutes_before: Math.min(1440, Math.max(0, Math.round(watch.minutesBefore))) };
   }
+  if (watch.kind === "hook") return watch.keyHash ? { kind: "hook", key_hash: watch.keyHash } : null;
   const path = watch.path.trim();
   return path ? { kind: "folder", path } : null;
 }

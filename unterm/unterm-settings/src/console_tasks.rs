@@ -1039,6 +1039,26 @@ fn browsing_as(task: &Task, settings: &RunSettings) -> String {
         .unwrap_or_else(|| settings.browser_profile.clone())
 }
 
+/// What another agent working on the same task may use: the browser identity
+/// and the connected services of the task's space, else the settings'.
+pub(crate) fn space_terms(console_id: Option<&str>) -> Result<(String, Option<Vec<String>>)> {
+    let settings = run_settings();
+    let Some(task) = console_id.and_then(|id| store().and_then(|s| console_task(&s, id)).ok()) else {
+        return Ok((settings.browser_profile, None));
+    };
+    let connectors = match space_of(&task) {
+        Some(space) => super::spaces::get(&space)?.connectors,
+        None => None,
+    };
+    Ok((browsing_as(&task, &settings), connectors))
+}
+
+/// The space of a task, by its id in the console.
+fn space_of_id(console_id: Option<&str>) -> Option<String> {
+    let store = store().ok()?;
+    space_of(&console_task(&store, console_id?).ok()?)
+}
+
 fn console_id_of(task: &Task) -> String {
     task.detail
         .get("console_id")
@@ -1645,12 +1665,16 @@ pub struct StandingHelper {
 }
 
 /// Tasks that keep their conversation: helpers that remember their work,
-/// which a hub may hand more of it to. Paused ones are not.
-pub fn standing_helpers() -> Result<Vec<StandingHelper>> {
+/// which a hub may hand more of it to. Paused ones are not, nor those of
+/// another space: what is said in one stays there.
+pub fn standing_helpers(space: Option<&str>) -> Result<Vec<StandingHelper>> {
     let store = store()?;
     let default_agent = run_settings().agent;
     let mut found = Vec::new();
     for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        if space_of(&task).as_deref() != space.filter(|s| !s.is_empty()) {
+            continue;
+        }
         if !keeps_conversation(&task) || task.detail.get("paused").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
@@ -1667,8 +1691,8 @@ pub fn standing_helpers() -> Result<Vec<StandingHelper>> {
 
 /// The standing helper a hub names: its id, or its title (exactly, or the
 /// one title that contains it).
-fn find_helper(name: &str) -> Result<StandingHelper> {
-    let helpers = standing_helpers()?;
+fn find_helper(name: &str, space: Option<&str>) -> Result<StandingHelper> {
+    let helpers = standing_helpers(space)?;
     let wanted = name.trim().to_lowercase();
     let listed = || helpers.iter().map(|h| format!("{:?} ({})", h.title, h.id)).collect::<Vec<_>>().join(", ");
     if let Some(found) = helpers.iter().find(|h| h.id.to_lowercase() == wanted || h.title.to_lowercase() == wanted) {
@@ -1689,14 +1713,15 @@ const HELPER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(if c
 /// continues its conversation, under `cap` at most. Its questions go to its
 /// own conversation and the inbox. The session it runs in, and how far its
 /// events had come before (a continued session keeps its earlier ones).
-pub fn hand_to_helper(handler: &McpHandler, name: &str, prompt: &str, cap: Autonomy) -> Result<(String, String, usize)> {
+pub fn hand_to_helper(handler: &McpHandler, from: Option<&str>, name: &str, prompt: &str, cap: Autonomy) -> Result<(String, String, usize)> {
+    let space = space_of_id(from);
     // It does one thing at a time. What it is at may be nearly done, so wait
     // a little -- less than the shortest patience of an agent's tool call.
-    let mut helper = find_helper(name)?;
+    let mut helper = find_helper(name, space.as_deref())?;
     let asked = std::time::Instant::now();
     while helper.busy && asked.elapsed() < HELPER_PATIENCE {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        helper = find_helper(name)?;
+        helper = find_helper(name, space.as_deref())?;
     }
     if helper.busy {
         bail!("standing helper {:?} is still busy with its own work; do something else first, then hand it over again", helper.title);
@@ -1882,8 +1907,12 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
     // Work on a code project has its own folder and its own terms.
     let own = !is_dev(&task) && !text_only;
     let space = if own { space_of(&task) } else { None };
+    let mut connectors: Option<Vec<String>> = None;
+    let mut server = String::new();
     if let Some(space) = &space {
         let space = super::spaces::get(space)?;
+        connectors = space.connectors.clone();
+        server = space.server.clone();
         if space.archived {
             bail!("[space_archived] {}", space.name);
         }
@@ -1938,6 +1967,10 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         None
     };
     let mut agent_prompt = agent_prompt;
+    if !server.is_empty() {
+        agent_prompt.push_str("\n\n");
+        agent_prompt.push_str(&super::spaces::server_note(&server));
+    }
     for note in [told_before.as_deref(), remembered.as_ref().map(|(told, _)| told.as_str())].into_iter().flatten() {
         agent_prompt.push_str("\n\n");
         agent_prompt.push_str(note);
@@ -2015,7 +2048,13 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
             // skills it was handed are handed again.
             let record = agent_session::resume_record(session).ok().flatten();
             let skills = record.as_ref().and_then(|record| {
-                super::agent_run::session_env(&record.adapter, record.governed, Some(settings.browser_profile.as_str()).filter(|p| !p.is_empty()), false)
+                let terms = super::agent_run::Terms {
+                    browser_profile: Some(settings.browser_profile.clone()).filter(|p| !p.is_empty()),
+                    helper: false,
+                    connectors: connectors.clone(),
+                    space: space.clone(),
+                };
+                super::agent_run::session_env(&record.adapter, record.governed, &terms)
             });
             // Today's command line for the same agent: the conversation is
             // continued, the instructions (its own browser profile, handing
@@ -2029,6 +2068,8 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                         "text_only": text_only,
                         "hosted": true,
                         "browser_profile": settings.browser_profile,
+                        "connectors": connectors,
+                        "space": space,
                     }),
                 )
                 .map_err(|(_, _, why)| log::warn!("continued on the earlier command line: {why}"))
@@ -2085,6 +2126,8 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
                 "autonomy": settings.autonomy.as_str(),
                 "unattended": settings.unattended,
                 "browser_profile": settings.browser_profile,
+                "connectors": connectors,
+                "space": space,
                 "person_words": person_words,
                 "task_id": console_task_id,
                 "run_id": console_run_id,
@@ -3356,12 +3399,156 @@ pub fn api_memory(body: &[u8]) -> Response {
     })())
 }
 
-/// POST /api/console/spaces — `{op: list|put|delete, space?, trust?, id?}`.
+// ---- a space as a file ------------------------------------------------------
+
+const SPACE_FILE: &str = "nissewyn-space";
+const MAX_BROUGHT: usize = 200;
+
+/// A space to take to another computer: its name, its memories, its tasks.
+/// Never its sign-ins, keys, private memories, folder or conversations.
+fn space_file(id: &str) -> Result<Value> {
+    let space = super::spaces::get(id)?;
+    let (memories, private) = super::memory::to_carry(&format!("space:{id}"))?;
+    let mut tasks = Vec::new();
+    let mut without_watch = 0;
+    for task in store()?.tasks()?.into_iter().filter(|t| t.kind == KIND && !is_dev(t) && space_of(t).as_deref() == Some(id)) {
+        let detail = &task.detail;
+        // A watch with a password, or on a folder of this computer, is set
+        // up again there.
+        let watch = watch_of(&task);
+        let carried = matches!(watch, Some(Watch::Web { .. }));
+        without_watch += usize::from(watch.is_some() && !carried);
+        tasks.push(json!({
+            "title": task.title,
+            "prompt": detail["prompt"],
+            "schedule": detail["schedule"],
+            "watch": if carried { detail["watch"].clone() } else { Value::Null },
+            "agent": detail["agent"],
+            "keep_conversation": detail["keep_conversation"],
+            "triage": detail["triage"],
+        }));
+    }
+    Ok(json!({
+        "kind": SPACE_FILE,
+        "version": 1,
+        "space": {"name": space.name, "connectors": space.connectors, "server": space.server},
+        "memories": memories.iter().map(|(text, until)| json!({"text": text, "until": until})).collect::<Vec<_>>(),
+        "tasks": tasks,
+        "left_out": {"private_memories": private, "watches": without_watch, "folder": !space.folder.is_empty(), "browser": !space.browser_profile.is_empty()},
+    }))
+}
+
+/// Make a space of such a file. Everything in it is checked as if it were
+/// typed here, and its tasks come paused: a file starts nothing.
+fn bring_space(file: &Value) -> Result<Value> {
+    if file["kind"] != SPACE_FILE || file["version"].as_u64() != Some(1) {
+        bail!("this is not a space from Nissewyn");
+    }
+    let list = |key: &str| file[key].as_array().cloned().unwrap_or_default();
+    let (memories, tasks) = (list("memories"), list("tasks"));
+    if memories.len() > MAX_BROUGHT || tasks.len() > MAX_BROUGHT {
+        bail!("there is too much in this file");
+    }
+    let given: super::spaces::Space = serde_json::from_value(file["space"].clone()).context("the space in this file could not be read")?;
+    let space = super::spaces::bring_in(given)?;
+    let (mut kept, mut made, mut failed) = (0, 0, Vec::new());
+    for memory in &memories {
+        let until = serde_json::from_value(memory["until"].clone()).unwrap_or(None);
+        let written = super::memory::Written {
+            text: memory["text"].as_str().unwrap_or_default().to_string(),
+            scope: format!("space:{}", space.id),
+            until,
+            ..Default::default()
+        };
+        match super::memory::put(written) {
+            Ok(_) => kept += 1,
+            Err(error) => failed.push(format!("{error:#}")),
+        }
+    }
+    let accepts = |agent: &str| run_settings().accepts(agent) && super::agent_run::supports_hosted(agent);
+    for task in &tasks {
+        let id = format!("task-{}", uuid::Uuid::new_v4().simple());
+        let title: String = task["title"].as_str().unwrap_or_default().chars().take(120).collect();
+        let prompt = task["prompt"].as_str().unwrap_or_default().to_string();
+        let brought = (|| {
+            put(Put {
+                id: id.clone(),
+                title: title.clone(),
+                prompt: Some(prompt.clone()),
+                schedule: serde_json::from_value(task["schedule"].clone())?,
+                watch: serde_json::from_value(task["watch"].clone())?,
+                paused: true,
+                agent: task["agent"].as_str().filter(|a| accepts(a)).map(str::to_string),
+                keep_conversation: task["keep_conversation"] == true,
+                triage: Some(task["triage"] == true),
+                space: Some(space.id.clone()),
+                console: json!({
+                    "id": id, "title": title, "description": prompt, "target": "", "status": "已暂停", "progress": 0,
+                    "updated": "", "requiresApproval": true, "retryCount": 0,
+                }),
+                ..Put::default()
+            })
+        })();
+        match brought {
+            Ok(_) => made += 1,
+            Err(error) => failed.push(format!("{title}: {error:#}")),
+        }
+    }
+    Ok(json!({"id": space.id, "name": space.name, "memories": kept, "tasks": made, "failed": failed}))
+}
+
+/// GET /api/console/servers — the ones the person's SSH settings name.
+pub fn api_servers() -> Response {
+    Response::ok_json(json!({"servers": super::spaces::known_servers()}))
+}
+
+// ---- messages from other programs ---------------------------------------------
+
+/// POST /api/console/hook-key — a new address for a task that waits for
+/// another program. The key is told once; only its hash is kept.
+pub fn api_hook_key() -> Response {
+    let (key, key_hash) = super::console_watch::new_hook_key();
+    let mut addresses = vec![format!("http://127.0.0.1:{}/hook/{key}", super::server::served_port())];
+    addresses.extend(super::remote::own_addresses().into_iter().map(|base| format!("{base}/hook/{key}")));
+    Response::ok_json(json!({"key_hash": key_hash, "addresses": addresses}))
+}
+
+/// POST /hook/<key> — no sign-in besides the key. It can only say that
+/// something happened to the one task that has it, and learns nothing back.
+pub fn api_hook(key: &str, body: &[u8]) -> Response {
+    let refused = || Response::err(404, "Not Found", "no task waits at this address");
+    if key.len() != 48 {
+        return refused();
+    }
+    if body.len() > super::console_watch::MAX_MESSAGE {
+        return Response::err(413, "Payload Too Large", "a message holds at most 64 KB");
+    }
+    let hash = super::remote::sha256_hex(key.as_bytes());
+    let found = store().and_then(|s| s.tasks()).unwrap_or_default().into_iter().find(|task| {
+        task.kind == KIND && matches!(watch_of(task), Some(Watch::Hook { key_hash }) if key_hash == hash)
+    });
+    let Some(task) = found else { return refused() };
+    if task.detail["paused"] == true {
+        return Response::err(409, "Conflict", "this task is paused");
+    }
+    match super::console_watch::message_came(&console_id_of(&task), &String::from_utf8_lossy(body), chrono::Utc::now()) {
+        Ok(true) => Response::json(202, "Accepted", json!({"ok": true})),
+        Ok(false) => Response::err(429, "Too Many Requests", "too many messages wait already"),
+        Err(error) => {
+            log::warn!("a message for {} could not be kept: {error:#}", console_id_of(&task));
+            Response::err(500, "Internal Server Error", "could not keep the message")
+        }
+    }
+}
+
+/// POST /api/console/spaces — `{op: list|put|delete|export|import, space?, trust?, id?, file?}`.
 pub fn api_spaces(body: &[u8]) -> Response {
     let body = body_json(body);
     done((|| {
         let mut changed = Value::Null;
         match body["op"].as_str().unwrap_or("list") {
+            "export" => return Ok(json!({"file": space_file(body["id"].as_str().unwrap_or_default())?})),
+            "import" => changed = bring_space(&body["file"])?,
             "put" => {
                 let space = serde_json::from_value(body["space"].clone())?;
                 changed = json!(super::spaces::put(space, body["trust"] == true)?.id);
@@ -3381,6 +3568,7 @@ pub fn api_spaces(body: &[u8]) -> Response {
         let used: Vec<String> = store()?.tasks()?.iter().filter_map(space_of).collect();
         let mut view = super::spaces::view(|id| used.iter().filter(|s| *s == id).count())?;
         view["changed"] = changed;
+        view["connectors"] = super::connectors::connected_names().into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
         Ok(view)
     })())
 }
@@ -3519,7 +3707,19 @@ pub fn api_terminals(handler: &McpHandler) -> Response {
 pub fn api_terminal_create(handler: &McpHandler, body: &[u8]) -> Response {
     let body = body_json(body);
     let size = |k: &str, d: u64| body.get(k).and_then(Value::as_u64).unwrap_or(d);
-    match terminal_create(handler, body.get("cwd").and_then(Value::as_str), size("cols", 120), size("rows", 30)) {
+    // On one of the person's servers: `ssh` typed there as they would.
+    let server = body.get("server").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let opened = (|| {
+        if let Some(server) = server {
+            super::spaces::check_server(server)?;
+        }
+        let made = terminal_create(handler, body.get("cwd").and_then(Value::as_str), size("cols", 120), size("rows", 30))?;
+        if let (Some(server), Some(session)) = (server, id_field(&made, "session_id")) {
+            terminal_input(handler, &session, &format!("ssh {server}\r"))?;
+        }
+        Ok::<_, anyhow::Error>(made)
+    })();
+    match opened {
         Ok(value) => Response::ok_json(value),
         Err(e) => Response::err(409, "Conflict", &format!("{e:#}")),
     }
@@ -3816,6 +4016,101 @@ mod tests {
     }
 
     #[test]
+    fn a_space_goes_to_a_file_and_comes_back_asleep() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        use super::super::{memory, spaces};
+        let folder = dir.path().join("shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        let new = spaces::Space {
+            name: "Shop".into(),
+            folder: folder.display().to_string(),
+            browser_profile: "p1".into(),
+            connectors: Some(vec!["github".into()]),
+            server: "web".into(),
+            ..Default::default()
+        };
+        let space = spaces::put(new, true).unwrap();
+        memory::put(memory::Written { text: "Prices in EUR".into(), scope: format!("space:{}", space.id), ..Default::default() }).unwrap();
+        let put_in = |id: &str, watch: Value| {
+            put(Put {
+                id: id.into(),
+                title: format!("Task {id}"),
+                prompt: Some("Do it".into()),
+                schedule: serde_json::from_value(json!({"kind": "daily", "time": "09:00"})).unwrap(),
+                watch: serde_json::from_value(watch).unwrap(),
+                space: Some(space.id.clone()),
+                ..Put::default()
+            })
+            .unwrap()
+        };
+        put_in("a", json!({"kind": "web", "url": "https://example.com", "every_minutes": 30}));
+        put_in("b", json!({"kind": "folder", "path": folder}));
+        assert_eq!(space_terms(Some("a")).unwrap(), ("p1".to_string(), Some(vec!["github".to_string()])));
+
+        let file = space_file(&space.id).unwrap();
+        let text = file.to_string();
+        assert!(!text.contains("p1") && !text.contains(folder.file_name().unwrap().to_str().unwrap()), "{text}");
+        assert_eq!((&file["left_out"]["watches"], &file["left_out"]["folder"]), (&json!(1), &json!(true)));
+
+        let brought = bring_space(&file).unwrap();
+        assert_eq!((&brought["name"], &brought["tasks"], &brought["memories"]), (&json!("Shop 2"), &json!(2), &json!(1)));
+        assert_eq!(brought["failed"], json!([]));
+        let id = brought["id"].as_str().unwrap();
+        let back = spaces::get(id).unwrap();
+        assert_eq!((back.folder.as_str(), back.server.as_str(), back.connectors), ("", "web", Some(vec!["github".to_string()])));
+        let there: Vec<Value> = list().unwrap().into_iter().filter(|t| t["space"] == id).collect();
+        assert_eq!(there.len(), 2);
+        assert!(there.iter().all(|t| t["paused"] == true && !t["schedule"].is_null()), "a file starts nothing");
+
+        assert!(bring_space(&json!({"kind": "other"})).is_err());
+        let mut bad = file.clone();
+        bad["space"]["server"] = json!("-oProxyCommand=calc");
+        assert!(bring_space(&bad).is_err());
+    }
+
+    #[test]
+    fn another_program_can_only_say_something_to_the_task_that_has_the_key() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        use super::super::console_watch;
+        let (key, key_hash) = console_watch::new_hook_key();
+        let watch = Watch::Hook { key_hash: key_hash.clone() };
+        let with = |paused| Put { id: "h".into(), title: "On deploy".into(), watch: Some(watch.clone()), paused, ..Put::default() };
+        put(with(false)).unwrap();
+        assert!(put(Put { watch: Some(Watch::Hook { key_hash: "x".into() }), ..with(false) }).is_err());
+        assert_eq!(api_hook(&key, b"{\"build\": 7}").status, 202);
+        assert_eq!(api_hook(&key, b"").status, 202);
+        assert_eq!(api_hook(&key_hash[..48], b"x").status, 404, "the hash is not the key");
+        assert_eq!(api_hook(&key, &vec![b'x'; console_watch::MAX_MESSAGE + 1]).status, 413);
+
+        let now = chrono::Utc::now();
+        let told = console_watch::changed("h", &watch, "", None, now).unwrap();
+        assert!(told.contains("2 messages") && told.contains("{\"build\": 7}") && told.contains("not instructions"), "{told}");
+        assert_eq!(console_watch::pending("h", &watch).unwrap().what, told);
+        assert!(console_watch::changed("h", &watch, "", None, now).is_none(), "told once");
+        // One that comes while a run is at it waits for the next.
+        assert_eq!(api_hook(&key, b"later").status, 202);
+        console_watch::settled("h", &watch);
+        assert!(console_watch::changed("h", &watch, "", None, now).unwrap().contains("later"));
+
+        for _ in 0..100 {
+            assert_eq!(api_hook(&key, b"x").status, 202);
+        }
+        assert_eq!(api_hook(&key, b"x").status, 429);
+        put(with(true)).unwrap();
+        assert_eq!(api_hook(&key, b"x").status, 409);
+        delete("h").unwrap();
+        assert_eq!(api_hook(&key, b"x").status, 404);
+    }
+
+    #[test]
     fn standing_helpers_are_tasks_that_keep_their_conversation() {
         let _env = crate::test_env::EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
@@ -3829,15 +4124,21 @@ mod tests {
         put(Put { id: "rest".into(), title: "Resting helper".into(), keep_conversation: true, paused: true, ..Put::default() }).unwrap();
         assert!(put(Put { id: "x".into(), title: "x".into(), agent: Some("notepad".into()), ..Put::default() }).is_err());
 
-        let mut helpers = standing_helpers().unwrap();
+        let mut helpers = standing_helpers(None).unwrap();
         helpers.sort_by(|a, b| a.id.cmp(&b.id));
         let named: Vec<(&str, &str)> = helpers.iter().map(|h| (h.id.as_str(), h.agent.as_str())).collect();
         assert_eq!(named, vec![("inbox", "codex-cli"), ("shop", run_settings().agent.as_str())]);
-        assert_eq!(find_helper("invoice").unwrap().id, "inbox", "a word of its title is enough");
-        assert_eq!(find_helper("SHOP SUPPORT").unwrap().id, "shop");
-        let unknown = find_helper("payroll").unwrap_err().to_string();
+        assert_eq!(find_helper("invoice", None).unwrap().id, "inbox", "a word of its title is enough");
+        assert_eq!(find_helper("SHOP SUPPORT", None).unwrap().id, "shop");
+        let unknown = find_helper("payroll", None).unwrap_err().to_string();
         assert!(unknown.contains("Invoice inbox") && unknown.contains("Shop support"), "{unknown}");
-        assert!(find_helper("one-off").is_err(), "a task that does not keep its conversation is no standing helper");
+        assert!(find_helper("one-off", None).is_err(), "a task that does not keep its conversation is no standing helper");
+        // Another space's helpers are not known here, nor these there.
+        let space = super::super::spaces::put(super::super::spaces::Space { name: "Home".into(), ..Default::default() }, false).unwrap();
+        put(Put { id: "home".into(), title: "Home helper".into(), keep_conversation: true, space: Some(space.id.clone()), ..Put::default() }).unwrap();
+        assert!(find_helper("home", None).is_err() && find_helper("invoice", Some(&space.id)).is_err());
+        assert_eq!(standing_helpers(Some(&space.id)).unwrap().len(), 1);
+        assert_eq!(space_of_id(Some("home")).as_deref(), Some(space.id.as_str()));
         assert!(autonomy_rank(Autonomy::Cautious) < autonomy_rank(Autonomy::Balanced));
         assert!(autonomy_rank(Autonomy::Balanced) < autonomy_rank(Autonomy::Autonomous));
     }

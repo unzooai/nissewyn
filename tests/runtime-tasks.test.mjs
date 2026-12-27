@@ -337,3 +337,11 @@ test("任务名取第一句时，交给智能体的话也不重复", () => {
   const request = "Say hello in one short sentence. Do not use any tools, just reply.";
   assert.equal(promptOf({ title: titleFromRequest(request), description: request, target: "" }), request);
 });
+
+test("别的程序发来通知：地址的指纹在页面和运行时之间原样往返", () => {
+  const watch = { kind: "hook", key_hash: "a".repeat(64) };
+  const plan = planFromRuntime({ schedule: null, watch, agent: null, keep_conversation: false });
+  assert.deepEqual(plan.watch, { kind: "hook", keyHash: "a".repeat(64) });
+  assert.deepEqual(watchOf(plan), watch);
+  assert.equal(watchOf({ watch: { kind: "hook", keyHash: "" } }), null, "没做地址就不算监视");
+});

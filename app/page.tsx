@@ -955,6 +955,7 @@ function formatTaskTrigger(task: TaskItem) {
   if (task.watch?.kind === "folder") parts.push(t("有新文件时"));
   if (task.watch?.kind === "mail") parts.push(t("收到新邮件时"));
   if (task.watch?.kind === "calendar") parts.push(t("日程开始前"));
+  if (task.watch?.kind === "hook") parts.push(t("收到通知时"));
   return parts.length ? parts.join(" · ") : formatTaskSchedule(task);
 }
 
@@ -9925,7 +9926,9 @@ export default function HomePage() {
             ? t("收到新邮件时")
             : watch?.kind === "calendar"
               ? t("日程开始前")
-              : "",
+              : watch?.kind === "hook"
+                ? t("收到通知时")
+                : "",
     ].filter(Boolean);
     setNotice(parts.length ? t("已设为{schedule}自动运行", { schedule: parts.join(" · ") }) : t("不再重复运行"));
   }

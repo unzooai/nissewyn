@@ -63,7 +63,18 @@ export type Space = {
   brings: string[];
   tasks: number;
   memories: number;
+  /** 能用哪些连接器；没有就是全部。 */
+  connectors?: string[] | null;
+  /** 在自己的哪台服务器上做；空的就是这台电脑。 */
+  server?: string;
 };
+export type SpaceBrought = { id: string; name: string; memories: number; tasks: number; failed: string[] };
+/** 工作区的文件。里面没有登录、密钥、私密记忆和本机路径。 */
+export type SpaceFile = {
+  space: { name: string };
+  left_out?: { private_memories?: number; watches?: number; folder?: boolean; browser?: boolean };
+};
+type SpacesView<Changed = string | null> = { spaces: Space[]; connectors?: { id: string; name: string }[]; changed?: Changed };
 
 export type RunLimits = { runs_per_day: number; tokens_per_day: number; at_once: number };
 export type UsageToday = {
@@ -82,7 +93,7 @@ type Get = <T>(path: string) => Promise<T>;
 
 export function makeRuntimeMore(post: Post, get: Get) {
   const memories = async (body: unknown) => (await post<{ entries?: Memory[] }>("/api/console/memory", body)).entries ?? [];
-  const spaces = (body: unknown) => post<{ spaces: Space[]; changed?: string | null }>("/api/console/spaces", body);
+  const spaces = (body: unknown) => post<SpacesView>("/api/console/spaces", body);
   const extras = (settings: Partial<RunExtras>): RunExtras => ({
     fallback_agent: settings.fallback_agent ?? "",
     accepted_agents: settings.accepted_agents ?? [],
@@ -128,6 +139,17 @@ export function makeRuntimeMore(post: Post, get: Get) {
       memories({ op: "put", ...entry }),
     forget: (id: string) => memories({ op: "forget", id }),
     spaces: async () => (await spaces({ op: "list" })).spaces,
+    spacesView: () => spaces({ op: "list" }),
+    exportSpace: async (id: string) =>
+      (await post<{ file: SpaceFile }>("/api/console/spaces", { op: "export", id })).file,
+    importSpace: async (file: unknown) => {
+      const view = await post<SpacesView<SpaceBrought>>("/api/console/spaces", { op: "import", file });
+      return { spaces: view.spaces, brought: view.changed as SpaceBrought };
+    },
+    /** SSH 设置里写着的服务器。 */
+    servers: async () => (await get<{ servers?: string[] }>("/api/console/servers")).servers ?? [],
+    /** 给“别的程序发来通知”做一个新地址，只给这一次。 */
+    hookKey: () => post<{ key_hash: string; addresses: string[] }>("/api/console/hook-key", {}),
     saveSpace: (space: Partial<Space> & { name: string }, trust: boolean) =>
       spaces({
         op: "put",
@@ -138,6 +160,8 @@ export function makeRuntimeMore(post: Post, get: Get) {
           folder: space.folder ?? "",
           browser_profile: space.browser_profile ?? "",
           archived: space.archived ?? false,
+          ...(space.connectors ? { connectors: space.connectors } : {}),
+          server: space.server ?? "",
         },
       }),
     deleteSpace: async (id: string) => (await spaces({ op: "delete", id })).spaces,

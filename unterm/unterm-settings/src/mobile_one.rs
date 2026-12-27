@@ -62,6 +62,8 @@ pub(crate) fn route(
     Some(match (method, path) {
         ("GET", "/api/one/overview") => Response::ok_json(overview(scope)),
         ("POST", "/api/one/thread") => crate::console_tasks::api_thread(body),
+        // A file a run made: only those its conversation lists.
+        ("POST", "/api/one/output") => crate::console_tasks::api_output(body),
         ("POST", "/api/one/send") => send(handler, &body_json(body)),
         ("POST", "/api/one/decide") => decide(handler, &body_json(body)),
         ("POST", "/api/one/handover") => crate::console_tasks::api_handover(body),
@@ -234,6 +236,9 @@ mod tests {
             assert_eq!(reply.status, 403, "{path}");
         }
         assert!(route(&handler, "full", "GET", "/api/one/nothing", b"").is_none());
+        // Looking at a result is watching; one that is not there is refused.
+        let reply = route(&handler, "readonly", "POST", "/api/one/output", b"{}").expect("a route");
+        assert_eq!(reply.status, 400);
     }
 
     #[test]

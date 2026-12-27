@@ -234,7 +234,7 @@ fn standing(handler: &McpHandler, hub: &str, name: &str, prompt: &str) -> Result
     let standing = agent_session::standing(hub).ok_or_else(|| anyhow!("your session is not one Unterm is running"))?;
     let cap = standing.autonomy.unwrap_or_default();
     let (session, agent, cursor) =
-        super::console_tasks::hand_to_helper(handler, name, &format!("{HELPER_PREAMBLE}\n\n{prompt}"), cap)?;
+        super::console_tasks::hand_to_helper(handler, standing.context.task_id.as_deref(), name, &format!("{HELPER_PREAMBLE}\n\n{prompt}"), cap)?;
     let task = name.trim().to_string();
     helpers().lock().unwrap().insert(
         session.clone(),
@@ -260,13 +260,15 @@ fn start(handler: &McpHandler, hub: &str, agent: &str, prompt: &str) -> Result<S
         return Err(anyhow!("you already have {MAX_HELPERS} helpers; wait for one and continue it instead"));
     }
     let standing = agent_session::standing(hub).ok_or_else(|| anyhow!("your session is not one Unterm is running"))?;
-    let settings = super::console_tasks::run_settings();
+    let (browser_profile, connectors) = super::console_tasks::space_terms(standing.context.task_id.as_deref())?;
     let mut body = json!({
         "agent": agent,
         "prompt": format!("{HELPER_PREAMBLE}\n\n{prompt}"),
         "hosted": true,
         "governed": super::agent_run::supports_governed(agent),
-        "browser_profile": settings.browser_profile,
+        // Its hub's space, not wider.
+        "browser_profile": browser_profile,
+        "connectors": connectors,
         // Told nothing about helpers of its own: it may not have any.
         "helper": true,
     });

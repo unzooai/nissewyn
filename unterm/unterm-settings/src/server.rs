@@ -460,6 +460,13 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         }
     }
 
+    // A message for a task that waits for one, by the key in its address.
+    if req.method == "POST" {
+        if let Some(key) = path.strip_prefix("/hook/") {
+            return super::console_tasks::api_hook(key, &req.body);
+        }
+    }
+
     // Everything else demands the bearer token.
     if !auth_ok(req, auth_token) {
         return Response::err(401, "Unauthorized", "missing or bad bearer token");
@@ -662,6 +669,8 @@ fn route(req: &Request, auth_token: &str, handler: &McpHandler) -> Response {
         ("POST", "/api/console/stop-all") => super::console_tasks::api_stop_all(&req.body),
         ("GET", "/api/console/usage-today") => super::console_tasks::api_usage_today(),
         ("POST", "/api/console/memory") => super::console_tasks::api_memory(&req.body),
+        ("POST", "/api/console/hook-key") => super::console_tasks::api_hook_key(),
+        ("GET", "/api/console/servers") => super::console_tasks::api_servers(),
         ("POST", "/api/console/spaces") => super::console_tasks::api_spaces(&req.body),
         ("POST", "/api/console/computer/tab/element") => super::console_tasks::api_tab_element(&req.body),
         ("POST", "/api/console/computer/tab/reopen") => super::console_tasks::api_tab_reopen(&req.body),

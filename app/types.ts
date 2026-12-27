@@ -60,7 +60,9 @@ export type TaskWatch =
   /** 新邮件。密码（应用专用密码/授权码）只进系统凭据库，不在这里。 */
   | { kind: "mail"; address: string; host: string; filter: string }
   /** 日历里的日程快开始了。日历的 iCal 地址只进系统凭据库。 */
-  | { kind: "calendar"; minutesBefore: number };
+  | { kind: "calendar"; minutesBefore: number }
+  /** 别的程序发来通知（webhook）。地址里的钥匙只显示一次，这里只有它的指纹。 */
+  | { kind: "hook"; keyHash: string };
 
 export type Weekday = "周一" | "周二" | "周三" | "周四" | "周五" | "周六" | "周日";
 

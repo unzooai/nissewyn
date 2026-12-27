@@ -227,7 +227,22 @@ fn segment_risk(words: &[String], piped: bool) -> Risk {
         return Risk::Destructive;
     }
 
+    // The bridge that holds a connected service's key is for the app to
+    // start, not for a command line: it would go round what a space was given.
+    if words.iter().any(|w| w == "connector-stdio") {
+        return Risk::Destructive;
+    }
+
     match program {
+        // What is asked of another machine is as harmful there as here.
+        "ssh" if (1..words.len()).any(|at| {
+            let mut there = words[at..].to_vec();
+            there[0] = program_name(&there[0]);
+            there[0] != "ssh" && segment_risk(&there, false) == Risk::Destructive
+        }) =>
+        {
+            Risk::Destructive
+        }
         // Deleting.
         "rm" | "rmdir" | "rd" | "del" | "erase" | "unlink" | "shred" | "rimraf" | "remove-item" | "ri" | "trash" => {
             Risk::Destructive
@@ -544,6 +559,9 @@ mod tests {
             "aws s3 cp out.csv s3://bucket/",
         ] {
             assert_eq!(risk(command), Risk::ExternalSideEffect, "{command}");
+        }
+        for command in ["ssh web \"rm -rf /srv/old\"", "ssh -p 22 me@web sudo reboot", "ssh web 'cd /srv; rm x'", "ssh -t web /bin/rm x", "nissewyn-cli.exe connector-stdio github"] {
+            assert_eq!(risk(command), Risk::Destructive, "{command}");
         }
         assert_eq!(risk("rsync -a out/ backup/"), Risk::Exec);
         assert_eq!(risk("gh pr list"), Risk::Exec);
