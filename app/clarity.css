@@ -28217,7 +28217,14 @@ body {
 .dev-table th, .dev-table td { padding: 6px 8px; border-bottom: 1px solid var(--clarity-line); text-align: start; }
 .dev-table th { color: var(--clarity-soft); font-weight: 500; }
 .dev-points code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-.dev-limits input[type="number"], .dev-limits input[type="time"] { width: 110px; }
+.dev-limits input[type="number"], .dev-limits input[type="time"], .dev-row > select { width: 130px; padding: 5px 8px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 13px; }
+.dev-row > select { width: auto; max-width: 100%; }
+.dev-view .dev-inline > input[type="checkbox"] { flex: none; width: 16px; min-width: 0; height: 16px; padding: 0; }
+.dev-points, .plugins-card > details { font-size: 13px; }
+.dev-points .link-button { font-size: 12px; }
+.dev-view .plugins-setting > input[type="checkbox"] { justify-self: start; align-self: flex-start; width: 16px; height: 16px; }
+.dev-brief a { color: var(--clarity-blue); }
+@media (max-width: 720px) { .dev-inline { white-space: normal; } .dev-table { display: block; position: relative; overflow-x: auto; white-space: nowrap; } .dev-view .plugins-tabs { flex-wrap: wrap; } }
 
 /* ---- 终端页：一整块夜色，上面是标签，下面是状态栏 ------------------------- */
 .terminal-page {

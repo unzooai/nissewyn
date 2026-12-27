@@ -182,7 +182,7 @@ export function DevView({
     <section className="plugins-view dev-view" aria-label={t("开发维护")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
-          <span>{t("项目")}</span>
+          <span>{t("代码项目")}</span>
         </div>
         {error ? <p className="plugins-error">{error}</p> : null}
         {projects.length > 0 ? (

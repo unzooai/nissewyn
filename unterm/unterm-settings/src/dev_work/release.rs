@@ -448,17 +448,24 @@ fn set_part(id: &str, kind: &str, part: &str, state: &str, detail: &str) -> Resu
 /// A file goes to GitHub as it is on disk.
 fn upload(project: &Project, repo: &str, release: u64, path: &Path) -> Result<()> {
     let name = path.file_name().context("no name")?.to_string_lossy().into_owned();
-    let key = super::super::connectors::key_of("github", project.account.as_deref()).context("GitHub is not connected")?;
-    let base = std::env::var("UNTERM_GITHUB_API").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "https://uploads.github.com".into());
+    let own = std::env::var("UNTERM_GITHUB_API").ok().filter(|v| !v.is_empty());
+    let key = super::super::connectors::key_of("github", project.account.as_deref()).map(|k| format!("Bearer {}", k.key));
+    if key.is_none() && own.is_none() {
+        bail!("GitHub is not connected");
+    }
+    let base = own.unwrap_or_else(|| "https://uploads.github.com".into());
     let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(60 * 60)).build()?;
     let mut url = reqwest::Url::parse(&format!("{}/repos/{repo}/releases/{release}/assets", base.trim_end_matches('/')))?;
     url.query_pairs_mut().append_pair("name", &name);
-    let answer = client
+    let mut ask = client
         .post(url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "unterm")
-        .header("Content-Type", "application/octet-stream")
-        .header("Authorization", format!("Bearer {}", key.key))
+        .header("Content-Type", "application/octet-stream");
+    if let Some(key) = key {
+        ask = ask.header("Authorization", key);
+    }
+    let answer = ask
         .body(std::fs::File::open(path)?)
         .send()
         .map_err(|e| anyhow!("{}", e.without_url()))?;
@@ -698,6 +705,9 @@ pub(super) fn act(body: &Value) -> Result<()> {
         "publish" => publish(&id, body),
         "part" => {
             let (kind, name) = (text("kind"), text("name"));
+            if load(&id).is_none_or(|r| r.state != "public") {
+                bail!("it is not out yet");
+            }
             in_background(format!("release:{id}"), move || {
                 if let Err(e) = part(&id, &kind, &name) {
                     let _ = set_part(&id, &kind, &name, "failed", &format!("{e:#}"));
@@ -827,6 +837,7 @@ mod tests {
         assert!(std::fs::read_to_string(mine.join("package.json")).unwrap().contains("1.0.0"), "the person's own copy is as it was");
         assert!(act(&json!({"id": id, "action": "go", "confirm": "1.1.0"})).is_err(), "the gate has not been passed");
         update(&id, |r| r.state = "draft".into()).unwrap();
+        assert!(act(&json!({"id": id, "action": "part", "kind": "after", "name": "x"})).is_err(), "not before it is out");
         assert!(act(&json!({"id": id, "action": "publish"})).is_err());
         assert!(act(&json!({"id": id, "action": "publish", "confirm": "1.0.0"})).is_err());
         assert!(act(&json!({"id": id, "action": "answer", "issue": 1, "text": "x"})).is_err());

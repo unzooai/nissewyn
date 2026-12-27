@@ -84,7 +84,8 @@ Your folder, {}, is a copy of the project. Read its instructions (AGENTS.md, CLA
 End with one JSON object, and nothing after it:\n\
 {{\"summary\": \"what the project will do when this is reached, and what you leave out\", \"steps\": [{{\"title\": \"one line\", \
 \"what\": \"what to do and where\", \"proof\": \"how anyone can tell it is done\", \"check\": \"a command that passes only when it is, or empty\"}}]}}\n\n\
-- 1 to {MAX_STEPS} steps, in order, each of use on its own and small enough to go over in one sitting. The first one settles the largest doubt.\n\
+- 1 to {MAX_STEPS} steps, in order, each of use on its own and small enough to go over in one sitting. The \
+project's tests run after every step and have to pass: a test goes in the same step as the code that satisfies it. The first one settles the largest doubt.\n\
 - Decide the proof before the work: a test to write first, a command, something to see. Not \"the code is written\".\n\
 - check runs in the project's folder, by itself, and ends. Leave it empty when no command can tell.\n\
 - What needs an account, a payment, a signature or a release is the person's: say so in the summary, do not make it a step.\n\
@@ -282,6 +283,11 @@ mod tests {
             i.goal.as_mut().unwrap().steps = steps;
         })
         .unwrap();
+        let told = &super::super::waiting()[0];
+        assert_eq!((told["what"].as_str(), told["plan"]["steps"][0]["check"].as_str()), (Some("plan"), Some("true")), "read before the yes");
+        for no in ["publish", "go", "commit", "push"] {
+            assert_eq!(super::super::from_phone(&json!({"do": no, "item": id, "project": "p"})).status, 409, "{no} is not for the phone");
+        }
         agree(&id, &json!({})).unwrap();
         assert_eq!(read().unwrap().item(&id).unwrap().status, "queued");
         assert!(another_round(&id).unwrap());

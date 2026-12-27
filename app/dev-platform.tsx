@@ -76,17 +76,30 @@ export function AgentPicker({ agents, value, empty, onChange, label }: { agents:
 
 export function GoalForm({ project, runtime, busy, act }: Common & { project: DevProject }) {
   const [text, setText] = useState("");
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <button type="button" className="dev-button dev-cancel" onClick={() => setOpen(true)}>
+        <Target size={14} aria-hidden="true" />
+        {t("给一个目标，让它自己一步步做完")}
+      </button>
+    );
+  }
   return (
     <form
       className="dev-talk"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (await act(() => runtime.devPost("goal", { project: project.id, text }), t("它先看代码、列出步骤，等你同意再动手"))) setText("");
+        if (await act(() => runtime.devPost("goal", { project: project.id, text }), t("它先看代码、列出步骤，等你同意再动手"))) {
+          setText("");
+          setOpen(false);
+        }
       }}
     >
       <strong>{t("给一个目标，让它自己一步步做完")}</strong>
       <div className="dev-row">
         <textarea
+          autoFocus
           rows={2}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -239,9 +252,9 @@ function Checks({ checks, project, runtime, busy, act, onSettings }: Common & { 
         <li key={c.id} className={c.state === "ok" || c.state === "exempt" ? "is-met" : ""}>
           <span className="dev-row">
             <strong>
-              {c.state === "ok" ? "✓" : c.state === "exempt" ? "–" : c.state === "unknown" ? "?" : "✕"} {checkName(c.id)}
+              {c.state === "ok" ? "✓" : c.state === "exempt" ? "–" : c.state === "unknown" ? "?" : "✕"} {checkName(c.id, c.fix)}
             </strong>
-            {c.state !== "ok" ? <span className="dev-kind">{c.level === "must" ? t("必须") : t("提醒")}</span> : null}
+            {c.state !== "ok" ? <span className="dev-kind">{c.level === "must" ? t("必须") : t("建议有")}</span> : null}
             {c.state === "unknown" ? <span className="plugins-hint">{t("没法确定")}</span> : null}
             {c.state !== "ok" && c.fix === "settings" ? (
               <button type="button" className="link-button" onClick={onSettings}>
@@ -482,7 +495,7 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
                         </button>
                       ) : null}
                     </span>
-                    {part.detail ? <span className="dev-brief">{part.detail}</span> : null}
+                    {part.detail && (part.kind === "package" || part.state !== "ok") ? <span className="dev-brief">{part.detail}</span> : null}
                   </li>
                 );
               })}
@@ -672,7 +685,7 @@ export function Overview({ board, runtime, busy, act, onOpen }: Common & { board
         <table className="dev-table">
           <thead>
             <tr>
-              <th>{t("项目")}</th>
+              <th>{t("代码项目")}</th>
               <th>{t("进行中")}</th>
               <th>{t("等你")}</th>
               <th>{t("体检")}</th>

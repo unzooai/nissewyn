@@ -106,14 +106,14 @@ export function waitsText(why: string | null | undefined): string {
   }
 }
 
-export function checkName(id: string): string {
+export function checkName(id: string, fix = ""): string {
   const [kind, ...rest] = id.split(":");
   const name = rest.join(":");
   switch (kind) {
     case "secret_files":
       return t("没有提交密钥文件");
     case "tests":
-      return t("有测试命令，并且通过");
+      return fix === "settings" ? t("有测试命令") : t("测试通过");
     case "words":
       return t("各种语言的文字齐全");
     case "instructions":

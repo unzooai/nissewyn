@@ -2650,7 +2650,12 @@ pub(crate) fn waiting() -> Vec<Value> {
     for i in book.items.iter().filter(|i| i.status == "held") {
         let what = if i.goal.as_ref().is_some_and(|g| g.state == "proposed") { "plan" } else { "held" };
         let codes: Vec<&str> = i.holds.iter().map(|h| h.code.as_str()).collect();
-        out.push(json!({"id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "at": i.updated_at}));
+        // Nobody says yes to a plan they cannot read, commands included.
+        let plan = i.goal.as_ref().filter(|_| what == "plan").map(|g| {
+            let steps: Vec<Value> = g.steps.iter().map(|s| json!({"title": s.title, "what": s.what, "check": s.check})).collect();
+            json!({"summary": g.summary, "steps": steps})
+        });
+        out.push(json!({"plan": plan, "id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "at": i.updated_at}));
     }
     for p in &book.projects {
         if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {

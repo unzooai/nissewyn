@@ -104,7 +104,7 @@ pub fn items() -> Vec<Value> {
             None,
             item["at"].as_str(),
             json!({"type": "dev", "project": item["project"], "item": item["item"], "what": item["what"]}),
-            json!({"title": item["title"], "project": item["name"], "holds": item["holds"]}),
+            json!({"title": item["title"], "project": item["name"], "holds": item["holds"], "plan": item["plan"]}),
         ));
     }
 

@@ -354,7 +354,7 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     let page = format!("https://github.com/{repo}/compare/{}...{}?expand=1", project.base, item.branch);
     let mut body = item.brief.clone();
     if let Some(goal) = &item.goal {
-        body.push_str(&format!("\n\n{}", goal.as_list()));
+        body.push_str(&format!("\n\n{}", goal.steps.iter().map(|s| format!("- {}", s.title)).collect::<Vec<_>>().join("\n")));
     }
     if !numbers.is_empty() {
         body.push_str("\n\n");
