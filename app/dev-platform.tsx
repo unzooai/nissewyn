@@ -987,6 +987,28 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
           />
           <span className="plugins-hint">{t("加一句界面上的话，每种语言都要有，缺了就不算做完。")}</span>
         </label>
+        <div className="plugins-setting" role="group" aria-label={t("除了界面还要能怎么用")}>
+          <span className="plugins-setting-label">{t("除了界面还要能怎么用")}</span>
+          <div className="dev-row">
+            {(
+              [
+                ["mcp", "MCP"],
+                ["cli", t("命令行（CLI）")],
+                ["api", "API"],
+              ] as const
+            ).map(([id, name]) => (
+              <label key={id} className="dev-inline">
+                <input
+                  type="checkbox"
+                  checked={(profile.ways_in ?? []).includes(id)}
+                  onChange={(e) => setProfile({ ...profile, ways_in: [...(profile.ways_in ?? []).filter((w) => w !== id), ...(e.target.checked ? [id] : [])] })}
+                />
+                {name}
+              </label>
+            ))}
+          </div>
+          <span className="plugins-hint">{t("勾上后，加新功能时要同时补上这些接口，审查也看这一条。游戏、展示网页一般不需要。")}</span>
+        </div>
         <label className="plugins-setting">
           <span className="plugins-setting-label">{t("除了测试还要过的检查")}</span>
           <textarea rows={3} value={gates} onChange={(e) => setGates(e.target.value)} placeholder={"lint = npm run lint\nrelease: size = ./check-size.sh"} />

@@ -19,6 +19,25 @@ const RULES: &[(&str, &str)] = &[
     ("game", "Game: time comes from the frame's delta. Assets keep their licences beside them."),
 ];
 
+/// The ways in the person chose for the project: for who plans, who writes
+/// and who reviews alike.
+pub(super) fn ways_in(profile: &Profile) -> Option<String> {
+    let names: Vec<&str> = [("mcp", "an MCP server"), ("cli", "a command line"), ("api", "an API")]
+        .iter()
+        .filter(|(id, _)| profile.ways_in.iter().any(|w| w == id))
+        .map(|(_, name)| *name)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "This project is also used through {}: something people can newly do in it can be done there too, in the same change, with \
+its description and a test. One that does not exist yet is work of its own: say that it is missing, do not build it on the side. It calls \
+the same code as the interface and can do no more than it. It listens on this computer only and asks who is calling, unless the project \
+says otherwise.",
+            names.join(" and ")
+        )
+    })
+}
+
 pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
     let mut out: Vec<String> = RULES.iter().filter(|(kind, _)| profile.kinds.iter().any(|k| k == kind)).map(|(_, rule)| format!("- {rule}")).collect();
     if !profile.i18n.targets.is_empty() {
@@ -28,6 +47,7 @@ pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
             profile.i18n.targets.join(", ")
         ));
     }
+    out.extend(ways_in(profile).map(|told| format!("- {told}")));
     let most = project.most_files.unwrap_or(MANY_FILES);
     out.push(format!("- Change no more than {most} files. If it takes more, stop and say what the parts would be."));
     if profile.kinds.iter().any(|k| k == "rust") {
@@ -51,5 +71,8 @@ mod tests {
         let p = Profile { kinds: vec!["rust".into()], ..Profile::default() };
         let told = for_project(&Project { most_files: Some(7), ..Project::default() }, &p);
         assert!(told.contains("clippy") && told.contains("no more than 7 files") && !told.contains("versionCode"));
+        assert!(!told.contains("also used through"), "nobody asked for it");
+        let told = ways_in(&Profile { ways_in: vec!["api".into(), "mcp".into()], ..Profile::default() }).unwrap();
+        assert!(told.contains("through an MCP server and an API:"), "{told}");
     }
 }

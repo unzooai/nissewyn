@@ -54,6 +54,12 @@ is changed until the person agrees, and commands in the plan are shown first. Ea
 pass before the next begins. There is a limit on how often the agent goes out (12) and,
 if set, on tokens.
 
+## Ways in: MCP, command line, API
+
+An option of each project, off by default. When ticked, whoever plans, writes or reviews is told
+that a new feature has to be reachable there too, with a test. One that doesn't exist yet isn't
+built on the side: give a goal for it.
+
 ## Health, releases, growth
 
 - **Health** reads files and GitHub, and runs none of the project's commands. A check is

@@ -85,7 +85,8 @@ End with one JSON object, and nothing after it:\n\
 {{\"summary\": \"what the project will do when this is reached, and what you leave out\", \"steps\": [{{\"title\": \"one line\", \
 \"what\": \"what to do and where\", \"proof\": \"how anyone can tell it is done\", \"check\": \"a command that passes only when it is, or empty\"}}]}}\n\n\
 - 1 to {MAX_STEPS} steps, in order, each of use on its own and small enough to go over in one sitting. The \
-project's tests run after every step and have to pass: a test goes in the same step as the code that satisfies it. The first one settles the largest doubt.\n\
+project's tests run after every step and have to pass, so \"write the test\" and \"write the code\" are never two steps, and no proof asks for a test \
+that fails. The first one settles the largest doubt.\n\
 - Decide the proof before the work: a test to write first, a command, something to see. Not \"the code is written\".\n\
 - check runs in the project's folder, by itself, and ends. Leave it empty when no command can tell.\n\
 - What needs an account, a payment, a signature or a release is the person's: say so in the summary, do not make it a step.\n\
@@ -97,6 +98,11 @@ project's tests run after every step and have to pass: a test goes in the same s
     )
 }
 
+/// Said to who writes and to who reviews: otherwise a plan that has the test
+/// in one step and the code in the next sends the work back and forth.
+pub(super) const PASSING: &str = "The project's tests pass at the end of every step. This comes before what the plan says about a step: \
+where it has a test come before its code, the code that makes the test pass belongs to the same step, and nobody has to see the test fail.";
+
 pub(super) fn step_prompt(project: &Project, item: &Item, goal: &Goal) -> String {
     let Some(step) = goal.current() else { return String::new() };
     let test = if project.test.is_empty() { String::new() } else { format!("- Before you finish, this has to pass: `{}`\n", project.test) };
@@ -107,6 +113,7 @@ This step: {}\n{}\nDone when: {}\n\n\
 How to work:\n\
 - Your folder, {}, is a copy of the project made for this goal; the steps before are in it. Work only inside it, and open terminals in it.\n\
 - Only this step. What you find besides it, say in your last reply.\n{test}{check}\
+- {PASSING}\n\
 - Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
 If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
@@ -291,6 +298,8 @@ mod tests {
             assert_eq!(super::super::from_phone(&json!({"do": no, "item": id, "project": "p"})).status, 409, "{no} is not for the phone");
         }
         agree(&id, &json!({})).unwrap();
+        let (project, item) = (Project::default(), read().unwrap().item(&id).unwrap().clone());
+        assert!(step_prompt(&project, &item, item.goal.as_ref().unwrap()).contains(PASSING));
         assert_eq!(read().unwrap().item(&id).unwrap().status, "queued");
         assert!(another_round(&id).unwrap());
         step_passed(&id).unwrap();

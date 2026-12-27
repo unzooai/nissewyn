@@ -1534,6 +1534,16 @@ mod engine_neutral_handler_tests {
     }
 
     #[test]
+    fn an_agents_terminal_opens_no_pager() {
+        let mut env = vec![("PAGER".to_string(), "less".to_string()), ("KEEP".to_string(), "1".to_string())];
+        super::without_pagers(&mut env);
+        for name in ["GIT_PAGER", "GH_PAGER", "PAGER"] {
+            assert_eq!(env.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["cat"], "{name}");
+        }
+        assert!(env.iter().any(|(k, _)| k == "KEEP"));
+    }
+
+    #[test]
     fn session_create_reports_default_shell_launch_decision() {
         let _guard = env_lock().lock();
         unterm_engine::install_next_core_provider();
@@ -5915,6 +5925,15 @@ fn selftest_limited_without_window(err: anyhow::Error) -> Value {
     }
 }
 
+/// For the terminal an agent opens: `git diff` and the like print and end.
+/// In a pager they wait for keys, and the agent's next command is taken for
+/// them: `s` saves to a file, and the rest of the line is its name.
+fn without_pagers(env: &mut Vec<(String, String)>) {
+    const PAGERS: &[&str] = &["GIT_PAGER", "GH_PAGER", "PAGER"];
+    env.retain(|(key, _)| !PAGERS.iter().any(|p| key.eq_ignore_ascii_case(p)));
+    env.extend(PAGERS.iter().map(|p| (p.to_string(), "cat".to_string())));
+}
+
 impl McpHandler {
     pub fn new() -> Self {
         Self
@@ -6967,6 +6986,9 @@ impl McpHandler {
         let command = launch_shell_for_new_pane();
         let mut env = unterm_services::launch_env::current_profile_env();
         env.extend(unterm_services::launch_env::read_unterm_proxy_env().unwrap_or_default());
+        if Self::hosted_session().is_some() {
+            without_pagers(&mut env);
+        }
         let profile_id = unterm_services::server_info::read_current().profile;
         let launch_policy = launch_policy_for_env(&env, &[], profile_id.as_deref());
         let request = SplitSessionRequest {
@@ -7126,6 +7148,9 @@ impl McpHandler {
         } else {
             None
         };
+        if Self::hosted_session().is_some() {
+            without_pagers(&mut env);
+        }
         let mut launch_policy =
             launch_policy_for_env(&env, &overlay_keys, resolved_profile.as_deref());
         apply_launch_policy_requests(params, &mut launch_policy);

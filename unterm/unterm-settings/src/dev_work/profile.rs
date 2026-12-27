@@ -25,6 +25,9 @@ pub struct Profile {
     pub versions: Vec<Version>,
     pub platforms: Vec<Platform>,
     pub i18n: Languages,
+    /// Ways in besides its interface that the person wants it to have:
+    /// mcp | cli | api. None unless they say so.
+    pub ways_in: Vec<String>,
     pub gates: Vec<Gate>,
     pub hosts: Vec<verify::Host>,
     /// Certificates and the like, and when each runs out.
@@ -225,6 +228,9 @@ fn check(p: &Profile) -> Result<()> {
         if !inside(folder) {
             bail!("not a folder of the project: {folder}");
         }
+    }
+    if let Some(other) = p.ways_in.iter().find(|w| !["mcp", "cli", "api"].contains(&w.as_str())) {
+        bail!("not a way in: {other}");
     }
     for host in &p.hosts {
         if !verify::address_ok(&host.ssh) || host.command.trim().is_empty() {

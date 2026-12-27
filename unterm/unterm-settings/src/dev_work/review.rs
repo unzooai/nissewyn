@@ -153,9 +153,13 @@ pub(super) fn go_over(handler: &McpHandler, project: &Project, item: &Item) -> R
     let diff = guard::whole(std::path::Path::new(&item.worktree), &item.base_commit)?;
     let mut asked = format!("{}\n\n{}", item.title, item.brief);
     if let Some(step) = item.goal.as_ref().and_then(goal::Goal::current) {
-        asked.push_str(&format!("\n\nThis step only: {}\nDone when: {}", step.title, step.proof));
+        asked.push_str(&format!("\n\nThis step only: {}\nDone when: {}\n{}", step.title, step.proof, goal::PASSING));
     }
-    let words = prompt(project, "What was asked", &asked, &diff, false);
+    let about = match guides::ways_in(&profile::load(&project.id)) {
+        Some(told) => format!("{told}\n\nWhat was asked"),
+        None => "What was asked".to_string(),
+    };
+    let words = prompt(project, &about, &asked, &diff, false);
     let title = if project.lang == "zh" { format!("复查：{}", item.title) } else { format!("Review: {}", item.title) };
     let (reply, by) = ask_anyone(handler, &project.id, Role::Reviewer, &format!("{}-review", item_task(&item.id)), &title, &words)?;
     verdict(&reply, &by)

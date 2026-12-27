@@ -1850,9 +1850,10 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     // One that never got a word in has no conversation to go on with, nor
     // has one that takes it over.
     let follow_up = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
-    let rules = guides::for_project(&project, &profile::load(&project.id));
+    let profile = profile::load(&project.id);
+    let rules = guides::for_project(&project, &profile);
     let first = || match &item.goal {
-        Some(goal) if goal.state == "planning" => goal::plan_prompt(&project, &item),
+        Some(goal) if goal.state == "planning" => goal::plan_prompt(&project, &item) + &guides::ways_in(&profile).map(|told| format!("\n- {told}")).unwrap_or_default(),
         Some(goal) => goal::step_prompt(&project, &item, goal) + &rules,
         None if item.talk => talk::develop_prompt(&project, &item) + &rules,
         None => work_prompt(&project, &item) + &rules,

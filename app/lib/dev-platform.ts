@@ -57,6 +57,8 @@ export type DevProfile = Record<string, unknown> & {
   versions: { file: string }[];
   platforms: DevPlatform[];
   i18n: { source: string; targets: string[]; missing: string };
+  /** 除了界面还要给出的接口：mcp / cli / api。默认都不要。 */
+  ways_in: string[];
   gates: { name: string; command: string; stage: string; required: boolean }[];
   expiries: { name: string; on: string }[];
   growth: { links: string[]; watch: string[]; about: string; store: string };
