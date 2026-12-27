@@ -1362,6 +1362,12 @@ pub fn decide(
     decide_and_remember(id, request_id, allow, message, interrupt, false)
 }
 
+/// A no from the program itself, with why. There is no such yes: allowing is
+/// left to the person, their rules and the level they chose.
+pub fn turn_down(id: &str, request_id: &str, why: &str) -> Result<Value> {
+    decide_as(id, request_id, false, Some(why), false, "policy", Some(why))
+}
+
 /// [`decide`], and with `remember` (allow only) also keep the answer as a
 /// standing rule: this tool, this exact command, in this session's
 /// workspace -- so the same question is not asked again there. The result

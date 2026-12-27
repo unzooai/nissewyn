@@ -1802,7 +1802,8 @@ open terminals in it. The person's own copy is elsewhere: leave it alone.\n\
 - Read the project's own instructions first (AGENTS.md, CLAUDE.md, CONTRIBUTING, README) and follow its style.\n\
 - Make the smallest change that settles it, with a test when the project has tests. {test}\n\
 - {from}.\n\
-- Change files in place. Deleting a file, even to write it anew, stops the work until the person says yes: only delete what has to go.\n\
+- Change files in place. Never delete a file to write it anew: the first deletion is turned down by itself, and you update the file instead. \
+If a file really has to go, try once more, and the person is asked.\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If you cannot do it without an answer from the person, change nothing and ask in your last reply.\n\n\
@@ -2016,8 +2017,44 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
 
 /// One pass: collect what is due, read what is unread, follow what is
 /// running, start what fits.
+/// Told to an agent whose first deletion of a round is turned down.
+const EDIT_IN_PLACE: &str = "Not deleted. To rewrite a file, update it in place. If it really has to go, try once more, and the person is asked.";
+
+/// Some agents delete a file and add it again to rewrite it, and a deletion
+/// waits for the person: work nobody watches would stand still for that. The
+/// first one of a round is answered no, which allows nothing; the next one is
+/// left to the person as ever. Gives back session and request.
+fn first_deletions(asked: &[Value], working: &HashSet<String>, turned_down: &mut HashSet<String>) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let mut out = Vec::new();
+    for e in asked.iter().filter(|e| working.contains(&text(&e["task_id"]))) {
+        let (approval, call) = (&e["approval"], &e["approval"]["tool_call"]);
+        let (verb, _) = unterm_services::tool_risk::describe(&text(&call["tool"]), &call["arguments"]);
+        let round = format!("{} {}", text(&e["session_id"]), text(&e["run_id"]));
+        if verb == unterm_services::tool_risk::Verb::Delete && approval.get("commit").is_none() && turned_down.insert(round) {
+            out.push((text(&e["session_id"]), text(&approval["request_id"])));
+        }
+    }
+    out
+}
+
+fn turn_down_first_deletions(book: &Book) {
+    static TURNED_DOWN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let working: HashSet<String> = book.items.iter().filter(|i| i.status == "working" && !i.talk).map(|i| item_task(&i.id)).collect();
+    if working.is_empty() {
+        return;
+    }
+    let asked = unterm_services::agent_session::pending_requests();
+    let mut seen = TURNED_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    for (session, request) in first_deletions(&asked, &working, seen.get_or_insert_with(HashSet::new)) {
+        // Already answered by the person in the meantime: theirs stands.
+        let _ = unterm_services::agent_session::turn_down(&session, &request, EDIT_IN_PLACE);
+    }
+}
+
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     let book = read()?;
+    turn_down_first_deletions(&book);
     if book.projects.is_empty() || super::run_settings().held {
         return Ok(());
     }
@@ -2690,6 +2727,23 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn only_the_first_deletion_of_a_round_is_turned_down_and_nothing_is_allowed() {
+        let ask = |task: &str, run: &str, request: &str, kind: &str| {
+            json!({"task_id": task, "session_id": "s", "run_id": run, "approval": {"request_id": request, "tool_call": {"tool": "apply_patch", "arguments": {"input": [{"path": "/w/a.txt", "kind": {"type": kind}}]}}}})
+        };
+        let (working, mut seen) = (HashSet::from(["dev-item-1".to_string()]), HashSet::new());
+        let mut down = |asked: Value| first_deletions(&[asked], &working, &mut seen).len();
+        assert_eq!(down(ask("dev-item-1", "r1", "1", "update")), 0, "a change is not a deletion");
+        assert_eq!(down(ask("task_of_mine", "r1", "2", "delete")), 0, "not the person's own conversations");
+        assert_eq!(down(ask("dev-item-1", "r1", "3", "delete")), 1);
+        assert_eq!(down(ask("dev-item-1", "r1", "4", "delete")), 0, "it insists: the person's to answer");
+        assert_eq!(down(ask("dev-item-1", "r2", "5", "delete")), 1, "another round");
+        let mut sends = ask("dev-item-1", "r3", "6", "delete");
+        sends["approval"]["commit"] = json!({"label": "Delete"});
+        assert_eq!(down(sends), 0, "a deletion on a site is the person's");
     }
 
     /// A bare "origin", and the person's own copy of it.
