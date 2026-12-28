@@ -227,14 +227,14 @@ pub fn classify(tool: &str, input: &Value, cwd: Option<&str>) -> Option<Risk> {
         | "web_search" | "search_web" | "exitplanmode" | "bashoutput" | "view_image" | "notebookread" | "toolsearch"
         | "listmcpresourcestool" | "readmcpresourcetool" => {
             let mut paths = edited_paths(input);
-            paths.extend(input.get("AbsolutePath").and_then(Value::as_str).map(str::to_string));
+            paths.extend(named(input, &["AbsolutePath"]).and_then(Value::as_str).map(str::to_string));
             // Looking is unasked at every level, but not into a file of keys.
             Some(if paths.iter().any(|path| names_a_secret(path)) { Risk::CredentialAccess } else { Risk::Read })
         }
         // Fetching a page reads it, but the request leaves the machine with
         // whatever the URL carries: not a silent read.
         "webfetch" | "web_fetch" | "fetch" | "read_url_content" => Some(Risk::Exec),
-        "edit" | "write" | "multiedit" | "notebookedit" | "write_file" | "write_to_file" | "replace_file_content"
+        "edit" | "edit_file" | "write" | "multiedit" | "notebookedit" | "write_file" | "write_to_file" | "replace_file_content"
         | "multi_replace_file_content" | "create_file" | "str_replace" | "str_replace_editor" | "insert" | "patch"
         | "apply_patch" | "move" => Some(edit_risk(input, cwd)),
         "delete" | "delete_file" => Some(Risk::Destructive),
@@ -260,13 +260,21 @@ pub fn command_of(input: &Value) -> Option<String> {
     None
 }
 
+/// An argument by any of these names, however it is capitalised: agy says
+/// `Path` where the others say `path`, and a path that is not seen is a file
+/// nobody judged.
+pub(crate) fn named<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    let map = input.as_object()?;
+    keys.iter().find_map(|key| map.get(*key).or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)))
+}
+
 /// Every file an edit names: Claude's `file_path`/`notebook_path`, the
 /// ACP agents' `path`/`TargetFile`, Codex's patch entries.
 pub fn edited_paths(input: &Value) -> Vec<String> {
     fn take(value: &Value, out: &mut Vec<String>) {
         // `filepath`: OpenCode's write and edit.
         for key in ["file_path", "filepath", "notebook_path", "path", "TargetFile", "target_file", "destination"] {
-            if let Some(path) = value.get(key).and_then(Value::as_str) {
+            if let Some(path) = named(value, &[key]).and_then(Value::as_str) {
                 out.push(path.to_string());
             }
         }
@@ -554,7 +562,7 @@ fn relative_to(text: &str, cwd: &str) -> String {
 }
 
 fn describe_full(tool: &str, input: &Value) -> (Verb, String) {
-    let field = |keys: &[&str]| keys.iter().find_map(|k| input.get(*k).and_then(Value::as_str)).unwrap_or_default().to_string();
+    let field = |keys: &[&str]| keys.iter().find_map(|k| named(input, &[k]).and_then(Value::as_str)).unwrap_or_default().to_string();
     if let Some((server, name)) = mcp_parts(tool).or_else(|| tool.strip_prefix("mcp__").map(|rest| ("", rest))) {
         let pretty = name.replace('_', " ");
         if server == "unterm" {
@@ -614,7 +622,7 @@ fn describe_full(tool: &str, input: &Value) -> (Verb, String) {
         | "web_search" | "search_web" => (Verb::Search, field(&["pattern", "query", "Query", "Pattern", "SearchPath"])),
         "list" | "ls" | "list_dir" | "list_directory" => (Verb::Read, field(&["path", "DirectoryPath", "directory"])),
         "webfetch" | "web_fetch" | "fetch" | "read_url_content" => (Verb::Open, field(&["url", "Url"])),
-        "edit" | "write" | "multiedit" | "notebookedit" | "write_file" | "write_to_file" | "replace_file_content"
+        "edit" | "edit_file" | "write" | "multiedit" | "notebookedit" | "write_file" | "write_to_file" | "replace_file_content"
         | "multi_replace_file_content" | "create_file" | "str_replace" | "str_replace_editor" | "insert" | "patch"
         | "apply_patch" | "move" => {
             let verb = if deletes(input) { Verb::Delete } else { Verb::Edit };
@@ -795,6 +803,25 @@ mod tests {
         assert_eq!(risk("run_command", json!({"CommandLine": "dir"})), Some(Risk::Exec));
         assert_eq!(risk("execute", json!({"command": "curl -X POST https://x -d 1"})), Some(Risk::ExternalSideEffect));
         assert_eq!(risk("view_file", json!({"AbsolutePath": "/x"})), Some(Risk::Read));
+    }
+
+    /// agy 1.6.4, live: writing its own copy's package.json stopped the
+    /// work to ask, and the question did not say which file.
+    #[test]
+    fn a_path_is_seen_however_its_name_is_written() {
+        let judge = |tool: &str, input: Value| classify(tool, &input, Some("/w/copy"));
+        let write = |path: &str| judge("write_file", json!({"Path": path, "Content": "x"}));
+        assert_eq!(write("/w/copy/package.json"), Some(Risk::LocalMutation));
+        assert_eq!(write("src/a.mjs"), Some(Risk::LocalMutation));
+        assert_eq!(write("/w/other/package.json"), Some(Risk::ExternalSideEffect));
+        assert_eq!(write("/w/copy/../other/x"), Some(Risk::ExternalSideEffect));
+        assert_eq!(judge("edit_file", json!({"Path": "/w/copy/a.js", "Edits": []})), Some(Risk::LocalMutation));
+        assert_eq!(judge("edit_file", json!({"Path": "/w/other/a.js", "Edits": []})), Some(Risk::ExternalSideEffect));
+        assert_eq!(judge("read_file", json!({"Path": "/w/copy/.env"})), Some(Risk::CredentialAccess));
+        assert_eq!(judge("write_file", json!({"Content": "x"})), Some(Risk::ExternalSideEffect), "nowhere is asked about");
+        let (verb, target) = describe("write_file", &json!({"Path": "/w/copy/package.json"}));
+        assert!(matches!(verb, Verb::Edit) && target == "/w/copy/package.json");
+        assert_eq!(describe("read_file", &json!({"Path": "/x"})).1, "/x");
     }
 
     #[test]

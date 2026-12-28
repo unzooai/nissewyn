@@ -1,15 +1,18 @@
 "use client";
 
 import { ChevronDown, ChevronRight, HandGrab, SquareTerminal } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Question } from "./conversations";
 import { TerminalView, type ComputerPanelProps } from "./computer-panel";
 import { t } from "./i18n";
 import { activityLine } from "./lib/conversation";
 import { devErrorText, lasted, logLines, nowText, onlyBad, type DevItem, type DevLive } from "./lib/dev-work";
-import type { RuntimeTaskPort } from "./lib/provider";
+import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
 
 export type LivePort = Pick<RuntimeTaskPort, "devPost" | "terminalScreen" | "terminalInput">;
 type TakeOver = ComputerPanelProps["onOpenTerminal"];
+/** 就地回答智能体问的事；答完重新读一次。 */
+export const Decide = createContext<(sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>>(async () => undefined);
 
 /** 一段输出：出错的行标出来，打开时停在第一处；也可以只看出错的。 */
 export function LogView({ text, live = false, label }: { text: string; live?: boolean; label: string }) {
@@ -73,6 +76,7 @@ export function LiveWork({
   const [open, setOpen] = useState(false);
   const [clock, setClock] = useState<number | null>(null);
   const started = item.now?.stage?.started_at;
+  const decide = useContext(Decide);
   useEffect(() => {
     if (!started) return;
     const tick = () => setClock(Date.now());
@@ -87,6 +91,9 @@ export function LiveWork({
   const since = started && clock ? lasted(clock - Date.parse(started)) : "";
   return (
     <div className="dev-live">
+      {(item.asks ?? []).map((ask) => (
+        <Question key={`${ask.session_id}:${ask.request_id}`} item={ask} onDecide={(decision) => decide(ask.session_id, ask.request_id ?? "", decision)} />
+      ))}
       <button type="button" className="dev-live-line" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <i className="plugins-dot is-running" />

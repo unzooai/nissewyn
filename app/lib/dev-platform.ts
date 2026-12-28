@@ -13,6 +13,10 @@ export type DevGoal = {
   most_rounds: number;
   rounds: number;
   summary: string;
+  /** 从零开始做的。 */
+  fresh?: boolean;
+  /** 从零开始的才有：怎么打开看，一个网页或者一条命令。 */
+  open?: string;
   /** 从零开始的才有：计划里说的测试命令。 */
   test?: string;
 };

@@ -260,6 +260,23 @@ fn sibling_program(stem: &str, env: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// Opens a page that runs on this computer, and nothing else, in the
+/// system's browser: "open it and see" for software made here.
+#[tauri::command]
+fn open_local(url: String) -> Result<(), String> {
+    if !is_local(&url) {
+        return Err("only pages on this computer".into());
+    }
+    open::that_detached(&url).map_err(|e| e.to_string())
+}
+
+fn is_local(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) else { return false };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let port = host.strip_prefix("localhost:").or_else(|| host.strip_prefix("127.0.0.1:"));
+    port.is_some_and(|p| p.parse::<u16>().is_ok()) && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.~%".contains(c))
+}
+
 /// Show a file a task made in the system's file manager, selected. Only an
 /// existing file or folder; nothing is run but the file manager itself.
 #[tauri::command]
@@ -459,6 +476,16 @@ X-GNOME-Autostart-enabled=true\n"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_pages_on_this_computer_are_opened() {
+        for yes in ["http://localhost:5173/", "http://127.0.0.1:21000/a%20b.html", "https://localhost:8443"] {
+            assert!(super::is_local(yes), "{yes}");
+        }
+        for no in ["http://example.com:80/", "file:///c:/x.exe", "http://localhost:80@evil.com/", "http://localhost/", "http://localhost:1/&calc", "http://localhost.evil:80/"] {
+            assert!(!super::is_local(no), "{no}");
+        }
+    }
+
     use super::*;
     use std::path::Path;
 
@@ -710,6 +737,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             core_connection,
             reveal_path,
+            open_local,
             pick_folder,
             autostart_get,
             autostart_set,

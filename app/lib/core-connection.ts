@@ -94,6 +94,13 @@ export async function revealPath(path: string): Promise<void> {
   await invoke("reveal_path", { path });
 }
 
+/** 用系统的浏览器打开这台电脑上正在跑的网页。 */
+export async function openLocal(url: string): Promise<void> {
+  const invoke = tauri()?.core?.invoke;
+  if (invoke) await invoke("open_local", { url });
+  else window.open(url, "_blank", "noopener");
+}
+
 // ---- Upgrades (desktop app only; see src-tauri/src/service.rs and release.rs) -----
 
 /** 升级前留下的旧后台服务还在不在，它在忙什么（`work` 为 null：它没说）。 */

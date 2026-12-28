@@ -29355,7 +29355,54 @@ body {
 .new-project-fields > label, .new-project-place { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .new-project-fields input:not([type="checkbox"]) { flex: 0 1 260px; min-width: 0; padding: 6px 9px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; }
 .new-project-fields input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; }
-.new-project-place code { min-width: 0; overflow: hidden; color: var(--clarity-ink); text-overflow: ellipsis; white-space: nowrap; }
-.new-project-place .link-button { display: inline-flex; flex: none; align-items: center; gap: 4px; }
+.new-project-place { flex-wrap: wrap; }
+.new-project-place > label { display: flex; flex: 1 1 320px; align-items: center; gap: 8px; min-width: 0; }
+.new-project-fields .new-project-place input { flex: 1; }
+.new-project-fields span { flex: none; white-space: nowrap; }
+.new-project-github > span { white-space: normal; flex-shrink: 1; }
+.dev-live .conversation-question { margin: 0 0 8px; }
 .new-project-fields p { margin: 0; font-size: 12px; }
 .new-project-idea { width: 100%; padding: 9px 11px; border: 1px solid var(--clarity-line); border-radius: 10px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 14px; }
+
+/* ---- 从零做一个软件：到哪了、下一步点哪里 -------------------------------- */
+.dev-making {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--clarity-line);
+  border-radius: 12px;
+  background: var(--clarity-panel, #fff);
+}
+.dev-making.is-yours { border-color: var(--clarity-blue); }
+.dev-making > * { min-width: 0; margin: 0; }
+.dev-making ol { margin: 0; padding: 0; list-style: none; }
+.dev-making-parts { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.dev-making-parts li,
+.dev-making-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--clarity-soft);
+  font-size: 13px;
+}
+.dev-making i {
+  display: inline-grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 1px solid var(--clarity-line);
+  border-radius: 50%;
+  font-size: 11px;
+  font-style: normal;
+}
+.dev-making i.plugins-dot { width: 7px; height: 7px; border: 0; }
+.dev-making li.is-done i { border-color: #178a5b; background: #178a5b; color: #fff; }
+.dev-making li.is-now { color: var(--clarity-ink); font-weight: 600; }
+.dev-making li.is-now i { border-color: var(--clarity-blue); background: var(--clarity-blue); color: #fff; }
+.dev-making-now h3 { margin: 0 0 4px; font-size: 19px; line-height: 1.4; }
+.dev-making-now p { margin: 0; color: var(--clarity-soft); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.dev-making-steps { display: grid; gap: 8px; }
+.dev-making-try { color: var(--clarity-soft); font-size: 13px; overflow-wrap: anywhere; }
+.dev-making .dev-live:has(> .conversation-question) { border: 0; overflow: visible; }

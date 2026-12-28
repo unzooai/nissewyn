@@ -237,6 +237,8 @@ pub fn set(id: &str, cli: &str, connect: bool) -> Result<Value> {
             if connect {
                 let entry = match format {
                     Format::OpenCode => json!({"type": "local", "enabled": true, "command": [cli, "mcp-stdio"]}),
+                    // It drops tools with a dot in their name.
+                    _ if client.id == "agy" => json!({"type": "stdio", "command": cli, "args": ["mcp-stdio", "--plain-names"]}),
                     Format::DesktopServers => json!({"command": cli, "args": ["mcp-stdio"]}),
                     _ => json!({"type": "stdio", "command": cli, "args": ["mcp-stdio"]}),
                 };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -119,4 +119,22 @@ test("只在这台电脑上的项目，做好的由人放进去；在 GitHub 上
   assert.ok(!itemActions({ ...done, status: "held" }, true).includes("take"));
   assert.match(devErrorText(new Error("not_on_base:main")), /main/);
   assert.ok(!/unsaved_changes/.test(devErrorText(new Error("unsaved_changes"))));
+});
+
+test("从零做的软件，随时说得出到哪了、轮到谁", () => {
+  const at = (status, state, more = {}) => makingOf([item("other", "listed"), item("x", status, { goal: { fresh: true, state }, ...more })])?.stage;
+  assert.equal(makingOf([item("x", "working", { goal: { state: "going" } })]), null, "老项目用原来的页面");
+  assert.equal(at("queued", "planning"), "planning");
+  assert.equal(at("held", "proposed"), "agree");
+  assert.equal(at("queued", "going"), "making");
+  assert.equal(at("checking", "going"), "making");
+  assert.equal(at("working", "going", { waiting: true }), "asks");
+  assert.equal(at("checking", "going", { waiting: true }), "asks", "审查的也会问");
+  assert.equal(at("held", "going"), "stuck");
+  assert.equal(at("failed", "planning"), "stuck");
+  assert.equal(at("branch", "done"), "ready");
+  assert.equal(at("done", "done"), "taken");
+  assert.equal(at("dismissed", "going"), undefined);
+  assert.equal(makingPart("asks", true), 1, "列步骤时问的，还没到做");
+  assert.deepEqual(["planning", "agree", "making", "asks", "stuck", "ready", "taken"].map((stage) => makingPart(stage)), [1, 1, 2, 2, 2, 3, 4]);
 });

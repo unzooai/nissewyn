@@ -508,7 +508,12 @@ fn apply_mcp_json(
         let entry = if opencode {
             json!({ "type": "local", "enabled": true, "command": [cli, "mcp-stdio"] })
         } else {
-            json!({ "type": "stdio", "command": cli, "args": ["mcp-stdio"] })
+            let mut args = vec!["mcp-stdio"];
+            // agy drops tools with a dot in their name.
+            if path.ends_with(".gemini/config/mcp_config.json") {
+                args.push("--plain-names");
+            }
+            json!({ "type": "stdio", "command": cli, "args": args })
         };
         map.insert("unterm".to_string(), entry);
     }

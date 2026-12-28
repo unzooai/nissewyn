@@ -13547,6 +13547,7 @@ export default function HomePage() {
             runtime={workspaceProvider.runtime}
             notify={setNotice}
             focus={devFocus}
+            onDecide={decideInConversation}
             onOpenTask={(taskId) => {
               setConversationId(taskId);
               openView("home");

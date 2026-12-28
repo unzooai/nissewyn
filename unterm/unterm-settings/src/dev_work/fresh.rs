@@ -37,7 +37,14 @@ pub(super) fn create(body: &Value) -> Result<Value> {
             std::fs::create_dir_all(&home)?;
             home
         }
-        into => PathBuf::from(into),
+        into => {
+            let into = PathBuf::from(into);
+            // The usual place, typed out, may not be there yet.
+            if home().is_some_and(|home| home == into) {
+                std::fs::create_dir_all(&into)?;
+            }
+            into
+        }
     };
     if !parent.is_dir() {
         bail!("not a folder: {}", parent.display());
@@ -98,11 +105,16 @@ pub(super) fn planning(goal: &goal::Goal) -> String {
     let name = if goal.unnamed { "\n- Add \"name\" to the JSON object: a short name for this software, at most 30 characters." } else { "" };
     format!(
         "\n- Nothing is built yet: the folder has a README with the person's words and nothing else. Choose what to build it with: \
-common, well kept, and as little of it as the goal needs; prefer what is already installed on this computer. Say in the summary what you chose and why, \
-in words somebody who does not program understands.\n\
+common, well kept, and as little of it as the goal needs; prefer what is already installed on this computer. Say in the first step what you chose and why.\n\
 - The first step ends with something that starts and shows the core of it, and with one command that runs its tests. \
 The README says how to install, start and test it, and every step keeps that true.\n\
 - Add \"test\" to the JSON object: that one command, which runs all of its tests, those of later steps too.\n\
+- Add \"open\" to the JSON object: how a person opens it to see it. For a page that needs no server of its own, the path of its HTML file, \
+for example index.html (it is served to them over http); otherwise the one command that starts it and prints its address, without && or a second command. \
+From the first step on this works, and the person looks at it after any step.\n\
+- The summary and the step titles are read by somebody who may never have programmed. Summary: at most 150 words, what they will be able to do with it, \
+then what you decided for them that they may want otherwise, at most five points. Titles: what works after the step, seen from their side. \
+No file names, commands or technical terms in either: those belong in what, proof and check.\n\
 - What the person did not say, decide sensibly, and list it in the summary, so that they can object.{name}"
     )
 }

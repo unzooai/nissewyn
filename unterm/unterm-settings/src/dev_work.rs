@@ -58,6 +58,7 @@ mod review;
 mod talk;
 mod tidy;
 mod trace;
+mod tryout;
 mod verify;
 mod who;
 mod worker;
@@ -2592,9 +2593,16 @@ fn view() -> Result<Value> {
                     })
                 })
                 .collect();
-            if i.status == "working" {
-                let waiting = console_tasks::latest_turn(&item_task(&i.id)).ok().flatten().is_some_and(|t| t["waiting"] == true);
+            // Who writes it asks the person, or who goes over it does.
+            let asking = match i.status.as_str() {
+                "working" => Some(item_task(&i.id)),
+                "checking" => Some(format!("{}-review", item_task(&i.id))),
+                _ => None,
+            };
+            if let Some(turn) = asking.and_then(|task| console_tasks::latest_turn(&task).ok().flatten()) {
+                let waiting = turn["waiting"] == true;
                 v["waiting"] = json!(waiting);
+                v["asks"] = json!(if waiting { questions(&turn) } else { vec![] });
             }
             if matches!(i.status.as_str(), "working" | "checking") {
                 v["now"] = live::brief(i);
@@ -2623,6 +2631,25 @@ fn view() -> Result<Value> {
 
 /// What an item's work looks like now: the check that runs, or the agent with
 /// its terminals and the last things it did.
+/// What a turn waits for the person to say yes to, each with the session
+/// the answer goes to: its own, or a helper's.
+fn questions(turn: &Value) -> Vec<Value> {
+    let of = |from: &Value| -> Vec<Value> {
+        let session = from["session_id"].clone();
+        let open = |a: &&Value| a["request_id"].is_string() && a["decided_by"].is_null();
+        from["activity"].as_array().into_iter().flatten().filter(open).map(|a| {
+            let mut a = a.clone();
+            a["session_id"] = session.clone();
+            a
+        }).collect()
+    };
+    let mut out = of(turn);
+    for helper in turn["helpers"].as_array().into_iter().flatten().filter(|h| !matches!(h["state"].as_str(), Some("done" | "failed" | "stopped"))) {
+        out.extend(of(helper));
+    }
+    out
+}
+
 fn look_in(id: &str) -> Result<Value> {
     let item = read()?.item(id)?.clone();
     let mut v = live::view(&item);
@@ -2697,7 +2724,15 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/say") => talk::say(body).map(done),
         ("POST", "/api/dev/topic") => talk::new_topic(body.get("project").and_then(Value::as_str).unwrap_or("")).map(done),
         ("POST", "/api/dev/say/decide") => talk::decide(body).map(done),
-        ("POST", "/api/dev/item") => act(body).map(done),
+        ("POST", "/api/dev/item") => {
+            // Its copy goes: what was started in there to look at it as well.
+            if matches!(text("action"), "take" | "dismiss") {
+                if let Some(project) = read().ok().and_then(|b| b.item(id).ok().map(|i| i.project.clone())) {
+                    tryout::close(handler, &project);
+                }
+            }
+            act(body).map(done)
+        }
         ("POST", "/api/dev/diff") => difference(id),
         ("POST", "/api/dev/limits") => set_limits(body).map(done),
         ("POST", "/api/dev/worker") => worker::set(body).map(done),
@@ -2705,6 +2740,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/room") => worker::room(),
         ("POST", "/api/dev/clean") => worker::clean(body.get("cache").and_then(Value::as_bool).unwrap_or(false)).map(|n| json!({"removed": n})),
         ("POST", "/api/dev/serve") => worker::serve(handler, id, body.get("on").and_then(Value::as_bool).unwrap_or(true)),
+        ("POST", "/api/dev/try") => tryout::open(handler, body),
         ("POST", "/api/dev/runs") => trace::list(id),
         ("POST", "/api/dev/live") => look_in(id),
         ("POST", "/api/dev/ledger") => Ok(ledger::view(Some(id).filter(|i| !i.is_empty()))),
@@ -2910,6 +2946,18 @@ mod tests {
         for other in ["https://gitlab.com/acme/tool", "https://github.com.evil.example/acme/tool", "--upload-pack=x/y", "acme", "a/b/c"] {
             assert_eq!(typed_repo(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_question_goes_with_the_session_that_asked_it() {
+        let turn = json!({"session_id": "s1", "activity": [
+                {"tool": "read_file"},
+                {"tool": "write_file", "request_id": "1", "decided_by": "autonomy"},
+                {"tool": "write_file", "request_id": "2", "target": "a.txt"}],
+            "helpers": [{"session_id": "s2", "state": "running", "activity": [{"request_id": "1"}]},
+                {"session_id": "s3", "state": "done", "activity": [{"request_id": "9"}]}]});
+        let asked: Vec<(String, String)> = questions(&turn).iter().map(|q| (text_of(q, "session_id"), text_of(q, "request_id"))).collect();
+        assert_eq!(asked, [("s1".to_string(), "2".to_string()), ("s2".into(), "1".into())]);
     }
 
     #[test]
