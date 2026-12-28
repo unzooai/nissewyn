@@ -110,3 +110,13 @@ test("a stopped item says what was tried and what there is to decide", () => {
   const actions = itemActions(item("x", "held", { worktree: "w", holds: [{ code: "time", detail: "120" }] }));
   assert.ok(actions.includes("start") && actions.includes("revise") && !actions.includes("push"));
 });
+
+test("只在这台电脑上的项目，做好的由人放进去；在 GitHub 上的没有这一步", () => {
+  const done = { status: "branch", worktree: "w", holds: [] };
+  assert.equal(itemActions(done, true)[0], "take");
+  assert.ok(!itemActions(done).includes("take"));
+  assert.ok(!itemActions({ ...done, status: "pr" }, true).includes("take"));
+  assert.ok(!itemActions({ ...done, status: "held" }, true).includes("take"));
+  assert.match(devErrorText(new Error("not_on_base:main")), /main/);
+  assert.ok(!/unsaved_changes/.test(devErrorText(new Error("unsaved_changes"))));
+});

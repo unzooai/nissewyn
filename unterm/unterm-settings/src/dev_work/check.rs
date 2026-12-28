@@ -323,6 +323,9 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         i.repairs = 0;
     })
     .map_err(trouble("check"))?;
+    if let Err(e) = fresh::learn_tests(&project, &item) {
+        log::warn!("dev work: looking for the tests of {id}: {e:#}");
+    }
     live::during(id, "push", "", "", || push(id, &project, &head, &numbers))?;
     trace::finish(id, json!({"outcome": "passed", "head": head, "changed": leaving.files.len()}));
     goal::step_passed(id).map_err(trouble("check"))

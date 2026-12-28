@@ -1,11 +1,10 @@
-/** English for Dev maintenance: looking after code projects (keyed by the Chinese source text). */
+/** English for Development: looking after code projects (keyed by the Chinese source text). */
 export const enPage16: Record<string, string> = {
-  "开发维护": "Dev maintenance",
+  "软件开发": "Development",
   "维护": "Dev",
   "收集用户反馈，挑出要做的交给智能体，改好后开草稿 PR。": "Collects user feedback, hands what you pick to an agent, and opens a draft PR when it's done.",
-  "开发维护交来的": "From dev maintenance",
+  "软件开发交来的": "From Development",
   "项目": "Projects",
-  "添加项目": "Add project",
   "正在下载": "Downloading",
   "{count} 项进行中": "In progress: {count}",
   "{count} 项等你": "Waiting for you: {count}",
@@ -25,14 +24,10 @@ export const enPage16: Record<string, string> = {
   "要你看一眼": "Needs a look",
   "没有做成": "Didn't work out",
   "已推送分支": "Branch pushed",
-  "已提交到本地分支": "Committed to a local branch",
   "草稿 PR #{number}": "Draft PR #{number}",
   "已合并": "Merged",
   "不做": "Dismiss",
   "待选": "To pick from",
-  "让智能体替你维护代码项目": "Let an agent look after your code projects",
-  "它定时收集 GitHub 上的 Issue 和你粘贴的群聊反馈，整理成清单。你勾选要做的，智能体改好、跑过测试，再开一个草稿 PR 给你看。合并、发布和回复用户都由你来做。":
-    "It collects GitHub issues on a schedule, plus any chat feedback you paste in, and sorts them into a list. You pick what to do; an agent makes the change, runs the tests and opens a draft PR for you to review. Merging, releasing and replying to users stay with you.",
   "代码已经在这台电脑上": "The code is on this computer",
   "选项目的文件夹，GitHub 仓库会自动认出来。智能体在单独的工作副本里改，不动你文件夹里正在写的东西。":
     "Choose the project's folder; its GitHub repository is recognized automatically. Agents work in a separate copy, so what you're in the middle of writing stays untouched.",

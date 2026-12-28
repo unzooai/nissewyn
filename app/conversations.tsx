@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock3,
+  Code2,
   FileText,
   FolderOpen,
   LoaderCircle,
@@ -33,6 +34,8 @@ import type { ApprovalDecision, TabView, TerminalScreen } from "./lib/provider";
 import { ComputerPanel } from "./computer-panel";
 import { AttachedChips, OwnCopyBar, ProposedMemories, QueuedMessages, SkippedChanges, StopEverything } from "./conversation-more";
 import type { Attached, RuntimeMore, Space } from "./lib/runtime-more";
+import { devErrorText } from "./lib/dev-work";
+import { NewProjectFields, plainNewProject, startNewProject, useDevBoard, type DevPort } from "./new-project";
 import { MarkdownView } from "./markdown-view";
 import { dollars, guessMailHost, runFacts, type RuntimeActivity, type RuntimeHandover, type RuntimeHelper, type RuntimeThread, type RuntimeTurn } from "./lib/runtime-tasks";
 import {
@@ -42,6 +45,7 @@ import {
   commitLine,
   computerOf,
   conversationExamples,
+  softwareExamples,
   conversationStatus,
   conversationStatusLabel,
   decisionLabel,
@@ -110,6 +114,10 @@ export type ConversationsProps = {
   newText?: string;
   onStart: (request: string, space?: string) => Promise<string | null>;
   onFollowUp: (taskId: string, text: string, attached?: Attached[]) => Promise<void>;
+  /** “软件开发”这种任务：交给它的项目，去那一页接着看。 */
+  dev?: DevPort;
+  notify?: (message: string) => void;
+  onOpenProject?: (id: string) => void;
   /** 排队、记忆、选取网页元素这些。没有本机运行时就没有。 */
   more: RuntimeMore;
   spaces?: Space[];
@@ -215,8 +223,14 @@ function shortTime(iso: string): string {
 
 let seededNonce = -1;
 
-function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentName, spaces = [] }: ConversationsProps) {
+function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentName, spaces = [], dev, notify, onOpenProject }: ConversationsProps) {
   const [text, setText] = useState("");
+  const [kind, setKind] = useState<"task" | "software">("task");
+  /** 软件开发：空的是新项目，不然是接着做的那个。 */
+  const [project, setProject] = useState("");
+  const [options, setOptions] = useState(plainNewProject);
+  const software = kind === "software" && dev !== undefined;
+  const board = useDevBoard(dev, software);
   const [space, setSpace] = useState("");
   const usable = spaces.filter((item) => !item.archived);
   const [busy, setBusy] = useState(false);
@@ -230,6 +244,7 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
       // A request handed over from elsewhere, filled in once per new conversation.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setText(newText);
+      setKind("task");
     }
     input.current?.focus();
     // Only a new conversation takes the text, not a later change of it.
@@ -239,20 +254,33 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
   async function send() {
     const request = text.trim();
     if (!request || busy) {
-      if (!request) setError(t("写下你想让智能体做什么"));
+      if (!request) setError(software ? t("写下你想做什么软件") : t("写下你想让智能体做什么"));
       input.current?.focus();
       return;
     }
     setBusy(true);
     setError(null);
     try {
+      if (software && dev) {
+        let opened = project;
+        if (project) {
+          await dev.devPost("goal", { project, text: request });
+        } else {
+          const made = await startNewProject(dev, request, options);
+          if (made.warning) notify?.(made.warning);
+          opened = made.id;
+        }
+        setText("");
+        onOpenProject?.(opened);
+        return;
+      }
       const id = await onStart(request, space || undefined);
       if (id) {
         setText("");
         onSelect(id);
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(software ? devErrorText(failure) : failure instanceof Error ? failure.message : String(failure));
     } finally {
       setBusy(false);
     }
@@ -260,9 +288,32 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
 
   return (
     <div className="conversation-start">
-      <h2>{t("想让智能体做什么？")}</h2>
+      <h2>{software ? t("想做什么软件？") : t("想让智能体做什么？")}</h2>
+      {dev ? (
+        <div className="conversation-kinds" role="radiogroup" aria-label={t("任务类型")}>
+          {(["task", "software"] as const).map((one) => (
+            <button
+              key={one}
+              type="button"
+              role="radio"
+              aria-checked={kind === one}
+              className={kind === one ? "is-active" : ""}
+              onClick={() => {
+                setKind(one);
+                setError(null);
+                input.current?.focus();
+              }}
+            >
+              {one === "task" ? <MessageSquarePlus size={14} aria-hidden="true" /> : <Code2 size={14} aria-hidden="true" />}
+              {one === "task" ? t("日常任务") : t("软件开发")}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <p>
-        {agentName
+        {software
+          ? t("说清楚做什么、给谁用。它先列出步骤，你同意了再一步步写，每一步都要检查通过。")
+          : agentName
           ? t("{agent} 会用这台电脑上的终端和浏览器去做，有风险的操作会先问你。", { agent: agentName })
           : t("智能体会用这台电脑上的终端和浏览器去做，有风险的操作会先问你。")}
       </p>
@@ -276,10 +327,32 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
         onSend={send}
         busy={busy}
         inputRef={input}
-        placeholder={t("比如：打开我们官网，检查每个页面有没有失效的链接，整理成一张表")}
+        placeholder={
+          software
+            ? project
+              ? t("比如：支持深色模式，所有页面都要能看清")
+              : t("想做什么、给谁用，比如：做一个记账网页，能记收支、按月看统计")
+            : t("比如：打开我们官网，检查每个页面有没有失效的链接，整理成一张表")
+        }
         large
       />
-      {usable.length > 0 && (
+      {software && (board?.projects.length ?? 0) > 0 ? (
+        <label className="conversation-space">
+          {t("哪个项目")}
+          <select value={project} onChange={(event) => setProject(event.target.value)}>
+            <option value="">{t("新建一个")}</option>
+            {board?.projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {software && !project ? (
+        <NewProjectFields board={board} value={options} onChange={setOptions} notify={(message) => notify?.(message)} />
+      ) : null}
+      {!software && usable.length > 0 && (
         <label className="conversation-space">
           {t("放在")}
           <select value={space} onChange={(event) => setSpace(event.target.value)}>
@@ -298,7 +371,7 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
         </p>
       )}
       <div className="conversation-examples" aria-label={t("示例")}>
-        {conversationExamples().map((example) => (
+        {(software ? (project ? [] : softwareExamples()) : conversationExamples()).map((example) => (
           <button
             key={example}
             type="button"
@@ -1145,7 +1218,7 @@ function Turn({
 
   return (
     <div className="conversation-turn">
-      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("开发维护交来的") : undefined} />}
+      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("软件开发交来的") : undefined} />}
       {askingAgain && <p className="conversation-quiet">{t("后台服务重启过，刚才的问题没等到你回答，它接着问。")}</p>}
       <AttachedChips items={turn.attached ?? []} />
       {turn.taken_over && (

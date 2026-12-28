@@ -13,6 +13,8 @@ export type DevGoal = {
   most_rounds: number;
   rounds: number;
   summary: string;
+  /** 从零开始的才有：计划里说的测试命令。 */
+  test?: string;
 };
 
 export type DevReview = { fine: boolean; summary: string; problems: { level: string; where: string; what: string }[]; by: string };

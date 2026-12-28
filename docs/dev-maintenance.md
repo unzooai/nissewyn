@@ -1,6 +1,6 @@
-# Dev maintenance (开发维护)
+# Development (软件开发)
 
-A built-in page (sidebar, next to Plugins) that looks after code projects:
+A built-in page (sidebar, next to Plugins) that starts new software and looks after code projects:
 develop together with an agent in a conversation, and next to that collect feedback, sort it into a list, let an agent do what the person picks,
 open a draft PR. Any number of projects can run side by side.
 
@@ -31,6 +31,23 @@ in the runtime's state folder.
    other computers verify it, if there are any. What fails goes back to the agent (twice by
    default) and is held for the person when the same problem comes back. Then it is committed,
    pushed and opened as a draft PR. After review the person merges it on GitHub.
+
+## Starting from nothing
+
+New task → **Development**, or **Start from scratch** on the page. A few plain words are enough;
+name, place and GitHub can be left alone (`dev_work/fresh.rs`).
+
+- A folder is made (`Documents/Nissewyn/projects/…` by default, never over an existing one) with a
+  git repository, a README holding the person's words, and one first commit.
+- The words become a goal. The plan says what it will be built with and why, and the first step
+  ends with something that starts. Nothing is written before the person agrees.
+- The size limits are three times the usual during that goal. The test command is found once there is one; until then it is the one shown with the plan.
+- The code stays on this computer. Finished work waits on its own branch until the person presses
+  **Put into the project folder**: that merges it, and refuses when the folder has uncommitted
+  changes or is on another branch. If it clashes with later work, the work is laid over the newest
+  code and goes back to its agent to be settled.
+- **Put on GitHub** (when starting, or later in the settings) makes a private repository and pushes the
+  base branch. From then on finished work becomes a draft PR.
 
 ## Any one subscription is enough
 

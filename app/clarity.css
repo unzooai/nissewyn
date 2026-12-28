@@ -28132,7 +28132,7 @@ body {
   .plugins-tabs { margin-left: 0; }
 }
 
-/* ---- 开发维护 ------------------------------------------------------------- */
+/* ---- 软件开发 ------------------------------------------------------------- */
 .dev-view .link-button { padding: 0; border: 0; background: none; color: var(--clarity-blue); font: inherit; cursor: pointer; }
 .dev-repo { color: var(--clarity-soft); font-size: 13px; }
 .dev-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -29345,3 +29345,17 @@ body {
 .clarity-shell[data-restoring] .workspace-loading ~ * {
   display: none;
 }
+
+/* ---- 新任务的类型，和从零开始的软件项目 ------------------------------------ */
+.conversation-kinds { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--clarity-line); border-radius: 10px; background: var(--clarity-panel-soft); justify-self: start; align-self: flex-start; }
+.conversation-kinds button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--clarity-soft); font: inherit; font-size: 13px; cursor: pointer; }
+.conversation-kinds button:hover { color: var(--clarity-ink); }
+.conversation-kinds button.is-active { background: var(--clarity-panel); color: var(--clarity-ink); box-shadow: 0 0 0 1px var(--clarity-line-strong); }
+.new-project-fields { display: grid; gap: 8px; padding: 0 10px; color: var(--clarity-soft); font-size: 13px; text-align: start; }
+.new-project-fields > label, .new-project-place { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.new-project-fields input:not([type="checkbox"]) { flex: 0 1 260px; min-width: 0; padding: 6px 9px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; }
+.new-project-fields input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; }
+.new-project-place code { min-width: 0; overflow: hidden; color: var(--clarity-ink); text-overflow: ellipsis; white-space: nowrap; }
+.new-project-place .link-button { display: inline-flex; flex: none; align-items: center; gap: 4px; }
+.new-project-fields p { margin: 0; font-size: 12px; }
+.new-project-idea { width: 100%; padding: 9px 11px; border: 1px solid var(--clarity-line); border-radius: 10px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 14px; }

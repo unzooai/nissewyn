@@ -45,6 +45,7 @@ use super::server::Response;
 mod bounds;
 mod check;
 mod checklist;
+mod fresh;
 mod goal;
 mod growth;
 mod guard;
@@ -2489,6 +2490,7 @@ fn act(body: &Value) -> Result<()> {
             Ok(())
         }),
         "agree" => goal::agree(id, body),
+        "take" => fresh::take(id),
         _ => bail!("no such action: {action}"),
     }
 }
@@ -2608,6 +2610,7 @@ fn view() -> Result<Value> {
         "max_running": book.max_running,
         "max_per_project": book.max_per_project,
         "github_connected": super::connectors::is_on("github"),
+        "new_home": fresh::home().map(|p| p.display().to_string()).unwrap_or_default(),
         "agents": who::view(&book),
         "google_accepted": book.google_accepted,
         "worker": book.worker,
@@ -2677,6 +2680,8 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/look") => look_at(body.get("path").and_then(Value::as_str).unwrap_or(""))
             .map(|f| json!({"path": f.root, "repo": f.repo, "has_remote": f.has_remote, "base": f.base})),
         ("POST", "/api/dev/project/add") => add_project(body).map(|id| json!({"id": id})),
+        ("POST", "/api/dev/project/new") => fresh::create(body),
+        ("POST", "/api/dev/project/github") => fresh::to_github(id).map(done),
         ("POST", "/api/dev/project/save") => change(|b| apply_choices(b.project_mut(id)?, body)).map(done),
         ("POST", "/api/dev/project/remove") => remove_project(id).map(done),
         ("POST", "/api/dev/collect") => change(|b| {
@@ -3151,7 +3156,7 @@ mod tests {
     }
 
     /// A stand-in for GitHub: answers each path from a table, in any order.
-    fn github_says(answers: Vec<(&'static str, Value)>) -> std::net::TcpListener {
+    pub(super) fn github_says(answers: Vec<(&'static str, Value)>) -> std::net::TcpListener {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         std::env::set_var("UNTERM_GITHUB_API", format!("http://{}", listener.local_addr().unwrap()));

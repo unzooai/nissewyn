@@ -286,7 +286,7 @@ fn needs_you(items: &[Value], zh: bool) -> Value {
         [one] => {
             let title = one["view"]["title"].as_str().filter(|t| !t.is_empty()).map_or(product.clone(), str::to_string);
             let body = match one["kind"].as_str() {
-                Some("question") if one["source"]["type"] == "dev" => say("开发维护有一件事等你看", "Development work is waiting for you"),
+                Some("question") if one["source"]["type"] == "dev" => say("软件开发有一件事等你看", "Development work is waiting for you"),
                 Some("question") => say("有一步要你亲手做", "A step needs you to do it by hand"),
                 Some("reconcile") => say("有一步断在半路，看一眼做成了没有", "A step was cut off midway: did it happen?"),
                 _ => say("在等你点头", "Waiting for your yes or no"),

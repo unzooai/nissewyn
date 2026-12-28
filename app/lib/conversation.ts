@@ -353,6 +353,16 @@ export function conversationExamples(): string[] {
   ];
 }
 
+/** “软件开发”那种任务的例子。 */
+export function softwareExamples(): string[] {
+  return [
+    t("做一个记账网页，能记收支、按月看统计，数据只存在本机"),
+    t("做一个批量改图片大小的小工具，把图片拖进去就能用"),
+    t("做一个小店的介绍网站，有菜单、地址和营业时间，手机上也好看"),
+    t("做一个贪吃蛇小游戏，在浏览器里玩，能记最高分"),
+  ];
+}
+
 /** 回答里的一块：段落、列表、代码。 */
 export type ReplyBlock =
   | { kind: "paragraph"; text: string }

@@ -31,7 +31,8 @@ impl Size {
     /// The change of a goal is looked at from its beginning, so each step
     /// adds what one piece of work may have.
     pub(super) fn so_far(project: &Project, item: &Item) -> Self {
-        let steps = item.goal.as_ref().map_or(1, |g| g.at + 1);
+        // Software that begins from nothing is all new lines.
+        let steps = item.goal.as_ref().map_or(1, |g| (g.at + 1) * if g.fresh { 3 } else { 1 });
         let one = Self::of(project);
         Self { files: one.files.saturating_mul(steps), lines: one.lines.saturating_mul(steps) }
     }
