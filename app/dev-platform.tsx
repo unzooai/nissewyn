@@ -142,6 +142,11 @@ export function GoalSteps({ item, runtime, busy, act }: Common & { item: DevItem
           </li>
         ))}
       </ol>
+      {goal.test ? (
+        <p className="plugins-hint">
+          {t("以后每次改完都会跑这条测试命令：")} <code>{goal.test}</code>
+        </p>
+      ) : null}
       {asking ? (
         <div className="dev-row">
           <button

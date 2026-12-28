@@ -441,7 +441,7 @@ export function toTaskRun(run: RuntimeRun): TaskRun {
         : run.trigger === "delegate"
           ? `${t("另一个智能体交来的")} · `
           : run.trigger === "dev"
-            ? `${t("开发维护交来的")} · `
+            ? `${t("软件开发交来的")} · `
             : "";
   let text: string;
   if (status === "运行中") {

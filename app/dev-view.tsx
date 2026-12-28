@@ -4,6 +4,7 @@ import {
   ClipboardPaste,
   ExternalLink,
   FolderGit2,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   HeartPulse,
@@ -55,6 +56,7 @@ import {
   type DevSaid,
   type DevTidy,
 } from "./lib/dev-work";
+import { NewProjectFields, plainNewProject, startNewProject } from "./new-project";
 import { MarkdownView } from "./markdown-view";
 import type { DevAgent } from "./lib/dev-platform";
 import type { RuntimeTaskPort } from "./lib/provider";
@@ -89,13 +91,13 @@ function statusLabel(item: DevItem): string {
     case "failed":
       return t("没有做成");
     case "branch":
-      return item.pushed ? t("已推送分支") : t("已提交到本地分支");
+      return item.pushed ? t("已推送分支") : t("做好了，等你放进项目");
     case "pr":
       return t("草稿 PR #{number}", { number: item.pr ?? "" });
     case "done":
       if (item.ended === "closed") return t("Issue 已经关闭");
       if (item.ended === "found") return t("代码里已经有了");
-      return item.pr ? t("已合并") : t("做完了");
+      return item.pr ? t("已合并") : item.ended === "merged" ? t("已放进项目") : t("做完了");
     case "dismissed":
       return t("不做");
     default:
@@ -110,7 +112,7 @@ function when(at: string | null | undefined): string {
 }
 
 /**
- * 开发维护：替你看着几个代码项目。
+ * 软件开发：从零做一个新的，或者替你看着几个代码项目。
  *
  * 最上面是和开发智能体的对话：它在单独的副本里读代码、改代码，记得前面说过的，改动由你决定
  * 什么时候开 PR。
@@ -125,9 +127,12 @@ export function DevView({
   onOpenTask,
   onOpenTerminal,
   onOpenConnectors,
+  focus,
 }: {
   runtime: Port;
   notify: (message: string) => void;
+  /** 一打开就看哪个项目。 */
+  focus?: string | null;
   onOpenTask: (taskId: string) => void;
   /** 到“终端”页接手它的终端。 */
   onOpenTerminal: (sessionId: string) => Promise<void>;
@@ -135,7 +140,7 @@ export function DevView({
 }) {
   const [board, setBoard] = useState<DevBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(focus ?? null);
   const [tab, setTab] = useState<Tab>("list");
   const [adding, setAdding] = useState(false);
   const [overview, setOverview] = useState(false);
@@ -187,10 +192,10 @@ export function DevView({
 
   return (
     <OpenTerminal.Provider value={onOpenTerminal}>
-    <section className="plugins-view dev-view" aria-label={t("开发维护")}>
+    <section className="plugins-view dev-view" aria-label={t("软件开发")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
-          <span>{t("代码项目")}</span>
+          <span>{t("项目")}</span>
         </div>
         {error ? <p className="plugins-error">{error}</p> : null}
         {projects.length > 0 ? (
@@ -249,7 +254,7 @@ export function DevView({
         {projects.length > 0 ? (
           <button type="button" className="plugins-add-open" onClick={() => setAdding(true)}>
             <FolderPlus size={14} aria-hidden="true" />
-            {t("添加项目")}
+            {t("新建或添加项目")}
           </button>
         ) : null}
         {board && projects.length > 0 ? (
@@ -274,14 +279,16 @@ export function DevView({
         {showAdd ? (
           <AddProject
             runtime={runtime}
+            board={board}
             busy={busy}
             act={act}
             notify={notify}
-            onAdded={(id) => {
+            onAdded={(id, fresh) => {
               setSelected(id);
               setAdding(false);
               setOverview(false);
-              setTab("setup");
+              // 从零开始的，直接看它列步骤。
+              setTab(fresh ? "list" : "setup");
             }}
             onCancel={projects.length > 0 ? () => setAdding(false) : undefined}
           />
@@ -398,7 +405,7 @@ export function DevView({
                 />
                 <MoreSettings key={`more-${project.id}`} project={project} agents={board.agents ?? []} runtime={runtime} busy={busy} act={act} />
                 <ProfileSettings key={`profile-${project.id}`} project={project} platforms={board.platforms ?? []} runtime={runtime} busy={busy} act={act} />
-                <RemoveProject project={project} runtime={runtime} busy={busy} act={act} />
+                <RemoveProject project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
               </>
             )}
           </>
@@ -426,6 +433,7 @@ function Limit({ label, value, most, onChange }: { label: string; value: number;
 
 function AddProject({
   runtime,
+  board,
   busy,
   act,
   notify,
@@ -433,15 +441,28 @@ function AddProject({
   onCancel,
 }: {
   runtime: Port;
+  board: DevBoard | null;
   busy: boolean;
   act: Act;
   notify: (message: string) => void;
-  onAdded: (id: string) => void;
+  onAdded: (id: string, fresh?: boolean) => void;
   onCancel?: () => void;
 }) {
   const [folder, setFolder] = useState("");
   const [github, setGithub] = useState("");
   const [into, setInto] = useState("");
+  const [idea, setIdea] = useState("");
+  const [options, setOptions] = useState(plainNewProject);
+
+  async function begin() {
+    if (!idea.trim() || busy) return;
+    let made = { id: "", warning: "" };
+    const ok = await act(async () => {
+      made = await startNewProject(runtime, idea.trim(), options);
+    });
+    if (made.warning) notify(made.warning);
+    if (ok) onAdded(made.id, true);
+  }
 
   async function choose(start: string, take: (picked: string) => void) {
     try {
@@ -464,11 +485,34 @@ function AddProject({
   return (
     <div className="plugins-settings">
       <section className="plugins-card">
-        <h3>{t("让智能体替你维护代码项目")}</h3>
+        <h3>{t("让智能体替你做软件")}</h3>
         <p className="plugins-card-intro">
-          {t("它定时收集 GitHub 上的 Issue 和你粘贴的群聊反馈，整理成清单。你勾选要做的，智能体改好、跑过测试，再开一个草稿 PR 给你看。合并、发布和回复用户都由你来做。")}
+          {t("可以从零做一个新的，也可以接手现有的：收集反馈、改问题、加功能、跑测试。每次改完先给你看，合并和发布由你来点。")}
         </p>
       </section>
+      <form
+        className="plugins-card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void begin();
+        }}
+      >
+        <h3>{t("从零开始")}</h3>
+        <textarea
+          className="new-project-idea"
+          rows={3}
+          value={idea}
+          onChange={(e) => setIdea(e.target.value)}
+          placeholder={t("想做什么、给谁用，比如：做一个记账网页，能记收支、按月看统计")}
+          aria-label={t("想做什么")}
+        />
+        <NewProjectFields board={board} value={options} onChange={setOptions} notify={notify} />
+        <div className="dev-row">
+          <button type="submit" className="dev-button is-primary" disabled={busy || !idea.trim()}>
+            {t("开始")}
+          </button>
+        </div>
+      </form>
       <form
         className="plugins-card"
         onSubmit={(event) => {
@@ -777,6 +821,12 @@ function TalkState({
             )}
           </>
         ) : null}
+        {item.status === "branch" && !project.has_remote ? (
+          <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("take")}>
+            <FolderInput size={13} aria-hidden="true" />
+            {t("放进项目文件夹")}
+          </button>
+        ) : null}
         {item.url ? (
           <a className="dev-button" href={item.url} target="_blank" rel="noreferrer">
             <ExternalLink size={13} aria-hidden="true" />
@@ -879,6 +929,7 @@ function ItemList({
       key={item.id}
       item={item}
       scheduled={project.auto !== null}
+      onlyHere={!project.has_remote}
       runtime={runtime}
       busy={busy}
       act={act}
@@ -1012,10 +1063,13 @@ function ItemCard({
   onOpenTask,
   picked,
   onPick,
+  onlyHere,
 }: {
   item: DevItem;
   /** 这个项目开了定时开工。 */
   scheduled: boolean;
+  /** 代码只在这台电脑上，没有放到别处。 */
+  onlyHere: boolean;
   runtime: Port;
   busy: boolean;
   act: Act;
@@ -1029,7 +1083,7 @@ function ItemCard({
   const [editing, setEditing] = useState<{ title: string; brief: string } | null>(null);
   const [revising, setRevising] = useState<string | null>(null);
   const [diff, setDiff] = useState<Diff | null>(null);
-  const actions = itemActions(item);
+  const actions = itemActions(item, onlyHere);
   const toDecide = decision(item);
   const can = (action: DevAction) => actions.includes(action);
   const failedTest = item.status === "held" && item.test === "failed" && Boolean(item.test_output);
@@ -1203,6 +1257,12 @@ function ItemCard({
               {item.status === "pr" || item.pr ? <GitPullRequest size={13} aria-hidden="true" /> : <ExternalLink size={13} aria-hidden="true" />}
               {item.pr ? t("打开 PR") : t("去 GitHub 开 PR")}
             </a>
+          ) : null}
+          {can("take") ? (
+            <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("take")}>
+              <FolderInput size={13} aria-hidden="true" />
+              {t("放进项目文件夹")}
+            </button>
           ) : null}
           {can("start") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("start", {}, t("已排队"))}>
@@ -1504,13 +1564,35 @@ function ProjectSettings({
 }
 
 /** Last on the page: what comes before it is set far more often. */
-function RemoveProject({ project, runtime, busy, act }: { project: DevProject; runtime: Port; busy: boolean; act: Act }) {
+function RemoveProject({ project, connected, runtime, busy, act }: { project: DevProject; connected: boolean; runtime: Port; busy: boolean; act: Act }) {
   return (
     <section className="plugins-card">
       <p className="plugins-about">
         <span>{t("位置")}</span>
         <code>{project.path}</code>
       </p>
+      {!project.has_remote ? (
+        <>
+          <p className="plugins-hint">
+            {connected ? t("代码只在这台电脑上。放到 GitHub 之后，做好的会开成草稿 PR。") : t("代码只在这台电脑上。想放到 GitHub，先到设置里连接它。")}
+          </p>
+          {connected ? (
+            <button
+              type="button"
+              className="dev-button dev-cancel"
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm(t("把 {name} 放到 GitHub？会建一个只有你能看的私有仓库，上传 {branch} 分支的代码和全部历史。", { name: project.name, branch: project.base }))) {
+                  void act(() => runtime.devPost("project/github", { id: project.id }), t("已经放到 GitHub"));
+                }
+              }}
+            >
+              <GitPullRequest size={14} aria-hidden="true" />
+              {t("放到 GitHub…")}
+            </button>
+          ) : null}
+        </>
+      ) : null}
       <button
         type="button"
         className="dev-button dev-cancel"

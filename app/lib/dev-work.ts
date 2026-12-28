@@ -222,6 +222,8 @@ export type DevBoard = {
   max_running: number;
   max_per_project: number;
   github_connected: boolean;
+  /** 新项目默认放在哪。 */
+  new_home?: string;
   agents?: DevAgent[];
   google_accepted?: boolean;
   worker?: DevWorker;
@@ -243,12 +245,14 @@ export type DevAction =
   | "restore"
   | "ready"
   | "first"
+  /** 只在这台电脑上的项目：把做好的放进项目文件夹。 */
+  | "take"
   /** 只在页面上的两样：看改动、看对话。 */
   | "diff"
   | "open";
 
 /** 这一项此刻能做什么。和运行时允许的一致，多给了也会被它拒绝。 */
-export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">): DevAction[] {
+export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">, onlyHere = false): DevAction[] {
   const copy: DevAction[] = item.worktree ? ["diff", "check"] : [];
   switch (item.status) {
     case "listed":
@@ -274,6 +278,7 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
       return ["start", ...(item.worktree ? (["revise"] as DevAction[]) : []), "open", ...copy, "dismiss"];
     case "branch":
     case "pr":
+      if (onlyHere && item.status === "branch") return ["take", "revise", "open", ...copy, "dismiss"];
       return ["revise", "open", ...copy, "dismiss"];
     case "dismissed":
       return ["restore"];
@@ -497,6 +502,8 @@ export function devNoteText(note: DevNote): string {
       return t("自己改了几次，还是同样的问题，要你看看");
     case "stray":
       return t("多出了不该提交的文件：{detail}", { detail });
+    case "refit":
+      return t("和项目里后来的改动冲突了，正在按最新的代码重新合");
     case "ripple":
       return t("这些地方可能也要跟着改：{detail}", { detail });
     case "companion":
@@ -518,6 +525,10 @@ export function devErrorText(failure: unknown): string {
   if (told) return devNoteText({ code: told[1], detail: told[2] });
   if (/not on GitHub/.test(raw)) return t("这个项目不在 GitHub 上");
   if (/\bnot_git\b/.test(raw)) return t("这个文件夹不是 git 项目");
+  if (/\bunsaved_changes\b/.test(raw)) return t("项目文件夹里有你没提交的改动。先提交或者撤掉，再放进去。");
+  if (/\bchanged_since_check\b/.test(raw)) return t("检查之后副本又变了，先点「重新检查并提交」。");
+  const base = /\bnot_on_base:(\S+)/.exec(raw);
+  if (base) return t("项目文件夹现在不在 {branch} 分支上，先切回去。", { branch: base[1] });
   if (/already added/.test(raw)) return t("这个项目已经加过了");
   const exists = /exists:([^（(]+)/.exec(raw);
   if (exists) return t("那里已经有同名的文件夹：{path}", { path: exists[1].trim() });

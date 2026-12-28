@@ -21,6 +21,12 @@ pub struct Goal {
     pub most_rounds: u32,
     pub rounds: u32,
     pub summary: String,
+    /// For software that did not exist before.
+    pub fresh: bool,
+    /// The person gave it no name: the plan does.
+    pub unnamed: bool,
+    /// What will run all its tests, as the plan has it.
+    pub test: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,6 +52,11 @@ impl Goal {
 }
 
 pub(super) fn create(body: &Value) -> Result<String> {
+    begin(body, Goal::default())
+}
+
+/// `like`: what is already known of the goal.
+pub(super) fn begin(body: &Value, like: Goal) -> Result<String> {
     let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
     let words = text("text");
     if words.is_empty() {
@@ -64,7 +75,7 @@ pub(super) fn create(body: &Value) -> Result<String> {
             brief: clip(words, 8_000),
             mine: true,
             status: "queued".into(),
-            goal: Some(Goal { state: "planning".into(), most_rounds: rounds, ..Goal::default() }),
+            goal: Some(Goal { state: "planning".into(), most_rounds: rounds, ..like }),
             most_tokens: budget,
             at: now(),
             updated_at: now(),
@@ -90,11 +101,12 @@ that fails. The first one settles the largest doubt.\n\
 - Decide the proof before the work: a test to write first, a command, something to see. Not \"the code is written\".\n\
 - check runs in the project's folder, by itself, and ends. Leave it empty when no command can tell.\n\
 - What needs an account, a payment, a signature or a release is the person's: say so in the summary, do not make it a step.\n\
-- Write in {}.",
+- Write in {}.{}",
         project.name,
         item.brief,
         item.worktree,
         language(project),
+        item.goal.as_ref().map(fresh::planning).unwrap_or_default(),
     )
 }
 
@@ -138,10 +150,18 @@ In your last reply, say in {} what you changed and how you checked it. {}",
 struct Planned {
     #[serde(default)]
     summary: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    test: String,
     steps: Vec<Step>,
 }
 
 pub(super) fn planned(reply: &str) -> Result<(String, Vec<Step>)> {
+    read_plan(reply).map(|p| (p.summary, p.steps))
+}
+
+fn read_plan(reply: &str) -> Result<Planned> {
     // The last object in it: a plan may quote others on the way.
     let end = reply.rfind('}').context("the answer was not a plan")?;
     let starts: Vec<usize> = reply[..end].match_indices('{').map(|(at, _)| at).collect();
@@ -153,7 +173,8 @@ pub(super) fn planned(reply: &str) -> Result<(String, Vec<Step>)> {
     if steps.is_empty() {
         bail!("the answer was not a plan");
     }
-    Ok((clip(plan.summary.trim(), 2_000), steps))
+    let line = |t: &str, most| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), most);
+    Ok(Planned { summary: clip(plan.summary.trim(), 2_000), steps, name: line(&plan.name, 40), test: line(&plan.test, 300) })
 }
 
 fn tidy_step(s: Step) -> Step {
@@ -163,7 +184,7 @@ fn tidy_step(s: Step) -> Step {
 
 /// The planning turn is over: its answer is put before the person.
 pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
-    let plan = planned(reply);
+    let plan = read_plan(reply);
     // It was only to look.
     let item = read()?.item(id)?.clone();
     let dir = Path::new(&item.worktree);
@@ -171,10 +192,23 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
         git(dir, &["reset", "--hard", "-q", &item.base_commit])?;
         git(dir, &["clean", "-fdq"])?;
     }
+    if let Ok(Planned { name, .. }) = &plan {
+        if !name.is_empty() && item.goal.as_ref().is_some_and(|g| g.unnamed) {
+            change(|b| {
+                b.project_mut(&item.project)?.name = name.clone();
+                Ok(())
+            })?;
+        }
+    }
     update_item(id, |i| {
         let Some(goal) = &mut i.goal else { return };
+        // Named once: later the person may have changed it.
+        goal.unnamed = false;
         match plan {
-            Ok((summary, steps)) => {
+            Ok(Planned { summary, steps, test, .. }) => {
+                if goal.fresh {
+                    goal.test = test;
+                }
                 goal.state = "proposed".into();
                 goal.summary = summary;
                 goal.steps = steps;

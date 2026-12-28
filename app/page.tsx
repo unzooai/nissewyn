@@ -1139,7 +1139,7 @@ const runtimeNavItems: typeof navItems = [
   { id: "terminal", label: t("终端"), mobileLabel: t("终端"), icon: SquareTerminal },
   { id: "approvals", label: t("待确认的操作"), mobileLabel: t("确认"), icon: ShieldCheck },
   { id: "artifacts", label: t("成果"), mobileLabel: t("成果"), icon: Files },
-  { id: "dev", label: t("开发维护"), mobileLabel: t("维护"), icon: GitPullRequest },
+  { id: "dev", label: t("软件开发"), mobileLabel: t("开发"), icon: GitPullRequest },
   { id: "plugins", label: t("插件"), mobileLabel: t("插件"), icon: Puzzle },
   { id: "settings", label: t("设置"), mobileLabel: t("设置"), icon: Settings2 },
 ];
@@ -1506,8 +1506,8 @@ const viewTitles: Record<ViewId, { eyebrow: string; title: string; description: 
     description: t("在 Nissewyn 里直接开终端、输入命令；智能体用过的终端也在这里接手。"),
   },
   dev: {
-    eyebrow: t("开发维护"),
-    title: t("开发维护"),
+    eyebrow: t("软件开发"),
+    title: t("软件开发"),
     description: t("收集用户反馈，挑出要做的交给智能体，改好后开草稿 PR。"),
   },
   plugins: {
@@ -1780,6 +1780,8 @@ export default function HomePage() {
   const [conversationNonce, setConversationNonce] = useState(0);
   // A request to fill in when the new conversation opens (e.g. a failed command from the terminal).
   const [conversationSeed, setConversationSeed] = useState<string | undefined>(undefined);
+  /** 从新任务里开始的软件项目，“软件开发”页打开就看它。 */
+  const [devFocus, setDevFocus] = useState<string | null>(null);
   const [inspectedRunTaskId, setInspectedRunTaskId] =
     useState<string | null>(null);
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
@@ -11349,6 +11351,12 @@ export default function HomePage() {
             newNonce={conversationNonce}
             newText={conversationSeed}
             onStart={startConversation}
+            dev={workspaceProvider.runtime}
+            notify={setNotice}
+            onOpenProject={(id) => {
+              setDevFocus(id);
+              openView("dev");
+            }}
             onFollowUp={sendConversationFollowUp}
             onStop={stopConversation}
             onRename={renameConversation}
@@ -13538,6 +13546,7 @@ export default function HomePage() {
           <DevView
             runtime={workspaceProvider.runtime}
             notify={setNotice}
+            focus={devFocus}
             onOpenTask={(taskId) => {
               setConversationId(taskId);
               openView("home");

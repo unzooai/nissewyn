@@ -251,7 +251,7 @@ export const enPage20: Record<string, string> = {
   "别的项目可能要跟着改：{detail}": "Other projects may have to change too: {detail}",
   "样式写死了左右，从右往左的语言会反：{detail}": "Styles fixed to left or right, which come out wrong in right-to-left languages: {detail}",
   "没认出版本号写在哪，在设置的「看全部」里填 versions": "Could not tell where the version is written. Fill in versions under “Show everything” in Settings",
-  "去开发维护看": "Open Development",
+  "去软件开发看": "Open Development",
   "快到期了": "Expires soon",
   "代码项目": "Projects",
   "除了界面还要能怎么用": "Ways to use it besides the interface",
