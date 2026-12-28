@@ -49,7 +49,29 @@ pub struct McpStdioCommand {
     /// tools that decide approvals or change policy. Default: every tool.
     #[arg(long, value_delimiter = ',')]
     pub tools: Vec<String>,
+    /// Name the tools with `_` for `.` (`exec_run_wait`), for clients whose
+    /// model takes only letters, digits, `_` and `-`. agy 1.6.4 drops every
+    /// tool named otherwise, without telling anyone.
+    #[arg(long)]
+    pub plain_names: bool,
 }
+
+/// The method a call means: its own name, or that name with `_` for `.`.
+fn meant(tools: &[Value], name: &str) -> String {
+    let names = || tools.iter().filter_map(|t| t["name"].as_str());
+    names().find(|n| *n == name).or_else(|| names().find(|n| n.replace('.', "_") == name)).unwrap_or(name).to_string()
+}
+
+fn plainly(tools: &[Value]) -> Vec<Value> {
+    let mut out = tools.to_vec();
+    for tool in &mut out {
+        let name = tool["name"].as_str().unwrap_or_default().replace('.', "_");
+        tool["name"] = Value::String(name);
+    }
+    out
+}
+
+const PLAIN_NAMES: &str = "\n\nHere every tool is named with _ where this text has a dot: exec.run_wait is the tool exec_run_wait.";
 
 /// What a product that ships this bridge says to the agents that connect:
 /// `mcp-instructions.md` beside the executable, when it put one there.
@@ -109,7 +131,7 @@ fn served(only: &[String], name: &str) -> bool {
 }
 
 pub fn run(cmd: McpStdioCommand) -> Result<()> {
-    let only = cmd.tools;
+    let McpStdioCommand { tools: only, plain_names } = cmd;
     let bridge_started_at = chrono::Utc::now().to_rfc3339();
     let bridge_build = unterm_protocol::BuildHandshake::current(
         unterm_protocol::ProcessRole::McpBridge,
@@ -248,9 +270,11 @@ pub fn run(cmd: McpStdioCommand) -> Result<()> {
                         // `setup-ai` writes into context files, so the two
                         // discovery channels stay in sync.
                         // A product that ships the bridge replaces it with its own.
-                        "instructions": shipped
-                            .as_ref()
-                            .map_or(super::setup_ai::MCP_INSTRUCTIONS, |own| own.instructions.as_str()),
+                        "instructions": format!(
+                            "{}{}",
+                            shipped.as_ref().map_or(super::setup_ai::MCP_INSTRUCTIONS, |own| own.instructions.as_str()),
+                            if plain_names { PLAIN_NAMES } else { "" }
+                        ),
                     }),
                 )?;
             }
@@ -261,15 +285,15 @@ pub fn run(cmd: McpStdioCommand) -> Result<()> {
                 respond(&mut stdout, id, json!({}))?;
             }
             "tools/list" => {
-                respond(&mut stdout, id, json!({ "tools": tools }))?;
+                respond(&mut stdout, id, json!({ "tools": if plain_names { plainly(&tools) } else { tools.clone() } }))?;
             }
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or(Value::Null);
                 let name = params
                     .get("name")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                    .map(|name| meant(&tools, name))
+                    .unwrap_or_default();
                 let arguments = params
                     .get("arguments")
                     .cloned()
@@ -515,6 +539,23 @@ mod tests {
         let opt = <crate::Opt as clap::Parser>::try_parse_from(["unterm-cli", "mcp-stdio", "--tools", "exec.run_wait,session.create"]).unwrap();
         let crate::SubCommand::McpStdio(cmd) = opt.cmd else { panic!("not mcp-stdio") };
         assert_eq!(cmd.tools, only);
+    }
+
+    #[test]
+    fn every_tool_can_be_named_the_way_a_strict_client_wants() {
+        let surface = json!({"mcp_methods": serde_json::to_value(unterm_agents::mcp_meta::MCP_METHODS).unwrap()});
+        let tools = build_tool_list(&surface);
+        let plain = plainly(&tools);
+        let mut seen = std::collections::HashSet::new();
+        for (tool, plain) in tools.iter().zip(&plain) {
+            let name = plain["name"].as_str().unwrap();
+            assert!(!name.is_empty() && name.len() <= 50 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{name}");
+            assert!(seen.insert(name.to_string()), "{name} twice");
+            assert_eq!(meant(&tools, name), tool["name"], "leads back");
+            assert_eq!(meant(&tools, tool["name"].as_str().unwrap()), tool["name"]);
+        }
+        let short = vec!["exec.run_wait".to_string()];
+        assert!(served(&short, &meant(&tools, "exec_run_wait")) && !served(&short, &meant(&tools, "approval_decide")));
     }
 
     #[test]

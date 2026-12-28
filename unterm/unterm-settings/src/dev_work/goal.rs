@@ -27,6 +27,8 @@ pub struct Goal {
     pub unnamed: bool,
     /// What will run all its tests, as the plan has it.
     pub test: String,
+    /// How a person opens it, as the plan has it: a page or a command.
+    pub open: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -154,6 +156,8 @@ struct Planned {
     name: String,
     #[serde(default)]
     test: String,
+    #[serde(default)]
+    open: String,
     steps: Vec<Step>,
 }
 
@@ -174,7 +178,7 @@ fn read_plan(reply: &str) -> Result<Planned> {
         bail!("the answer was not a plan");
     }
     let line = |t: &str, most| clip(&t.split_whitespace().collect::<Vec<_>>().join(" "), most);
-    Ok(Planned { summary: clip(plan.summary.trim(), 2_000), steps, name: line(&plan.name, 40), test: line(&plan.test, 300) })
+    Ok(Planned { summary: clip(plan.summary.trim(), 2_000), steps, name: line(&plan.name, 40), test: line(&plan.test, 300), open: line(&plan.open, 300) })
 }
 
 fn tidy_step(s: Step) -> Step {
@@ -205,9 +209,10 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
         // Named once: later the person may have changed it.
         goal.unnamed = false;
         match plan {
-            Ok(Planned { summary, steps, test, .. }) => {
+            Ok(Planned { summary, steps, test, open, .. }) => {
                 if goal.fresh {
                     goal.test = test;
+                    goal.open = open;
                 }
                 goal.state = "proposed".into();
                 goal.summary = summary;

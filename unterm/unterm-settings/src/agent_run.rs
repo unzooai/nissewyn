@@ -213,6 +213,14 @@ fn agy_home_args(name: &str, settings: &Value, servers: Option<&[super::plugins:
     Ok(out)
 }
 
+/// agy takes no tool with a dot in its name, and says so only in its log:
+/// ours are named without, in the server and in what it is told.
+fn plainly_named(mut servers: Vec<super::plugins::McpMount>, prompt: String) -> (Vec<super::plugins::McpMount>, String) {
+    servers.iter_mut().filter(|s| s.name == "unterm").for_each(|s| s.args.push("--plain-names".into()));
+    let prompt = AGENT_TERMINAL_TOOLS.iter().fold(prompt, |p, tool| p.replace(tool, &tool.replace('.', "_")));
+    (servers, prompt)
+}
+
 /// One folder for each set of terms: two spaces' sessions run side by side
 /// and must not read each other's servers.
 fn agy_home_name(terms: &Terms) -> String {
@@ -674,7 +682,10 @@ fn governed_args(agent_id: &str, terms: &Terms) -> Result<Vec<String>, String> {
             out.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&format!("{prompt} {CODEX_FILES_NOTE}")))]);
             Ok(out)
         }
-        "agy" => agy_home_args(&agy_home_name(terms), &agy_settings(false), Some(&servers), &prompt),
+        "agy" => {
+            let (servers, prompt) = plainly_named(servers, prompt);
+            agy_home_args(&agy_home_name(terms), &agy_settings(false), Some(&servers), &prompt)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -1528,6 +1539,15 @@ mod tests {
         }
         std::env::remove_var("UNTERM_STATE_DIR");
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn agy_is_told_tool_names_it_takes() {
+        let mount = |name: &str| super::super::plugins::McpMount { name: name.into(), command: "cli".into(), args: vec!["mcp-stdio".into()], env: vec![] };
+        let (servers, prompt) = plainly_named(vec![mount("unterm"), mount("unzoo")], GOVERNED_PROMPT.to_string());
+        assert_eq!(servers[0].args, ["mcp-stdio", "--plain-names"]);
+        assert_eq!(servers[1].args, ["mcp-stdio"]);
+        assert!(prompt.contains("session_create") && prompt.contains("exec_run_wait") && !prompt.contains("exec.run_wait"));
     }
 
     #[test]

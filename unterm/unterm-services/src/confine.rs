@@ -166,8 +166,8 @@ fn profiles_named(value: &Value, out: &mut Vec<String>) {
 /// The paths other tools name: a terminal's folder, files to upload, where
 /// a download goes.
 fn named_paths(input: &Value, out: &mut Vec<String>) {
-    for key in ["AbsolutePath", "cwd", "workdir", "dir", "directory", "output_dir", "save_path", "files", "file_paths", "paths"] {
-        match input.get(key) {
+    for key in ["AbsolutePath", "DirectoryPath", "SearchPath", "cwd", "workdir", "dir", "directory", "output_dir", "save_path", "files", "file_paths", "paths"] {
+        match crate::tool_risk::named(input, &[key]) {
             Some(Value::String(path)) => out.push(path.clone()),
             Some(Value::Array(list)) => out.extend(list.iter().filter_map(Value::as_str).map(str::to_string)),
             _ => {}

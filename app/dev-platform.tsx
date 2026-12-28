@@ -116,14 +116,17 @@ export function GoalForm({ project, runtime, busy, act }: Common & { project: De
 }
 
 /** 目标的步骤；等你同意的时候能改。 */
-export function GoalSteps({ item, runtime, busy, act }: Common & { item: DevItem }) {
+export function GoalSteps({ item, runtime, busy, act, simple = false }: Common & { item: DevItem; simple?: boolean }) {
   const goal = item.goal;
   const [steps, setSteps] = useState<string[] | null>(null);
   if (!goal || goal.steps.length === 0) return null;
   const asking = goal.state === "proposed" && item.status === "held";
-  return (
-    <div className="dev-item-body">
-      {goal.summary ? <p className="dev-brief">{goal.summary}</p> : null}
+  const commands = new Set([...goal.steps.map((step) => step.check), goal.test ?? ""].filter(Boolean)).size;
+  // 从零做的：每步只说做成什么样；怎么做、跑什么命令，点开看。
+  const folded = simple && !steps;
+  const all = (
+    <>
+
       <ol className="dev-points">
         {goal.steps.map((step, i) => (
           <li key={i} className={step.done ? "is-met" : ""}>
@@ -147,6 +150,30 @@ export function GoalSteps({ item, runtime, busy, act }: Common & { item: DevItem
           {t("以后每次改完都会跑这条测试命令：")} <code>{goal.test}</code>
         </p>
       ) : null}
+    </>
+  );
+  return (
+    <div className="dev-item-body">
+      {goal.summary ? <p className="dev-brief">{goal.summary}</p> : null}
+      {folded ? (
+        <>
+          <ol className="dev-points">
+            {goal.steps.map((step, i) => (
+              <li key={i} className={step.done ? "is-met" : ""}>
+                <strong>
+                  {i + 1}. {step.title}
+                </strong>
+              </li>
+            ))}
+          </ol>
+          <details>
+            <summary>{commands > 0 ? t("看细节：每步怎么做，会在你电脑上运行哪 {count} 条检查命令", { count: commands }) : t("看细节：每步怎么做")}</summary>
+            {all}
+          </details>
+        </>
+      ) : (
+        all
+      )}
       {asking ? (
         <div className="dev-row">
           <button
@@ -169,9 +196,9 @@ export function GoalSteps({ item, runtime, busy, act }: Common & { item: DevItem
             {t("同意，开始做")}
           </button>
           <button type="button" className="dev-button" onClick={() => setSteps(steps ? null : goal.steps.map((s) => s.title))}>
-            {steps ? t("不改了") : t("改步骤（清空的不做）")}
+            {steps ? t("不改了") : simple ? t("改步骤") : t("改步骤（清空的不做）")}
           </button>
-          <span className="plugins-hint">{t("最多让智能体出动 {count} 次", { count: goal.most_rounds })}</span>
+          {simple ? null : <span className="plugins-hint">{t("最多让智能体出动 {count} 次", { count: goal.most_rounds })}</span>}
         </div>
       ) : null}
     </div>

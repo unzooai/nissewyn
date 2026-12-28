@@ -182,7 +182,8 @@ export function Conversations(props: ConversationsProps) {
                     <span className="conversation-list-copy">
                       <strong>{task.title}</strong>
                       <small>
-                        {conversationStatusLabel(status)}
+                        {/* 软件开发的一轮做完了，不等于软件做好了。 */}
+                        {status === "done" && task.id.startsWith("dev-item-") ? t("软件开发") : conversationStatusLabel(status)}
                         {latest?.startedAt ? ` · ${shortTime(latest.startedAt)}` : ""}
                       </small>
                     </span>
@@ -1534,7 +1535,8 @@ function ActivityRow({ item, live = true }: { item: RuntimeActivity; live?: bool
   );
 }
 
-function Question({ item, onDecide }: { item: RuntimeActivity; onDecide: (decision: ApprovalDecision) => Promise<void> }) {
+/** 智能体停下来问的一件事，和几个回答。 */
+export function Question({ item, onDecide }: { item: RuntimeActivity; onDecide: (decision: ApprovalDecision) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tone = riskTone(item.risk);
@@ -1558,7 +1560,7 @@ function Question({ item, onDecide }: { item: RuntimeActivity; onDecide: (decisi
         <strong>{item.commit ? commitIntent(item.commit) : intentLine(item)}</strong>
         <em>{riskLabel(item.risk)}</em>
       </header>
-      {item.commit ? <p className="conversation-commit">{commitLine(item.commit)}</p> : item.target && <code>{item.target}</code>}
+      {item.commit ? <p className="conversation-commit">{commitLine(item.commit)}</p> : item.target && item.target !== "." && <code>{item.target}</code>}
       {item.repeat && <p className="conversation-review is-warn">{t("同样的提交这次已经做过一次，可能已经发出去了。")}</p>}
       {item.reaches_out && <p className="conversation-review is-warn">{reachText(item.reaches_out)}</p>}
       {item.review?.state === "running" && <p className="conversation-review">{t("审核员正在核对这是不是你要它做的……")}</p>}

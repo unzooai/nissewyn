@@ -174,6 +174,8 @@ export type DevItem = {
   check: { state: "" | "waiting" | "asked"; verdict: DevFinding["verdict"]; met: number; all: number } | null;
   /** 智能体正等人批准一步。 */
   waiting?: boolean;
+  /** 它问的是什么；回答要交给问的那个会话。 */
+  asks?: (RuntimeActivity & { session_id: string })[];
   /** 正在做的才有：到哪一步、在跑什么。 */
   now?: DevNow | null;
   goal?: DevGoal | null;
@@ -318,7 +320,7 @@ function toDecide(codes: string[]): string {
 
 /** 停在人这里的。 */
 export function needsYou(item: Pick<DevItem, "status" | "waiting">): boolean {
-  return item.status === "held" || item.status === "failed" || (item.status === "working" && item.waiting === true);
+  return item.status === "held" || item.status === "failed" || ((item.status === "working" || item.status === "checking") && item.waiting === true);
 }
 
 export function groupItems(items: DevItem[]) {
@@ -332,6 +334,40 @@ export function groupItems(items: DevItem[]) {
     delivered: is("branch", "pr").sort(newest),
     ended: is("done", "dismissed").sort(newest),
   };
+}
+
+/** 从零做一个软件走到哪了。 */
+export type MakingStage = "planning" | "agree" | "making" | "asks" | "stuck" | "ready" | "taken";
+
+/** 从零做的那一项，和它走到哪了；不是从零做的项目没有。 */
+export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting">>(items: T[]): { item: T; stage: MakingStage } | null {
+  const item = items.findLast((one) => one.goal?.fresh && one.status !== "dismissed");
+  if (!item) return null;
+  const stage = (): MakingStage => {
+    if (item.waiting && (item.status === "working" || item.status === "checking")) return "asks";
+    switch (item.status) {
+      case "done":
+        return "taken";
+      case "branch":
+      case "pr":
+        return "ready";
+      case "held":
+        return item.goal?.state === "proposed" ? "agree" : "stuck";
+      case "failed":
+      case "talking":
+      case "listed":
+        return "stuck";
+      default:
+        return item.goal?.state === "planning" ? "planning" : "making";
+    }
+  };
+  return { item, stage: stage() };
+}
+
+/** 四步里的第几步（从 0 数）：说想法、看步骤、它来做、打开看看；全走完是 4。还在列步骤时停下来问人或者卡住的，仍算在「看步骤」。 */
+export function makingPart(stage: MakingStage, planning = false): number {
+  if (planning) return 1;
+  return { planning: 1, agree: 1, making: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
 }
 
 /** 正在和你一起开发的那一项：你说的话都交给它。 */
@@ -534,6 +570,7 @@ export function devErrorText(failure: unknown): string {
   if (exists) return t("那里已经有同名的文件夹：{path}", { path: exists[1].trim() });
   if (/not a GitHub repository/.test(raw)) return t("这不是 GitHub 仓库地址");
   if (/\bno_versions\b/.test(raw)) return t("没认出版本号写在哪，在设置的「看全部」里填 versions");
+  if (/\bnothing_to_open\b/.test(raw)) return t("还没有能打开看的东西。如果它不是网页，用法写在文件夹里的 README 里。");
   if (/not a folder/.test(raw)) return t("没有这个文件夹");
   if (/agent is working on it/.test(raw)) return t("有智能体正在做它，先停下来");
   const long = /too_long:(\d+)/.exec(raw);

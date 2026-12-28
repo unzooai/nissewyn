@@ -21,7 +21,8 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { LiveWork, LogView } from "./dev-live";
+import { Decide, LiveWork, LogView } from "./dev-live";
+import { Making } from "./dev-making";
 import { DevFindings } from "./dev-findings";
 import {
   AgentPicker,
@@ -48,6 +49,7 @@ import {
   didText,
   groupItems,
   itemActions,
+  makingOf,
   needsYou,
   type DevAction,
   type DevBoard,
@@ -59,7 +61,7 @@ import {
 import { NewProjectFields, plainNewProject, startNewProject } from "./new-project";
 import { MarkdownView } from "./markdown-view";
 import type { DevAgent } from "./lib/dev-platform";
-import type { RuntimeTaskPort } from "./lib/provider";
+import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
 import type { RuntimeSchedule } from "./lib/runtime-tasks";
 
 type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli" | "terminalScreen" | "terminalInput">;
@@ -77,11 +79,12 @@ function kindLabel(kind: DevItem["kind"]): string {
 }
 
 function statusLabel(item: DevItem): string {
+  if (needsYou(item) && item.waiting) return t("等你确认");
   switch (item.status) {
     case "queued":
       return t("排队中");
     case "working":
-      return item.waiting ? t("等你确认") : t("智能体正在处理");
+      return t("智能体正在处理");
     case "checking":
       return t("正在检查和提交");
     case "talking":
@@ -127,10 +130,12 @@ export function DevView({
   onOpenTask,
   onOpenTerminal,
   onOpenConnectors,
+  onDecide,
   focus,
 }: {
   runtime: Port;
   notify: (message: string) => void;
+  onDecide: (sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
   /** 一打开就看哪个项目。 */
   focus?: string | null;
   onOpenTask: (taskId: string) => void;
@@ -184,14 +189,28 @@ export function DevView({
     [load, notify],
   );
 
+  const decide = useCallback(
+    async (sessionId: string, requestId: string, decision: ApprovalDecision) => {
+      await onDecide(sessionId, requestId, decision);
+      await load();
+    },
+    [load, onDecide],
+  );
+
   const projects = board?.projects ?? [];
   const project = projects.find((p) => p.id === selected) ?? projects[0] ?? null;
   const items = useMemo(() => (board?.items ?? []).filter((i) => i.project === project?.id), [board, project?.id]);
   const talking = currentTalk(items);
+  // 从零做的，只看到哪了、下一步做什么；全部工具要看再打开。
+  const [full, setFull] = useState<ReadonlySet<string>>(new Set());
+  const making = makingOf(items);
+  const simple = making !== null && project !== null && !full.has(project.id);
+  const listed = items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status));
   const showAdd = adding || (board !== null && projects.length === 0);
 
   return (
     <OpenTerminal.Provider value={onOpenTerminal}>
+    <Decide.Provider value={decide}>
     <section className="plugins-view dev-view" aria-label={t("软件开发")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
@@ -241,10 +260,10 @@ export function DevView({
                   <i className={`plugins-dot is-${p.error || p.folder_missing ? "failed" : running || p.preparing ? "running" : "off"}`} />
                   {p.preparing
                     ? t("正在下载")
-                    : running
-                      ? t("{count} 项进行中", { count: running })
-                      : waiting
-                        ? t("{count} 项等你", { count: waiting })
+                    : waiting
+                      ? t("{count} 项等你", { count: waiting })
+                      : running
+                        ? t("{count} 项进行中", { count: running })
                         : t("空闲")}
                 </span>
               </span>
@@ -315,7 +334,7 @@ export function DevView({
                   </a>
                 ) : null}
               </div>
-              <nav className="plugins-tabs" aria-label={project.name}>
+              <nav className="plugins-tabs" aria-label={project.name} hidden={simple}>
                 <button type="button" className={tab === "list" ? "is-active" : ""} onClick={() => setTab("list")}>
                   <ListChecks size={14} aria-hidden="true" />
                   {t("清单")}
@@ -338,8 +357,24 @@ export function DevView({
                 </button>
               </nav>
               <div className="plugins-actions">
+                {making ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab("list");
+                      setFull((now) => {
+                        const next = new Set(now);
+                        if (!next.delete(project.id)) next.add(project.id);
+                        return next;
+                      });
+                    }}
+                  >
+                    {simple ? t("更多工具") : t("回到简单页面")}
+                  </button>
+                ) : null}
                 <button
                   type="button"
+                  hidden={simple}
                   disabled={busy || project.preparing || project.collecting}
                   onClick={() => void act(() => runtime.devPost("collect", { id: project.id }))}
                 >
@@ -352,8 +387,35 @@ export function DevView({
             <WaitsNotice board={board} />
             {tab === "list" ? (
               <>
+                {simple && making ? (
+                  <Making
+                    key={`making-${making.item.id}`}
+                    project={project}
+                    item={making.item}
+                    stage={making.stage}
+                    runtime={runtime}
+                    busy={busy}
+                    act={act}
+                    onOpenTerminal={onOpenTerminal}
+                  >
+                    <ItemCard
+                      item={making.item}
+                      scheduled={false}
+                      onlyHere={!project.has_remote}
+                      runtime={runtime}
+                      busy={busy}
+                      act={act}
+                      onOpenTask={onOpenTask}
+                      picked={undefined}
+                      onPick={() => undefined}
+                    />
+                  </Making>
+                ) : null}
+                {/* 还没做好时，要说的话都在上面说给它；做好以后才从这里接着提。 */}
+                {!simple || making?.stage === "taken" || board.talk.some((said) => said.project === project.id) ? (
                 <Talk
                   key={`talk-${project.id}`}
+                  simple={simple}
                   project={project}
                   talk={board.talk.filter((said) => said.project === project.id)}
                   items={items}
@@ -362,12 +424,14 @@ export function DevView({
                   act={act}
                   onOpenTask={onOpenTask}
                 />
-                <GoalForm key={`goal-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
+                ) : null}
+                {simple ? null : <GoalForm key={`goal-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />}
                 <ItemList
                   key={project.id}
                   project={project}
                   // 正在对话里做的，上面已经有了。
-                  items={items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status))}
+                  items={simple ? listed.filter((i) => i !== making?.item) : listed}
+                  simple={simple}
                   runtime={runtime}
                   busy={busy}
                   act={act}
@@ -412,6 +476,7 @@ export function DevView({
         ) : null}
       </div>
     </section>
+    </Decide.Provider>
     </OpenTerminal.Provider>
   );
 }
@@ -627,6 +692,7 @@ function Notices({
 
 /** 对项目直接说话：让它做事、问进度、调整先后。 */
 function Talk({
+  simple,
   project,
   talk,
   items,
@@ -635,6 +701,8 @@ function Talk({
   act,
   onOpenTask,
 }: {
+  /** 从零做的：话说得简单些。 */
+  simple: boolean;
   project: DevProject;
   talk: DevSaid[];
   items: DevItem[];
@@ -738,7 +806,9 @@ function Talk({
           placeholder={
             current?.status === "working"
               ? t("它在做，也可以接着说，做完手上这一轮就看")
-              : t("一起开发：问代码、说想法、让它改，比如「导出为什么乱码？先说说打算怎么修」")
+              : simple
+                ? t("想加什么、改什么，直接说，比如：加一个深色模式")
+                : t("一起开发：问代码、说想法、让它改，比如「导出为什么乱码？先说说打算怎么修」")
           }
           aria-label={t("一起开发")}
         />
@@ -748,7 +818,7 @@ function Talk({
         </button>
       </form>
       <span className="plugins-hint">
-        {t("它在单独的副本里读代码、改代码，记得前面说过的；改动由你决定什么时候交出去。也可以问「现在进展怎样」，或者说「先做登录那个」。")}
+        {simple ? t("它做好了会先给你看，你点头才放进文件夹。") : t("它在单独的副本里读代码、改代码，记得前面说过的；改动由你决定什么时候交出去。也可以问「现在进展怎样」，或者说「先做登录那个」。")}
       </span>
     </section>
   );
@@ -899,6 +969,7 @@ function DiffView({ diff }: { diff: Diff }) {
 }
 
 function ItemList({
+  simple,
   project,
   items,
   runtime,
@@ -907,6 +978,8 @@ function ItemList({
   onOpenTask,
   findings,
 }: {
+  /** 只列正在做的和等人的。 */
+  simple: boolean;
   project: DevProject;
   items: DevItem[];
   /** 可以收尾的，排在等人和进行中的后面。 */
@@ -969,9 +1042,9 @@ function ItemList({
         </section>
       ) : null}
 
-      {findings}
+      {simple ? null : findings}
 
-      {pasting ? (
+      {simple ? null : pasting ? (
         <form
           className="plugins-card"
           onSubmit={async (event) => {
@@ -1010,7 +1083,7 @@ function ItemList({
         </div>
       )}
 
-      <section>
+      <section hidden={simple && groups.listed.length === 0}>
         <h3>
           {t("待选")}
           {chosen.length > 0 ? (
@@ -1035,12 +1108,12 @@ function ItemList({
 
       {groups.delivered.length > 0 ? (
         <section>
-          <h3>{t("做好了，等你合并")}</h3>
+          <h3>{project.has_remote ? t("做好了，等你合并") : t("做好了，等你放进项目")}</h3>
           {groups.delivered.map(card)}
         </section>
       ) : null}
 
-      {groups.ended.length > 0 ? (
+      {!simple && groups.ended.length > 0 ? (
         <section>
           <h3>
             <button type="button" className="link-button" onClick={() => setShowEnded(!showEnded)}>
