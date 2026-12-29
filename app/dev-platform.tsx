@@ -898,7 +898,7 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
     reviewer: project.reviewer ?? "",
     fallback: project.fallback ?? "",
     hooks: project.hooks ?? true,
-    repairs: project.repairs ?? 2,
+    repairs: project.repairs ?? (project.mode === "go" || project.mode === "step" ? 5 : 2),
     most_files: project.most_files ?? 60,
     most_lines: project.most_lines ?? 1500,
     item_minutes: project.item_minutes ?? 120,
@@ -955,7 +955,7 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
         )}
         {form.review ? field(t("谁来挑错"), <AgentPicker agents={agents} value={form.reviewer} empty={t("自动选，尽量不是写的那个")} onChange={(reviewer) => set({ reviewer })} />) : null}
         {field(t("额度用完换谁"), <AgentPicker agents={agents} value={form.fallback} empty={t("自动换下一个能用的")} onChange={(fallback) => set({ fallback })} />)}
-        {field(t("没通过时自己再改几次"), number("repairs", 0, 10), t("同样的错误出现两次就停下来找你。"))}
+        {field(t("没通过时自己再改几次"), number("repairs", 0, 10), t("工作方式选「拿不准就停」时，同样的错误出现两次就停下来找你。"))}
         {field(t("一次最多改几个文件"), number("most_files", 1, 2000), t("超过就先给你看。"))}
         {field(t("一次最多改几行"), number("most_lines", 0), t("加的和删的都算，自动生成的锁文件不算。超过就先给你看，0 是不限。"))}
         {field(t("一项最多做几分钟"), number("item_minutes", 0, 1440), t("只算它干活的时间，等你确认的不算；目标是每一步各算各的。到了就停下来问你，0 是不限。"))}

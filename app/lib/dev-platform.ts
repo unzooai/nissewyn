@@ -19,9 +19,16 @@ export type DevGoal = {
   open?: string;
   /** 从零开始的才有：计划里说的测试命令。 */
   test?: string;
+  /** 先放过、留到最后一步改的；做完还有的，就是没改好的。 */
+  left?: DevProblem[];
+  /** 正在做的是最后补的那一步：改前面留下的。 */
+  sweeping?: boolean;
 };
 
-export type DevReview = { fine: boolean; summary: string; problems: { level: string; where: string; what: string }[]; by: string };
+/** plain：给没写过程序的人看的一句话，以前的审查没有。 */
+export type DevProblem = { level: string; where: string; what: string; plain?: string };
+
+export type DevReview = { fine: boolean; summary: string; problems: DevProblem[]; by: string };
 
 export type DevCheck = {
   id: string;

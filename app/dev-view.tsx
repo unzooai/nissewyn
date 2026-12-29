@@ -50,6 +50,7 @@ import {
   groupItems,
   itemActions,
   makingOf,
+  modeOf,
   needsYou,
   type DevAction,
   type DevBoard,
@@ -59,6 +60,7 @@ import {
   type DevTidy,
 } from "./lib/dev-work";
 import { NewProjectFields, plainNewProject, startNewProject } from "./new-project";
+import { ModePicker } from "./work-mode";
 import { MarkdownView } from "./markdown-view";
 import type { DevAgent } from "./lib/dev-platform";
 import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
@@ -92,7 +94,7 @@ function statusLabel(item: DevItem): string {
     case "held":
       return t("要你看一眼");
     case "failed":
-      return t("没有做成");
+      return item.not_before ? t("断了一下，{time} 自己再试", { time: when(item.not_before) }) : t("没有做成");
     case "branch":
       return item.pushed ? t("已推送分支") : t("做好了，等你放进项目");
     case "pr":
@@ -461,6 +463,7 @@ export function DevView({
                 <ProjectSettings
                   key={project.id}
                   project={project}
+                  fresh={Boolean(making)}
                   agents={board.agents ?? []}
                   connected={board.github_connected}
                   runtime={runtime}
@@ -1337,6 +1340,21 @@ function ItemCard({
               {t("放进项目文件夹")}
             </button>
           ) : null}
+          {can("mend") ? (
+            <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("mend", {}, t("它带着这些问题接着改了"))}>
+              {t("让它接着改")}
+            </button>
+          ) : null}
+          {can("next") ? (
+            <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("next")}>
+              {t("可以，做下一步")}
+            </button>
+          ) : null}
+          {can("pass") ? (
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("pass", {}, t("记下了，最后一起改"))}>
+              {t("先这样，做下一步")}
+            </button>
+          ) : null}
           {can("start") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("start", {}, t("已排队"))}>
               <Play size={13} aria-hidden="true" />
@@ -1464,6 +1482,7 @@ function WhenPicker({ label, off, plan, onChange }: { label: string; off: string
 
 function ProjectSettings({
   project,
+  fresh,
   agents,
   connected,
   runtime,
@@ -1471,6 +1490,8 @@ function ProjectSettings({
   act,
 }: {
   project: DevProject;
+  /** 从零做的：没选过工作方式就是一直做。 */
+  fresh: boolean;
   agents: DevAgent[];
   connected: boolean;
   runtime: Port;
@@ -1488,6 +1509,7 @@ function ProjectSettings({
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
+  const [mode, setMode] = useState(() => modeOf(project, fresh));
 
   useEffect(() => {
     if (!project.repo || !connected) return;
@@ -1518,6 +1540,7 @@ function ProjectSettings({
           reader,
           account,
           tidy,
+          mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
           lang: locale(),
         }),
       t("设置已保存"),
@@ -1607,6 +1630,10 @@ function ProjectSettings({
               <span className="plugins-hint">{t("读 Issue、推送代码和开草稿 PR 都用它，要有这个仓库的写权限。")}</span>
             </label>
           ) : null}
+          <div className="plugins-setting">
+            <ModePicker value={mode} onChange={setMode} />
+            <span className="plugins-hint">{t("哪些操作要先问你，在「设置 › 智能体 › 自主程度」里选。密钥和花钱不会替你决定。")}</span>
+          </div>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("从哪个分支开始改")}</span>
             <input required value={base} onChange={(e) => setBase(e.target.value)} />

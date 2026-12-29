@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, needsYou, nowText, onlyBad } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -137,4 +137,34 @@ test("从零做的软件，随时说得出到哪了、轮到谁", () => {
   assert.equal(at("dismissed", "going"), undefined);
   assert.equal(makingPart("asks", true), 1, "列步骤时问的，还没到做");
   assert.deepEqual(["planning", "agree", "making", "asks", "stuck", "ready", "taken"].map((stage) => makingPart(stage)), [1, 1, 2, 2, 2, 3, 4]);
+});
+
+test("停下来时有一个该点的按钮，要细看的不给", () => {
+  const goal = { fresh: true, state: "going" };
+  const held = (...codes) => itemActions(item("x", "held", { worktree: "w", goal, holds: codes.map((code) => ({ code, detail: "" })) }), true);
+  assert.equal(held("review")[0], "mend");
+  assert.ok(held("review", "no_progress").includes("pass") && !held("review").includes("push"));
+  assert.ok(held("test")[0] === "mend" && !held("test").includes("pass"), "测试没过的不能放过去");
+  assert.equal(held("no_change")[0], "mend");
+  for (const codes of [["secret"], ["review", "secret"], ["pipeline"]]) assert.ok(!held(...codes).includes("mend") && !held(...codes).includes("pass"), codes.join());
+  assert.equal(held("look")[0], "next");
+  assert.ok(itemActions(item("x", "held", { worktree: "w", holds: [{ code: "review", detail: "" }] })).includes("push"), "不是分步做的，照旧");
+});
+
+test("哪里不对用大白话说，以前没有这句的用原话", () => {
+  const review = { fine: false, summary: "", by: "r", problems: [{ level: "must", where: "a", what: "RE", plain: "1000日元 没算进去" }, { level: "must", where: "b", what: "old" }, { level: "should", where: "c", what: "no" }] };
+  const wrong = whatIsWrong({ holds: [{ code: "review", detail: "" }], review });
+  assert.deepEqual([wrong.points, wrong.more], [["1000日元 没算进去", "old"], 0]);
+  assert.match(wrong.title, /2/);
+  assert.equal(whatIsWrong({ holds: [{ code: "secret", detail: "" }] }), null);
+});
+
+test("自己会再试的不算等人；看一眼和再试各有各的说法", () => {
+  const later = item("x", "failed", { goal: { fresh: true, state: "going" }, not_before: "2026-12-29T10:00:00Z" });
+  assert.ok(willRetry(later) && !needsYou(later) && needsYou({ ...later, not_before: "" }));
+  assert.ok(itemActions(later).includes("stop"));
+  assert.equal(makingOf([later]).stage, "retry");
+  assert.equal(makingOf([{ ...later, status: "held", holds: [{ code: "look", detail: "0" }] }]).stage, "look");
+  assert.match(devNoteText({ code: "look", detail: "0" }), /1/);
+  assert.deepEqual([modeOf({}, true), modeOf({ mode: "" }, false), modeOf({ mode: "step" }, true)], ["go", "usual", "step"]);
 });

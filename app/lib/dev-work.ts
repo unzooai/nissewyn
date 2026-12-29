@@ -47,6 +47,8 @@ export type DevProject = {
   tidying: boolean;
   /** 只看不动；空的是到草稿 PR。 */
   level?: "" | "look" | "watch";
+  /** 没选过是空的：从零做的一直做，其余拿不准就停。 */
+  mode?: "" | WorkMode;
   tier?: "" | "high" | "low";
   review?: "" | "on";
   reviewer?: string;
@@ -68,6 +70,9 @@ export type DevProject = {
   /** 开发服务所在的终端。 */
   bench?: string | null;
 };
+
+/** 什么时候停下来找人：一直做、每步看一眼、拿不准就停。 */
+export type WorkMode = "go" | "step" | "usual";
 
 /** 空的和 tell 一样：以前的项目没有选过。 */
 export type DevTidy = "" | "off" | "tell" | "mark" | "close";
@@ -186,6 +191,8 @@ export type DevItem = {
   /** 没通过、自己改过几次；一共干了多少秒。 */
   repairs?: number;
   worked?: number;
+  /** 中途断了的，到这个时间自己再试；空的不会。 */
+  not_before?: string;
   /** 停下来时它自己说的：试过什么、卡在哪、要你定什么。 */
   stuck?: { tried: string; on: string; decide: string };
 };
@@ -247,6 +254,12 @@ export type DevAction =
   | "restore"
   | "ready"
   | "first"
+  /** 带上刚才查出的问题，让它接着改。 */
+  | "mend"
+  /** 审查还有意见，先留着，做下一步。 */
+  | "pass"
+  /** 这一步看过了，做下一步。 */
+  | "next"
   /** 只在这台电脑上的项目：把做好的放进项目文件夹。 */
   | "take"
   /** 只在页面上的两样：看改动、看对话。 */
@@ -254,7 +267,7 @@ export type DevAction =
   | "open";
 
 /** 这一项此刻能做什么。和运行时允许的一致，多给了也会被它拒绝。 */
-export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">, onlyHere = false): DevAction[] {
+export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds" | "goal" | "not_before">, onlyHere = false): DevAction[] {
   const copy: DevAction[] = item.worktree ? ["diff", "check"] : [];
   switch (item.status) {
     case "listed":
@@ -274,10 +287,15 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds">
       if (item.holds.some((hold) => hold.code === "plan")) return ["revise", "open", "dismiss"];
       if (item.holds.some((hold) => hold.code === "time")) return ["start", "revise", "open", ...copy, "dismiss"];
       if (item.holds.some((hold) => hold.code === "budget" || hold.code === "rounds")) return ["start", "open", ...copy, "dismiss"];
-      return empty ? ["open", "revise", "dismiss"] : ["revise", "push", "open", ...copy, "dismiss"];
+      if (item.holds.some((hold) => hold.code === "look")) return ["next", "revise", "open", ...copy, "dismiss"];
+      const only = (...codes: string[]) => item.holds.length > 0 && item.holds.every((hold) => codes.includes(hold.code));
+      const mend: DevAction[] = only("test", "gate", "hook", "review", "verify", "step", "no_progress", "no_change", "nothing_new") ? ["mend"] : [];
+      // 审查有意见的，先放过做下一步；放过的最后一起改。
+      const pass = item.goal?.state === "going" && only("review", "no_progress") && item.holds.some((hold) => hold.code === "review");
+      return empty ? [...mend, "open", "revise", "dismiss"] : [...mend, "revise", pass ? "pass" : "push", "open", ...copy, "dismiss"];
     }
     case "failed":
-      return ["start", ...(item.worktree ? (["revise"] as DevAction[]) : []), "open", ...copy, "dismiss"];
+      return ["start", ...(willRetry(item) ? (["stop"] as DevAction[]) : []), ...(item.worktree ? (["revise"] as DevAction[]) : []), "open", ...copy, "dismiss"];
     case "branch":
     case "pr":
       if (onlyHere && item.status === "branch") return ["take", "revise", "open", ...copy, "dismiss"];
@@ -318,9 +336,33 @@ function toDecide(codes: string[]): string {
   return "";
 }
 
+/** 中途断了，过一会儿自己再试，不用人管。 */
+export function willRetry(item: Pick<DevItem, "status" | "not_before">): boolean {
+  return item.status === "failed" && Boolean(item.not_before);
+}
+
+/** 项目现在的工作方式；没选过的，从零做的一直做，其余拿不准就停。 */
+export function modeOf(project: Pick<DevProject, "mode">, fresh: boolean): WorkMode {
+  return project.mode || (fresh ? "go" : "usual");
+}
+
+/** 停下来时，用大白话说哪里不对：一句标题，几条具体的。 */
+export function whatIsWrong(item: Pick<DevItem, "holds" | "review">): { title: string; points: string[]; more: number } | null {
+  const has = (...codes: string[]) => item.holds.some((hold) => codes.includes(hold.code));
+  if (has("review")) {
+    const must = (item.review?.problems ?? []).filter((problem) => problem.level === "must");
+    // 以前的审查没有大白话那一句，用它原来的话。
+    const points = must.map((problem) => problem.plain || problem.what);
+    return { title: t("能用了，但检查时发现 {count} 处不对", { count: must.length }), points: points.slice(0, 5), more: Math.max(0, points.length - 5) };
+  }
+  if (has("test", "step", "gate", "hook", "verify")) return { title: t("这一步还没做对，自动检查没通过"), points: [], more: 0 };
+  if (has("no_change", "nothing_new")) return { title: t("它没有动手，可能是有事要你定"), points: [], more: 0 };
+  return null;
+}
+
 /** 停在人这里的。 */
-export function needsYou(item: Pick<DevItem, "status" | "waiting">): boolean {
-  return item.status === "held" || item.status === "failed" || ((item.status === "working" || item.status === "checking") && item.waiting === true);
+export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before">): boolean {
+  return item.status === "held" || (item.status === "failed" && !willRetry(item)) || ((item.status === "working" || item.status === "checking") && item.waiting === true);
 }
 
 export function groupItems(items: DevItem[]) {
@@ -337,10 +379,10 @@ export function groupItems(items: DevItem[]) {
 }
 
 /** 从零做一个软件走到哪了。 */
-export type MakingStage = "planning" | "agree" | "making" | "asks" | "stuck" | "ready" | "taken";
+export type MakingStage = "planning" | "agree" | "making" | "retry" | "look" | "asks" | "stuck" | "ready" | "taken";
 
 /** 从零做的那一项，和它走到哪了；不是从零做的项目没有。 */
-export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting">>(items: T[]): { item: T; stage: MakingStage } | null {
+export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" | "holds" | "not_before">>(items: T[]): { item: T; stage: MakingStage } | null {
   const item = items.findLast((one) => one.goal?.fresh && one.status !== "dismissed");
   if (!item) return null;
   const stage = (): MakingStage => {
@@ -352,8 +394,10 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting">>
       case "pr":
         return "ready";
       case "held":
-        return item.goal?.state === "proposed" ? "agree" : "stuck";
+        if (item.goal?.state === "proposed") return "agree";
+        return item.holds?.some((hold) => hold.code === "look") ? "look" : "stuck";
       case "failed":
+        return willRetry(item) ? "retry" : "stuck";
       case "talking":
       case "listed":
         return "stuck";
@@ -367,7 +411,7 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting">>
 /** 四步里的第几步（从 0 数）：说想法、看步骤、它来做、打开看看；全走完是 4。还在列步骤时停下来问人或者卡住的，仍算在「看步骤」。 */
 export function makingPart(stage: MakingStage, planning = false): number {
   if (planning) return 1;
-  return { planning: 1, agree: 1, making: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
+  return { planning: 1, agree: 1, making: 2, retry: 2, look: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
 }
 
 /** 正在和你一起开发的那一项：你说的话都交给它。 */
@@ -514,6 +558,8 @@ export function devNoteText(note: DevNote): string {
       return t("做了 {detail} 分钟还没做完，先停下", { detail });
     case "plan":
       return detail ? t("没列出能用的步骤：{detail}", { detail }) : t("步骤列好了，看看要不要这样做");
+    case "look":
+      return t("第 {step} 步做好了，等你看一眼", { step: Number(detail) + 1 });
     case "rounds":
       return t("已经出动 {detail} 次还没做完，先停下。接着做就再点开始", { detail });
     case "budget":

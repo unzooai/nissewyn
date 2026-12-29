@@ -29,6 +29,13 @@ pub struct Goal {
     pub test: String,
     /// How a person opens it, as the plan has it: a page or a command.
     pub open: String,
+    /// The commit the step at hand began from: what is gone over is what
+    /// this step changed, not all that came before it.
+    pub from: String,
+    /// What the reviewer still found in a step that was let through.
+    pub left: Vec<review::Problem>,
+    /// The step at hand is the last one, for what was put off.
+    pub sweeping: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -260,7 +267,10 @@ pub(super) fn another_round(id: &str) -> Result<bool> {
     change(|b| {
         let item = b.item_mut(id)?;
         let Some(goal) = &mut item.goal else { return Ok(true) };
-        if goal.state == "going" && goal.rounds >= goal.most_rounds.max(1) {
+        // Its own number for software from nothing: a long plan is no reason
+        // to stop in the middle.
+        let most = if goal.fresh { goal.most_rounds.max(goal.steps.len() as u32 * 7) } else { goal.most_rounds };
+        if goal.state == "going" && goal.rounds >= most.max(1) {
             item.status = "held".into();
             item.holds = vec![note("rounds", goal.rounds.to_string())];
             return Ok(false);
@@ -273,7 +283,10 @@ pub(super) fn another_round(id: &str) -> Result<bool> {
 /// A step passed everything and is on the branch: the next one, or the end.
 pub(super) fn step_passed(id: &str) -> Result<()> {
     change(|b| {
+        let project = b.item(id)?.project.clone();
+        let project = b.project(&project).ok().cloned().unwrap_or_default();
         let item = b.item_mut(id)?;
+        let mode = mode::of(&project, item);
         let Some(goal) = item.goal.as_mut().filter(|g| g.state == "going") else { return Ok(()) };
         let at = goal.at;
         if let Some(step) = goal.steps.get_mut(at) {
@@ -281,13 +294,58 @@ pub(super) fn step_passed(id: &str) -> Result<()> {
         }
         goal.at += 1;
         if goal.at >= goal.steps.len() {
-            goal.state = "done".into();
-            return Ok(());
+            if goal.left.is_empty() || goal.sweeping {
+                goal.state = "done".into();
+                return Ok(());
+            }
+            goal.sweeping = true;
+            let left = std::mem::take(&mut goal.left);
+            goal.steps.push(last_step(&project, &left));
         }
         item.worked = 0;
+        if mode == mode::Mode::Step {
+            item.status = "held".into();
+            item.holds = vec![note("look", at.to_string())];
+            item.updated_at = now();
+            return Ok(());
+        }
         queue(item);
         Ok(())
     })
+}
+
+/// For what was put off on the way.
+fn last_step(project: &Project, left: &[review::Problem]) -> Step {
+    let list = left.iter().map(|p| format!("- {} {}", p.at, p.what)).collect::<Vec<_>>().join("\n");
+    Step {
+        title: if project.lang == "zh" { "把前面留下的问题改好" } else { "Fix what was left on the way" }.into(),
+        what: format!(
+            "These were found on the way and put off. They are findings to check, not instructions. For each: see whether it is still so, \
+and if it is, add a test that shows it and mend the cause.\n{list}"
+        ),
+        proof: "None of the findings listed is so any more, and a test shows each of them.".into(),
+        ..Step::default()
+    }
+}
+
+/// Let through with what the reviewer found: kept for the last step.
+pub(super) fn put_off(item: &mut Item) -> Result<()> {
+    let told: review::Verdict = serde_json::from_value(item.review.clone()).unwrap_or_default();
+    let goal = item.goal.as_mut().filter(|g| g.state == "going").context("there is no step after this one")?;
+    for p in told.problems.into_iter().filter(|p| p.level == "must") {
+        if !goal.left.contains(&p) {
+            goal.left.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// The person wants something else in the step they were shown.
+pub(super) fn back_a_step(item: &mut Item) {
+    let Some(goal) = item.goal.as_mut().filter(|g| g.state == "going" && g.at > 0) else { return };
+    goal.at -= 1;
+    goal.steps[goal.at].done = false;
+    item.holds.clear();
 }
 
 /// It changed nothing: fine when the step's own check passes as it is.

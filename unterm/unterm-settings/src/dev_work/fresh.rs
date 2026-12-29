@@ -67,7 +67,7 @@ pub(super) fn create(body: &Value) -> Result<Value> {
     let shown = if name.is_empty() { clip(words.lines().next().unwrap_or(words).trim(), 40) } else { name.clone() };
     std::fs::create_dir(&dir).with_context(|| dir.display().to_string())?;
     let id = match begin(&dir, &shown, words).and_then(|()| {
-        add_project(&json!({"path": dir.display().to_string(), "name": shown, "lang": text("lang"), "agent": text("agent")}))
+        add_project(&json!({"path": dir.display().to_string(), "name": shown, "lang": text("lang"), "agent": text("agent"), "mode": text("mode")}))
     }) {
         Ok(id) => id,
         Err(e) => {
