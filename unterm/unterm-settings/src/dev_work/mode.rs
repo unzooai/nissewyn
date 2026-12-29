@@ -38,13 +38,17 @@ pub(super) fn repairs(project: &Project, item: &Item) -> u32 {
     project.repairs.unwrap_or(if steady(project, item) { 5 } else { 2 })
 }
 
+/// How often a step goes back when only the reviewer is not content: one can
+/// always find something rarer, and each time takes minutes.
+const FOR_REVIEW: u32 = 2;
+
 /// Tested, and only the reviewer still finds something, after every try:
 /// put off to the last step. Never in the last step itself, and never what
 /// a test, a check or the look for secrets says.
 pub(super) fn may_wait(project: &Project, item: &Item, holds: &[Note]) -> bool {
     of(project, item) == Mode::Go
         && !item.talk
-        && item.repairs >= repairs(project, item)
+        && item.repairs >= repairs(project, item).min(FOR_REVIEW)
         && item.goal.as_ref().is_some_and(|g| g.fresh && g.state == "going" && !g.sweeping)
         && !holds.is_empty()
         && holds.iter().all(|h| h.code == "review")
@@ -142,7 +146,7 @@ mod tests {
         assert_eq!((of(&project, &item), repairs(&project, &item)), (Mode::Go, 5));
         assert_eq!((of(&project, &Item::default()), repairs(&project, &Item::default())), (Mode::Usual, 2), "other work as before");
         assert!(!steady(&Project { mode: "go".into(), ..project.clone() }, &Item { talk: true, ..Item::default() }), "the person is there");
-        let done = Item { repairs: 5, ..item.clone() };
+        let done = Item { repairs: 2, ..item.clone() };
         assert!(may_wait(&project, &done, &[note("review", "")]));
         assert!(!may_wait(&project, &item, &[note("review", "")]), "it tries first");
         for holds in [vec![], vec![note("test", "")], vec![note("review", ""), note("secret", "")]] {

@@ -396,7 +396,8 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" |
         return "taken";
       case "branch":
       case "pr":
-        return "ready";
+        // 一步刚存好、下一步还没开始的那一两秒，不算做好了。
+        return item.goal?.state === "going" ? "making" : "ready";
       case "held":
         if (item.goal?.state === "proposed") return "agree";
         return item.holds?.some((hold) => hold.code === "look") ? "look" : "stuck";

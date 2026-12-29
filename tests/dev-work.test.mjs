@@ -133,6 +133,7 @@ test("从零做的软件，随时说得出到哪了、轮到谁", () => {
   assert.equal(at("held", "going"), "stuck");
   assert.equal(at("failed", "planning"), "stuck");
   assert.equal(at("branch", "done"), "ready");
+  assert.equal(at("branch", "going"), "making", "还有下一步");
   assert.equal(at("done", "done"), "taken");
   assert.equal(at("dismissed", "going"), undefined);
   assert.equal(makingPart("asks", true), 1, "列步骤时问的，还没到做");
