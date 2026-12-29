@@ -44,7 +44,7 @@ export function Making({
   const canTake = itemActions(item, !project.has_remote).includes("take");
   const send = (action: string, more: Record<string, unknown> = {}, done?: string) =>
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
-  const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before);
+  const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before, oneButton(item, !project.has_remote));
   const mode = modeOf(project, true);
   const left = goal?.state === "done" ? (goal.left ?? []) : [];
   const yours = stage === "agree" || stage === "asks" || stage === "stuck" || stage === "look" || stage === "ready";
@@ -174,6 +174,12 @@ export function Making({
   );
 }
 
+/** 有没有一个点了就能往下走的按钮；密钥、发布文件这类没有。 */
+function oneButton(item: DevItem, onlyHere: boolean): boolean {
+  const actions = itemActions(item, onlyHere);
+  return actions.includes("mend") || actions.includes("start");
+}
+
 /** 停下来了：哪里不对，一个最该点的按钮，其余收着。 */
 function Stuck({
   item,
@@ -194,10 +200,10 @@ function Stuck({
   onOpenTerminal: (sessionId: string) => Promise<void>;
   children: ReactNode;
 }) {
-  const wrong = item.status === "held" ? whatIsWrong(item) : null;
+  const wrong = whatIsWrong(item);
   const actions = itemActions(item, !project.has_remote);
   // 密钥、发布文件这类要细看的，直接看全部。
-  if (!wrong || !actions.includes("mend")) return <>{children}</>;
+  if (!wrong || !oneButton(item, !project.has_remote)) return <>{children}</>;
   const asks = item.holds.some((hold) => hold.code === "no_change" || hold.code === "nothing_new");
   const question = asks ? item.stuck?.decide || item.reply : "";
   return (
@@ -215,15 +221,24 @@ function Stuck({
         {question ? <MarkdownView className="dev-answer" text={question} /> : null}
       </div>
       <div className="dev-row">
-        <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("mend", {}, asks ? t("让它自己定了") : t("它带着这些问题接着改了"))}>
-          <Play size={13} aria-hidden="true" />
-          {asks ? t("你看着办，接着做") : t("让它接着改")}
-        </button>
-        <TryOut project={project} item={item} runtime={runtime} primary={false} onOpenTerminal={onOpenTerminal} />
-        <button type="button" className="dev-button" onClick={onSay}>
-          <MessageSquare size={13} aria-hidden="true" />
-          {asks ? t("我来回答…") : t("我说说…")}
-        </button>
+        {actions.includes("mend") ? (
+          <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("mend", {}, asks ? t("让它自己定了") : t("它带着这些问题接着改了"))}>
+            <Play size={13} aria-hidden="true" />
+            {asks ? t("你看着办，接着做") : t("让它接着改")}
+          </button>
+        ) : (
+          <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("start")}>
+            <Play size={13} aria-hidden="true" />
+            {item.status === "failed" ? t("再试一次") : t("接着做")}
+          </button>
+        )}
+        {item.goal?.state === "going" ? <TryOut project={project} item={item} runtime={runtime} primary={false} onOpenTerminal={onOpenTerminal} /> : null}
+        {actions.includes("revise") ? (
+          <button type="button" className="dev-button" onClick={onSay}>
+            <MessageSquare size={13} aria-hidden="true" />
+            {asks ? t("我来回答…") : t("我说说…")}
+          </button>
+        ) : null}
         {actions.includes("pass") ? (
           <button type="button" className="dev-button" disabled={busy} onClick={() => void send("pass", {}, t("记下了，最后一起改"))}>
             {item.goal?.sweeping ? t("先这样，算做完") : t("先这样，做下一步")}
@@ -239,7 +254,7 @@ function Stuck({
 }
 
 /** 一句标题，一句现在要不要你做什么。 */
-function told(stage: MakingStage, project: DevProject, at: number, all: number, canTake: boolean, again = ""): [string, string] {
+function told(stage: MakingStage, project: DevProject, at: number, all: number, canTake: boolean, again = "", easy = true): [string, string] {
   switch (stage) {
     case "planning":
       return [t("它在想怎么做"), t("过几分钟给你看分几步做，你点头它才动手。现在不用管它，好了会提醒你。")];
@@ -250,7 +265,7 @@ function told(stage: MakingStage, project: DevProject, at: number, all: number, 
     case "asks":
       return [t("它停下来问你一件事"), t("答完它就接着做。拿不准就点「拒绝」，它会换个办法，或者告诉你为什么需要。")];
     case "stuck":
-      return [t("它停在这里了，要你帮一下"), t("不知道怎么选，就点蓝色的按钮。")];
+      return [t("它停在这里了，要你帮一下"), easy ? t("不知道怎么选，就点蓝色的按钮。") : t("下面写着为什么停，这个要你看过再定。")];
     case "look":
       return [t("第 {step} 步做好了，打开看看", { step: at }), t("可以就让它做下一步，想改就直接说。")];
     case "retry":

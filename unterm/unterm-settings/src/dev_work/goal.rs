@@ -198,6 +198,7 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
     let plan = read_plan(reply);
     // It was only to look.
     let item = read()?.item(id)?.clone();
+    let steady = read()?.project(&item.project).is_ok_and(|p| mode::steady(p, &item));
     let dir = Path::new(&item.worktree);
     if !guard::pending(dir)?.is_empty() {
         git(dir, &["reset", "--hard", "-q", &item.base_commit])?;
@@ -221,6 +222,7 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
                     goal.test = test;
                     goal.open = open;
                 }
+                i.failures = 0;
                 goal.state = "proposed".into();
                 goal.summary = summary;
                 goal.steps = steps;
@@ -231,6 +233,11 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
             Err(e) => {
                 i.status = "failed".into();
                 i.error = Some(note("plan", format!("{e}: {}", clip(reply, 300))));
+                i.failures += 1;
+                // Often no plan but a refusal of the service: asked again soon.
+                if let Some(minutes) = mode::wait_after(i.failures).filter(|_| steady) {
+                    i.not_before = (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+                }
             }
         }
     })

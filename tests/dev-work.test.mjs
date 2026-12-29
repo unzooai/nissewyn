@@ -156,7 +156,8 @@ test("哪里不对用大白话说，以前没有这句的用原话", () => {
   const wrong = whatIsWrong({ holds: [{ code: "review", detail: "" }], review });
   assert.deepEqual([wrong.points, wrong.more], [["1000日元 没算进去", "old"], 0]);
   assert.match(wrong.title, /2/);
-  assert.equal(whatIsWrong({ holds: [{ code: "secret", detail: "" }] }), null);
+  assert.equal(whatIsWrong({ status: "held", holds: [{ code: "secret", detail: "" }] }), null);
+  assert.ok(!/400/.test(whatIsWrong({ status: "failed", holds: [], error: { code: "plan", detail: "code 400" } }).title), "报错原文收在详细里");
 });
 
 test("自己会再试的不算等人；看一眼和再试各有各的说法", () => {

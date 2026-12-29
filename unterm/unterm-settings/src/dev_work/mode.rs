@@ -288,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_is_no_plan_is_asked_for_again() {
+        let (_env, root) = isolated();
+        let (project, item) = fresh_item(root.path());
+        let plan = |reply: &str| {
+            goal::take_plan(&item.id, reply).unwrap();
+            read().unwrap().item(&item.id).unwrap().clone()
+        };
+        let i = plan("INVALID_ARGUMENT (code 400)");
+        assert!(i.status == "failed" && !i.not_before.is_empty() && i.failures == 1);
+        let i = plan(r#"{"steps":[{"title":"One"}]}"#);
+        assert_eq!((i.status.as_str(), i.failures), ("held", 0));
+        set(&project, "usual");
+        update_item(&item.id, |i| i.not_before.clear()).unwrap();
+        assert_eq!(plan("no").not_before, "");
+    }
+
+    #[test]
     fn a_dropped_connection_is_tried_again_and_a_stop_stays_a_stop() {
         let (_env, root) = isolated();
         let (_, item) = fresh_item(root.path());

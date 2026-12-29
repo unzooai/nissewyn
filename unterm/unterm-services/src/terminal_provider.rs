@@ -106,6 +106,9 @@ fn arguments_schema(method: Option<&unterm_agents::mcp_meta::McpMethod>) -> Valu
         if !kinds.is_empty() {
             property["type"] = json!(kinds);
         }
+        if kinds.contains(&"array") {
+            property["items"] = json!({"type": if param.name == "nodes" { "object" } else { "string" }});
+        }
         properties.insert(param.name.to_string(), property);
     }
     let required: Vec<&str> = params.iter().filter(|param| param.required).map(|param| param.name).collect();

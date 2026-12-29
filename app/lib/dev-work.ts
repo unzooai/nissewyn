@@ -347,8 +347,12 @@ export function modeOf(project: Pick<DevProject, "mode">, fresh: boolean): WorkM
 }
 
 /** 停下来时，用大白话说哪里不对：一句标题，几条具体的。 */
-export function whatIsWrong(item: Pick<DevItem, "holds" | "review">): { title: string; points: string[]; more: number } | null {
+export function whatIsWrong(item: Pick<DevItem, "holds" | "review" | "status" | "error">): { title: string; points: string[]; more: number } | null {
   const has = (...codes: string[]) => item.holds.some((hold) => codes.includes(hold.code));
+  if (item.status === "failed") {
+    return { title: item.error?.code === "stopped" ? t("你停下了它") : t("中途出了点问题，多半再试一次就好"), points: [], more: 0 };
+  }
+  if (has("time", "budget", "rounds")) return { title: t("这一步做得比较久，先停下来问你一声"), points: [], more: 0 };
   if (has("review")) {
     const must = (item.review?.problems ?? []).filter((problem) => problem.level === "must");
     // 以前的审查没有大白话那一句，用它原来的话。
