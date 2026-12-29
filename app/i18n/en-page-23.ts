@@ -77,4 +77,7 @@ export const enPage23: Record<string, string> = {
   "完全权限": "Full access",
   "密钥和花钱不会替你决定，给了完全权限也一样。": "Keys and payments are never decided for you, not even with full access.",
   "直接动手，不问也不等：删除、安装、推送、改别处的文件都做。花钱和账号密钥跳过。从零做的软件也一样；别人提的 Issue 和你接入的其他客户端除外。": "Acts at once, never asks or waits: deleting, installing, pushing and changing files elsewhere included. Payments and keys are skipped. The same goes for software made from scratch, but not for issues written by others or other clients you connect.",
+  "检查过了，已经放进你的文件夹：{title}": "Checked, and in your folder now: {title}",
+  "做好了，但没能放进你的文件夹，你点「放进项目文件夹」就知道为什么：{title}": "Done, but I could not put it in your folder. Press “Put into the project folder” to see why: {title}",
+  "你给了完全权限：它改完自己检查，通过了就直接放进你的文件夹。": "You gave it full access: it checks its own changes and, once they pass, puts them straight into your folder.",
 };

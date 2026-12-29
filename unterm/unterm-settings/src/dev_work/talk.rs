@@ -60,7 +60,7 @@ impl Said {
 /// One thing an answer did, or asks to do.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Did {
-    /// develop | add | start | later | first | stop | dismiss | revise | collect | check
+    /// develop | add | start | later | first | stop | dismiss | revise | collect | check | kept | not_kept
     pub what: String,
     #[serde(default)]
     pub item: String,
@@ -202,8 +202,11 @@ fn current(book: &Book, project: &str) -> Option<usize> {
 }
 
 /// Hand the person's words to the developer they work with.
-fn develop(book: &mut Book, project: &str, words: &str) -> Item {
+pub(super) fn develop(book: &mut Book, project: &str, words: &str) -> Item {
     if let Some(at) = current(book, project) {
+        // New words, new tries.
+        book.items[at].repairs = 0;
+        book.items[at].trouble.clear();
         tell(&mut book.items[at], words);
         return book.items[at].clone();
     }

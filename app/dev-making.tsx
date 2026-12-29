@@ -183,15 +183,13 @@ export function Making({
       ) : null}
 
       {stage !== "taken" && stage !== "ready" ? (
-        <>
-          <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
-          <AccessPicker
-            value={project.access ?? ""}
-            disabled={busy}
-            onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，从它下一轮开始算"))}
-          />
-        </>
+        <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
       ) : null}
+      <AccessPicker
+        value={project.access ?? ""}
+        disabled={busy}
+        onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，从它下一轮开始算"))}
+      />
     </section>
   );
 }

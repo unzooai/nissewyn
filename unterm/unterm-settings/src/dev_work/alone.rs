@@ -119,10 +119,26 @@ pub(super) fn will_go_on(book: &Book, item: &Item) -> bool {
 /// the person's folder. Only here on this computer, where it can be taken
 /// back; what is on GitHub is merged by them.
 fn hands_over(book: &Book, item: &Item) -> bool {
+    let whole = |p: &Project| goes_on(p, item) && item.goal.as_ref().is_some_and(|g| g.state == "done" && g.left.is_empty());
     item.status == "branch"
-        && item.goal.as_ref().is_some_and(|g| g.state == "done" && g.left.is_empty())
         && item.diary.last().is_none_or(|d| d.code != "not_kept")
-        && book.project(&item.project).is_ok_and(|p| !p.has_remote && goes_on(p, item) && full(p, item))
+        && book.project(&item.project).is_ok_and(|p| !p.has_remote && full(p, item) && (whole(p) || sees_through(p, item)))
+}
+
+/// What the person asked for in the conversation is taken to its end like
+/// the rest: tested, mended, and put in their folder.
+pub(super) fn sees_through(project: &Project, item: &Item) -> bool {
+    item.talk && !project.has_remote && !matches!(project.mode.as_str(), "step" | "usual") && full(project, item)
+}
+
+/// It changed something and has said its piece.
+fn said_and_done(book: &Book, item: &Item) -> bool {
+    item.status == "talking"
+        && item.changed > 0
+        && item.error.is_none()
+        && item.say.is_empty()
+        && item.more.is_empty()
+        && book.project(&item.project).is_ok_and(|p| sees_through(p, item))
 }
 
 /// What stopped, and need not have, goes on. Also what an earlier version
@@ -134,7 +150,21 @@ pub(super) fn carry_on(book: &Book) -> Result<()> {
             Ok(()) => ("kept", String::new()),
             Err(e) => ("not_kept", format!("{e:#}")),
         };
-        update_item(&item.id, |i| tell(i, code, why))?;
+        change(|b| {
+            let i = b.item_mut(&item.id)?;
+            tell(i, code, why.clone());
+            if i.talk {
+                let did = talk::Did { what: code.into(), title: i.title.clone(), state: "done".into(), ..Default::default() };
+                let said = talk::Said { id: short_id(), project: i.project.clone(), at: now(), did: vec![did], ..Default::default() };
+                b.talk.push(said);
+            }
+            Ok(())
+        })?;
+    }
+    for item in book.items.iter().filter(|i| said_and_done(book, i)) {
+        if let Err(e) = act(&json!({"id": item.id, "action": "check"})) {
+            log::info!("dev work: {} is not looked over yet: {e:#}", item.id);
+        }
     }
     for item in book.items.iter().filter(|i| will_go_on(book, i)) {
         let next = next_one(book, book.project(&item.project)?, item);
@@ -402,6 +432,31 @@ mod tests {
         on();
         assert_eq!((get(id).status.as_str(), get(id).diary.last().unwrap().code.as_str()), ("done", "kept"));
         assert!(Path::new(&project.path).join("a.txt").exists());
+
+        // More asked for in the conversation: the same, with nobody pressing.
+        let more = change(|b| Ok(talk::develop(b, &project.id, "Also b"))).unwrap().id;
+        let (dir, branch, base) = make_worktree(&project, &get(&more)).unwrap();
+        std::fs::write(Path::new(&dir).join("b.txt"), "1\n").unwrap();
+        update_item(&more, |i| {
+            (i.worktree, i.branch, i.base_commit, i.head) = (dir, branch, base.clone(), base);
+            i.status = "talking".into();
+            i.say.clear();
+        })
+        .unwrap();
+        on();
+        assert_eq!(get(&more).status, "talking", "only talked so far");
+        update_item(&more, |i| i.changed = 1).unwrap();
+        change(|b| Ok(b.project_mut(&project.id)?.access = "ask".into())).unwrap();
+        on();
+        assert_eq!(get(&more).status, "talking", "the person hands it in");
+        change(|b| Ok(b.project_mut(&project.id)?.access = "full".into())).unwrap();
+        on();
+        assert_eq!(get(&more).status, "checking");
+        check::check_and_push(None, &more).unwrap();
+        on();
+        assert_eq!(get(&more).status, "done");
+        assert!(Path::new(&project.path).join("b.txt").exists());
+        assert_eq!(read().unwrap().talk.last().unwrap().did[0].what, "kept");
     }
 
     #[test]

@@ -125,7 +125,7 @@ export type DevSaid = {
 };
 
 export type DevDid = {
-  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect" | "check";
+  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect" | "check" | "kept" | "not_kept";
   item: string;
   title: string;
   /** asking：要你点头才做。 */
@@ -510,6 +510,10 @@ export function didText(did: DevDid): string {
       return asking ? t("要去掉吗：{title}", { title }) : t("去掉了：{title}", { title });
     case "revise":
       return t("把你的话交给智能体了：{title}", { title });
+    case "kept":
+      return t("检查过了，已经放进你的文件夹：{title}", { title });
+    case "not_kept":
+      return t("做好了，但没能放进你的文件夹，你点「放进项目文件夹」就知道为什么：{title}", { title });
     case "collect":
       return t("正在读 GitHub 上的 Issue");
     default:

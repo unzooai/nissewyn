@@ -109,7 +109,7 @@ fn cannot_run(words: &str, said: &str) -> Option<String> {
 /// Hold it for the person, or give it back to the agent when it can mend it.
 fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &str) -> Result<()> {
     let mark = mark_of(&holds, said);
-    let mendable = !item.talk
+    let mendable = (!item.talk || alone::sees_through(project, item))
         && !item.push_anyway
         && !holds.is_empty()
         && holds.iter().all(|h| REPAIRABLE.contains(&h.code.as_str()));
