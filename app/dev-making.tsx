@@ -4,10 +4,12 @@ import { Check, ExternalLink, FolderOpen, MessageSquare, Play, Square } from "lu
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiveWork } from "./dev-live";
 import { GoalSteps } from "./dev-platform";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
+import { MarkdownView } from "./markdown-view";
 import { inDesktopApp, openLocal, revealPath } from "./lib/core-connection";
-import { devErrorText, itemActions, makingPart, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
+import { devErrorText, itemActions, makingPart, modeOf, whatIsWrong, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
 import type { RuntimeTaskPort } from "./lib/provider";
+import { ModePicker } from "./work-mode";
 
 type Port = Pick<RuntimeTaskPort, "devPost" | "terminalScreen" | "terminalInput">;
 
@@ -42,8 +44,10 @@ export function Making({
   const canTake = itemActions(item, !project.has_remote).includes("take");
   const send = (action: string, more: Record<string, unknown> = {}, done?: string) =>
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
-  const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake);
-  const yours = stage === "agree" || stage === "asks" || stage === "stuck" || stage === "ready";
+  const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before, oneButton(item, !project.has_remote));
+  const mode = modeOf(project, true);
+  const left = goal?.state === "done" ? (goal.left ?? []) : [];
+  const yours = stage === "agree" || stage === "asks" || stage === "stuck" || stage === "look" || stage === "ready";
 
   return (
     <section className={`dev-making${yours ? " is-yours" : ""}`} aria-label={t("做到哪了")}>
@@ -62,9 +66,9 @@ export function Making({
       </div>
 
       {stage === "agree" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} simple /> : null}
-      {stage === "stuck" ? children : <LiveWork item={item} runtime={runtime} onOpenTerminal={onOpenTerminal} />}
+      {stage === "stuck" ? <Stuck item={item} project={project} runtime={runtime} busy={busy} send={send} onSay={() => setAsking("")} onOpenTerminal={onOpenTerminal}>{children}</Stuck> : stage === "retry" || stage === "look" ? null : <LiveWork item={item} runtime={runtime} onOpenTerminal={onOpenTerminal} />}
 
-      {steps.length > 0 && (stage === "making" || stage === "asks") ? (
+      {steps.length > 0 && (stage === "making" || stage === "asks" || stage === "look" || stage === "retry") ? (
         <ol className="dev-making-steps">
           {steps.map((step, i) => (
             <li key={i} className={step.done ? "is-done" : i === goal?.at ? "is-now" : ""}>
@@ -102,10 +106,22 @@ export function Making({
         </form>
       ) : null}
 
-      {asking === null && (stage === "ready" || stage === "taken" || stage === "making" || stage === "agree") ? (
+      {asking === null && (stage === "ready" || stage === "taken" || stage === "making" || stage === "agree" || stage === "look" || stage === "retry") ? (
         <div className="dev-row">
           {(stage !== "making" && stage !== "agree") || steps.some((step) => step.done) ? (
-            <TryOut project={project} item={item} runtime={runtime} primary={stage === "ready" || stage === "taken"} onOpenTerminal={onOpenTerminal} />
+            <TryOut project={project} item={item} runtime={runtime} primary={stage === "ready" || stage === "taken" || stage === "look"} onOpenTerminal={onOpenTerminal} />
+          ) : null}
+          {stage === "look" ? (
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("next")}>
+              <Check size={13} aria-hidden="true" />
+              {t("可以，做下一步")}
+            </button>
+          ) : null}
+          {stage === "retry" ? (
+            <button type="button" className="dev-button" disabled={busy} onClick={() => void send("start")}>
+              <Play size={13} aria-hidden="true" />
+              {t("现在就试")}
+            </button>
           ) : null}
           {stage === "ready" && canTake ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("take", {}, t("已经放进你的文件夹"))}>
@@ -122,7 +138,7 @@ export function Making({
           {stage !== "taken" ? (
             <button type="button" className="dev-button" onClick={() => setAsking("")}>
               <MessageSquare size={13} aria-hidden="true" />
-              {stage === "ready" ? t("想改一改…") : stage === "agree" ? t("不太对，我说说…") : t("插一句…")}
+              {stage === "ready" || stage === "look" ? t("想改一改…") : stage === "agree" ? t("不太对，我说说…") : t("插一句…")}
             </button>
           ) : null}
           {stage === "taken" && inDesktopApp() ? (
@@ -131,7 +147,7 @@ export function Making({
               {t("打开文件夹")}
             </button>
           ) : null}
-          {stage === "making" && itemActions(item, !project.has_remote).includes("stop") ? (
+          {(stage === "making" || stage === "retry") && itemActions(item, !project.has_remote).includes("stop") ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("stop")}>
               <Square size={12} aria-hidden="true" />
               {t("停下")}
@@ -139,12 +155,106 @@ export function Making({
           ) : null}
         </div>
       ) : null}
+
+      {left.length > 0 && stage === "ready" ? (
+        <div className="dev-making-wrong">
+          <strong>{t("还有 {count} 处没改好，是你说先这样的：", { count: left.length })}</strong>
+          <ul>
+            {left.map((problem, i) => (
+              <li key={i}>{problem.plain || problem.what}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {stage !== "taken" && stage !== "ready" ? (
+        <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
+      ) : null}
     </section>
   );
 }
 
+/** 有没有一个点了就能往下走的按钮；密钥、发布文件这类没有。 */
+function oneButton(item: DevItem, onlyHere: boolean): boolean {
+  const actions = itemActions(item, onlyHere);
+  return actions.includes("mend") || actions.includes("start");
+}
+
+/** 停下来了：哪里不对，一个最该点的按钮，其余收着。 */
+function Stuck({
+  item,
+  project,
+  runtime,
+  busy,
+  send,
+  onSay,
+  onOpenTerminal,
+  children,
+}: {
+  item: DevItem;
+  project: DevProject;
+  runtime: Port;
+  busy: boolean;
+  send: (action: string, more?: Record<string, unknown>, done?: string) => Promise<boolean>;
+  onSay: () => void;
+  onOpenTerminal: (sessionId: string) => Promise<void>;
+  children: ReactNode;
+}) {
+  const wrong = whatIsWrong(item);
+  const actions = itemActions(item, !project.has_remote);
+  // 密钥、发布文件这类要细看的，直接看全部。
+  if (!wrong || !oneButton(item, !project.has_remote)) return <>{children}</>;
+  const asks = item.holds.some((hold) => hold.code === "no_change" || hold.code === "nothing_new");
+  const question = asks ? item.stuck?.decide || item.reply : "";
+  return (
+    <>
+      <div className="dev-making-wrong">
+        <strong>{wrong.title}</strong>
+        {wrong.points.length > 0 ? (
+          <ul>
+            {wrong.points.map((point, i) => (
+              <li key={i}>{point}</li>
+            ))}
+            {wrong.more > 0 ? <li>{t("还有 {count} 处", { count: wrong.more })}</li> : null}
+          </ul>
+        ) : null}
+        {question ? <MarkdownView className="dev-answer" text={question} /> : null}
+      </div>
+      <div className="dev-row">
+        {actions.includes("mend") ? (
+          <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("mend", {}, asks ? t("让它自己定了") : t("它带着这些问题接着改了"))}>
+            <Play size={13} aria-hidden="true" />
+            {asks ? t("你看着办，接着做") : t("让它接着改")}
+          </button>
+        ) : (
+          <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void send("start")}>
+            <Play size={13} aria-hidden="true" />
+            {item.status === "failed" ? t("再试一次") : t("接着做")}
+          </button>
+        )}
+        {item.goal?.state === "going" ? <TryOut project={project} item={item} runtime={runtime} primary={false} onOpenTerminal={onOpenTerminal} /> : null}
+        {actions.includes("revise") ? (
+          <button type="button" className="dev-button" onClick={onSay}>
+            <MessageSquare size={13} aria-hidden="true" />
+            {asks ? t("我来回答…") : t("我说说…")}
+          </button>
+        ) : null}
+        {actions.includes("pass") ? (
+          <button type="button" className="dev-button" disabled={busy} onClick={() => void send("pass", {}, t("记下了，最后一起改"))}>
+            {item.goal?.sweeping ? t("先这样，算做完") : t("先这样，做下一步")}
+          </button>
+        ) : null}
+      </div>
+      <details>
+        <summary>{t("看详细经过")}</summary>
+        {children}
+      </details>
+    </>
+  );
+}
+
 /** 一句标题，一句现在要不要你做什么。 */
-function told(stage: MakingStage, project: DevProject, at: number, all: number, canTake: boolean): [string, string] {
+function told(stage: MakingStage, project: DevProject, at: number, all: number, canTake: boolean, again = "", easy = true): [string, string] {
   switch (stage) {
     case "planning":
       return [t("它在想怎么做"), t("过几分钟给你看分几步做，你点头它才动手。现在不用管它，好了会提醒你。")];
@@ -155,7 +265,11 @@ function told(stage: MakingStage, project: DevProject, at: number, all: number, 
     case "asks":
       return [t("它停下来问你一件事"), t("答完它就接着做。拿不准就点「拒绝」，它会换个办法，或者告诉你为什么需要。")];
     case "stuck":
-      return [t("它停在这里了，要你帮一下"), t("下面写着为什么停。可以让它接着做，也可以告诉它该怎么办。")];
+      return [t("它停在这里了，要你帮一下"), easy ? t("不知道怎么选，就点蓝色的按钮。") : t("下面写着为什么停，这个要你看过再定。")];
+    case "look":
+      return [t("第 {step} 步做好了，打开看看", { step: at }), t("可以就让它做下一步，想改就直接说。")];
+    case "retry":
+      return [t("断了一下，它会自己再试"), t("{time} 左右再试，不用管它。", { time: new Date(again).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }) })];
     case "ready":
       return [
         t("做好了，打开看看"),

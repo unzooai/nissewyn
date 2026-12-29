@@ -29405,4 +29405,10 @@ body {
 .dev-making-now p { margin: 0; color: var(--clarity-soft); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .dev-making-steps { display: grid; gap: 8px; }
 .dev-making-try { color: var(--clarity-soft); font-size: 13px; overflow-wrap: anywhere; }
+.dev-making-wrong { display: grid; gap: 6px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.dev-making-wrong ul { display: grid; gap: 4px; margin: 0; padding-inline-start: 20px; }
+.work-mode { display: grid; gap: 4px; min-width: 0; color: var(--clarity-soft); font-size: 13px; text-align: start; }
+.work-mode label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.work-mode select { min-width: 0; max-width: 100%; padding: 6px 9px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; }
+.work-mode p { margin: 0; font-size: 12px; line-height: 1.6; }
 .dev-making .dev-live:has(> .conversation-question) { border: 0; overflow: visible; }

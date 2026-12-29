@@ -52,6 +52,7 @@ mod guard;
 mod guides;
 mod ledger;
 mod live;
+mod mode;
 mod profile;
 mod release;
 mod review;
@@ -166,6 +167,9 @@ pub struct Project {
     /// watch: and a release is prepared when there is one to make.
     #[serde(default)]
     pub level: String,
+    /// go | step | usual: when it stops for the person; see [`mode`].
+    #[serde(default)]
+    pub mode: String,
     /// The repository's own commit hooks are run.
     #[serde(default = "yes")]
     pub hooks: bool,
@@ -872,6 +876,9 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(v) = one_of("level", &["", "look", "watch"])? {
         project.level = v;
+    }
+    if let Some(v) = one_of("mode", mode::NAMES)? {
+        project.mode = v;
     }
     if let Some(v) = one_of("review", &["", "on"])? {
         project.review = v;
@@ -1709,6 +1716,7 @@ fn queue(item: &mut Item) {
     item.rank = 0;
     item.attempts = 0;
     item.error = None;
+    item.not_before.clear();
     item.updated_at = now();
 }
 
@@ -1976,7 +1984,9 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
     let reply = clip(&reply, 20_000);
     let changed = changed_files(item);
     change(|b| {
-        let back_off = b.project(&item.project).ok().and_then(|p| p.backoff_hours).unwrap_or(6);
+        let project = b.project(&item.project).ok().cloned();
+        let back_off = project.as_ref().and_then(|p| p.backoff_hours).unwrap_or(6);
+        let steady = project.is_some_and(|p| mode::steady(&p, item));
         let i = b.item_mut(&item.id)?;
         if i.status != "working" {
             return Ok(());
@@ -2004,13 +2014,26 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
             "succeeded" => {
                 i.say.clear();
                 i.attempts = 0;
+                if steady {
+                    i.failures = 0;
+                }
                 (if i.talk { "talking" } else { "checking" }.into(), None)
             }
             "interrupted" => ("failed".into(), Some(note("interrupted", ""))),
             "cancelled" => (if i.talk { "talking" } else { "failed" }.into(), Some(note("stopped", ""))),
             _ => ("failed".into(), Some(note("agent", error))),
         };
-        if i.status == "failed" && i.auto {
+        i.not_before.clear();
+        if i.status == "failed" && steady && ended != "cancelled" {
+            // A line that dropped, a service that was busy: soon again.
+            i.failures += 1;
+            if let Some(minutes) = mode::wait_after(i.failures) {
+                i.not_before = (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+                if i.say.is_empty() {
+                    i.say = "You broke off in the middle of this. Look at what is already done in your folder, and finish it.".into();
+                }
+            }
+        } else if i.status == "failed" && i.auto {
             // Again by itself, later and later, and not for ever.
             i.failures += 1;
             if i.failures < 4 && ended != "cancelled" {
@@ -2162,10 +2185,11 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             })?;
             continue;
         }
+        let steady = book.project(&item.project).is_ok_and(|p| mode::steady(p, item));
         match item.status.as_str() {
             "working" if !is_busy(&format!("start:{id}")) => follow_work(&id)?,
             // Failed on its own earlier, and its time has come.
-            "failed" if item.auto && item.failures < 4 && time(&item.not_before).is_some_and(|t| t.to_utc() <= chrono::Utc::now()) => update_item(&id, |i| {
+            "failed" if (item.auto || steady) && item.failures < 4 && time(&item.not_before).is_some_and(|t| t.to_utc() <= chrono::Utc::now()) => update_item(&id, |i| {
                 queue(i);
                 i.not_before.clear();
             })?,
@@ -2372,6 +2396,9 @@ fn act(body: &Value) -> Result<()> {
             if let Some(goal) = &mut item.goal {
                 goal.rounds = 0;
             }
+            if item.status == "failed" && item.repairs != check::BY_CODE {
+                item.repairs = 0;
+            }
             queue(item);
             Ok(())
         }),
@@ -2411,10 +2438,66 @@ fn act(body: &Value) -> Result<()> {
                 if !matches!(item.status.as_str(), "queued" | "working" | "checking") {
                     allowed(item, RESTING)?;
                 }
+                let mut words = words.clone();
+                if item.status == "held" {
+                    let wrong = mode::still_wrong(item);
+                    if !wrong.is_empty() {
+                        words.push_str(&format!("\n\n{wrong}"));
+                    }
+                    if item.holds.iter().any(|h| h.code == "look") {
+                        goal::back_a_step(item);
+                    }
+                }
+                if RESTING.contains(&item.status.as_str()) {
+                    mode::afresh(item);
+                }
                 tell(item, &words);
                 Ok(())
             })
         }
+        // One press, nothing to write: it is told what was wrong, or that it
+        // may decide by itself.
+        "mend" => change(|b| {
+            let item = b.item_mut(id)?;
+            allowed(item, &["held"])?;
+            let fixable = |h: &Note| check::REPAIRABLE.contains(&h.code.as_str()) || matches!(h.code.as_str(), "no_progress" | "no_change" | "nothing_new");
+            if item.holds.is_empty() || !item.holds.iter().all(fixable) {
+                bail!("look at why it is held first");
+            }
+            let wrong = mode::still_wrong(item);
+            mode::afresh(item);
+            tell(item, if wrong.is_empty() { mode::DECIDE } else { &wrong });
+            Ok(())
+        }),
+        // On with the next step although the reviewer is not content. Only
+        // that: what failed a test or looks like a key is not passed here.
+        "pass" => change(|b| {
+            let item = b.item_mut(id)?;
+            allowed(item, &["held"])?;
+            if !item.holds.iter().any(|h| h.code == "review") || !item.holds.iter().all(|h| matches!(h.code.as_str(), "review" | "no_progress")) {
+                bail!("look at why it is held first");
+            }
+            goal::put_off(item)?;
+            item.status = "checking".into();
+            item.push_anyway = true;
+            item.holds.clear();
+            item.error = None;
+            item.updated_at = now();
+            Ok(())
+        }),
+        // The step was looked at: the next one.
+        "next" => change(|b| {
+            let item = b.item_mut(id)?;
+            allowed(item, &["held"])?;
+            if !item.holds.iter().any(|h| h.code == "look") {
+                bail!("look at why it is held first");
+            }
+            item.holds.clear();
+            item.say.clear();
+            mode::afresh(item);
+            queue(item);
+            Ok(())
+        }),
         // Again from the commit on: after the person changed something in
         // the copy or in the conversation, or fixed what stopped it.
         "check" | "push" => change(|b| {
@@ -2438,6 +2521,12 @@ fn act(body: &Value) -> Result<()> {
         "stop" => {
             let queued = change(|b| {
                 let item = b.item_mut(id)?;
+                if item.status == "failed" && !item.not_before.is_empty() {
+                    // It would have tried again by itself.
+                    item.not_before.clear();
+                    item.error = Some(note("stopped", ""));
+                    return Ok(true);
+                }
                 allowed(item, &["queued", "working"])?;
                 let queued = item.status == "queued";
                 if queued && item.talk {

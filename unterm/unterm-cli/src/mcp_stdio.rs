@@ -435,10 +435,15 @@ fn build_tool_list(surface: &Value) -> Vec<Value> {
                     };
                     let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("string");
                     let psummary = p.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                    properties.insert(
-                        pname.to_string(),
-                        json!({ "type": json_schema_type(kind), "description": psummary }),
-                    );
+                    let mut property =
+                        json!({ "type": json_schema_type(kind), "description": psummary });
+                    // Google turns down every tool of a request when one list
+                    // does not say what is in it.
+                    if kind.split('|').any(|part| part.trim() == "array") {
+                        let of = if pname == "nodes" { "object" } else { "string" };
+                        property["items"] = json!({ "type": of });
+                    }
+                    properties.insert(pname.to_string(), property);
                     if p.get("required").and_then(|v| v.as_bool()).unwrap_or(false) {
                         required.push(Value::String(pname.to_string()));
                     }
@@ -613,6 +618,31 @@ mod tests {
             tools[0]["inputSchema"]["properties"]["argv"]["type"],
             "array"
         );
+    }
+
+    #[test]
+    fn every_list_in_the_real_tools_says_what_is_in_it() {
+        let methods: Vec<Value> = unterm_agents::mcp_meta::MCP_METHODS
+            .iter()
+            .map(|m| {
+                let params: Vec<Value> = m
+                    .params
+                    .iter()
+                    .map(|p| json!({ "name": p.name, "kind": p.kind }))
+                    .collect();
+                json!({ "name": m.name, "params": params })
+            })
+            .collect();
+        let mut lists = 0;
+        for tool in build_tool_list(&json!({ "mcp_methods": methods })) {
+            for (name, p) in tool["inputSchema"]["properties"].as_object().unwrap() {
+                if p["type"].to_string().contains("array") {
+                    lists += 1;
+                    assert!(p["items"]["type"].is_string(), "{} {name}", tool["name"]);
+                }
+            }
+        }
+        assert!(lists >= 7, "{lists}");
     }
 
     #[test]
