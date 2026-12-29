@@ -4,6 +4,7 @@
  */
 
 import { t } from "../i18n";
+import { agentName } from "./dev-platform";
 import type { DevAgent, DevGoal, DevHealth, DevPullReview, DevRelease, DevReview, DevWorker } from "./dev-platform";
 import type { RuntimeActivity, RuntimeSchedule } from "./runtime-tasks";
 
@@ -70,6 +71,9 @@ export type DevProject = {
   /** 开发服务所在的终端。 */
   bench?: string | null;
 };
+
+/** 它自己做主的一件事：开工、一步做好、换人、放到最后、没人答就算了…… */
+export type DevDiary = { at: string; code: string; detail: string };
 
 /** 什么时候停下来找人：一直做、每步看一眼、拿不准就停。 */
 export type WorkMode = "go" | "step" | "usual";
@@ -193,6 +197,10 @@ export type DevItem = {
   worked?: number;
   /** 中途断了的，到这个时间自己再试；空的不会。 */
   not_before?: string;
+  /** 停着，但马上会自己接着做，不用管。 */
+  goes_on?: boolean;
+  /** 它自己做过、定过的事，按先后。 */
+  diary?: DevDiary[];
   /** 停下来时它自己说的：试过什么、卡在哪、要你定什么。 */
   stuck?: { tried: string; on: string; decide: string };
 };
@@ -365,7 +373,8 @@ export function whatIsWrong(item: Pick<DevItem, "holds" | "review" | "status" | 
 }
 
 /** 停在人这里的。 */
-export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before">): boolean {
+export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before" | "goes_on">): boolean {
+  if (item.goes_on) return false;
   return item.status === "held" || (item.status === "failed" && !willRetry(item)) || ((item.status === "working" || item.status === "checking") && item.waiting === true);
 }
 
@@ -386,10 +395,12 @@ export function groupItems(items: DevItem[]) {
 export type MakingStage = "planning" | "agree" | "making" | "retry" | "look" | "asks" | "stuck" | "ready" | "taken";
 
 /** 从零做的那一项，和它走到哪了；不是从零做的项目没有。 */
-export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" | "holds" | "not_before">>(items: T[]): { item: T; stage: MakingStage } | null {
+export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" | "holds" | "not_before" | "goes_on">>(items: T[]): { item: T; stage: MakingStage } | null {
   const item = items.findLast((one) => one.goal?.fresh && one.status !== "dismissed");
   if (!item) return null;
   const stage = (): MakingStage => {
+    // 停下的那几秒：它自己会接着来，不吓人。
+    if (item.goes_on) return item.goal?.state === "planning" ? "planning" : "making";
     if (item.waiting && (item.status === "working" || item.status === "checking")) return "asks";
     switch (item.status) {
       case "done":
@@ -502,6 +513,34 @@ export function didText(did: DevDid): string {
 
 /** 没装 git：哪一步先碰到都一样说。 */
 const NO_GIT = /could not start git\b/;
+
+/** 它自己做主的事，用它的口气说；不认识的不说。 */
+export function diaryText(did: DevDiary): string {
+  switch (did.code) {
+    case "began":
+      return t("步骤列好了，一共 {count} 步，我直接开工了。", { count: did.detail });
+    case "passed":
+      return t("做好了：{step}", { step: did.detail });
+    case "put_off":
+      return t("有些小问题我记下了，先往下做，最后一起改。");
+    case "handed": {
+      const [from = "", to = ""] = did.detail.split(">");
+      return t("{from} 试了几次没做对，换 {to} 接着做。", { from: agentName(from), to: agentName(to) });
+    }
+    case "anew":
+      return t("这条路走不通，我从头想了一遍再做。");
+    case "later":
+      return t("{agent} 的用量用完了或者太忙，我等它恢复，每半小时看一次。", { agent: agentName(did.detail) });
+    case "refused":
+      return t("想问你一件事，没等到回答，就当你不同意，绕开了：{what}", { what: did.detail });
+    case "let_go":
+      return t("还有几处怎么改都不满意，不影响用，我写在最后告诉你。");
+    case "finished":
+      return Number(did.detail) > 0 ? t("全部做完了，还有 {count} 处没改好，列在下面。", { count: did.detail }) : t("全部做完了，也检查过了。");
+    default:
+      return "";
+  }
+}
 
 export function devNoteText(note: DevNote): string {
   const detail = note.detail;

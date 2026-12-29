@@ -73,6 +73,11 @@ fn rests(agent: &str) -> bool {
     resting().lock().unwrap_or_else(|e| e.into_inner()).get(agent).is_some_and(|at| at.elapsed() < REST)
 }
 
+/// Whether this one could do the writing now.
+pub(super) fn can_write(book: &Book, agent: &str) -> bool {
+    !agent.is_empty() && agent_run::supports_governed(agent) && (agent != "agy" || may_use_agy(book)) && !rests(agent) && usable(agent)
+}
+
 fn pick<'a>(wanted: impl Iterator<Item = &'a str>, fits: impl Fn(&str) -> bool) -> Option<String> {
     let mut wanted: Vec<&str> = wanted.filter(|a| !a.is_empty()).collect();
     wanted.extend(AGENTS);
@@ -92,8 +97,10 @@ pub(super) fn choose(book: &Book, project: &Project, role: Role) -> String {
     };
     let google = may_use_agy(book);
     let fits = |agent: &str| {
-        let able = if role == Role::Coder { agent_run::supports_governed(agent) } else { agent_run::supports_text_only(agent) };
-        able && (agent != "agy" || google) && !rests(agent) && usable(agent)
+        if role == Role::Coder {
+            return can_write(book, agent);
+        }
+        agent_run::supports_text_only(agent) && (agent != "agy" || google) && !rests(agent) && usable(agent)
     };
     // A second pair of eyes sees more than the same pair again.
     if role == Role::Reviewer && named.is_empty() {

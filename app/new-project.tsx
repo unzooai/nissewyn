@@ -14,7 +14,7 @@ export type DevPort = Pick<RuntimeTaskPort, "dev" | "devPost">;
 export type NewProjectOptions = { name: string; into: string | null; github: boolean; mode: WorkMode };
 export const plainNewProject: NewProjectOptions = { name: "", into: null, github: false, mode: "go" };
 
-/** 从一句话建一个新项目：建好文件夹，先列步骤，等人同意才写代码。 */
+/** 从一句话建一个新项目：建好文件夹、列步骤；等不等人同意，看工作方式。 */
 export async function startNewProject(
   runtime: DevPort,
   text: string,

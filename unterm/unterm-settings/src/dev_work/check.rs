@@ -286,6 +286,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         .map_err(trouble("check"))?;
         if mode::may_wait(&project, &item, &holds) {
             update_item(id, |i| {
+                alone::tell(i, "put_off", holds.len().to_string());
                 if let Err(e) = goal::put_off(i) {
                     log::warn!("dev work: {}: {e:#}", i.id);
                 }

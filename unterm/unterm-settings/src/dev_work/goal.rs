@@ -195,15 +195,25 @@ fn tidy_step(s: Step) -> Step {
 
 /// The planning turn is over: its answer is put before the person.
 pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
-    let plan = read_plan(reply);
     // It was only to look.
     let item = read()?.item(id)?.clone();
-    let steady = read()?.project(&item.project).is_ok_and(|p| mode::steady(p, &item));
     let dir = Path::new(&item.worktree);
     if !guard::pending(dir)?.is_empty() {
         git(dir, &["reset", "--hard", "-q", &item.base_commit])?;
         git(dir, &["clean", "-fdq"])?;
     }
+    with_plan(id, reply).map(|_| ())
+}
+
+/// Put before the person, or begun at once when they want it to go on and
+/// nothing in it asks for a yes.
+pub(super) fn with_plan(id: &str, reply: &str) -> Result<Item> {
+    let plan = read_plan(reply);
+    let book = read()?;
+    let item = book.item(id)?.clone();
+    let project = book.project(&item.project).ok();
+    let steady = project.is_some_and(|p| mode::steady(p, &item));
+    let goes_on = project.is_some_and(|p| alone::goes_on(p, &item));
     if let Ok(Planned { name, .. }) = &plan {
         if !name.is_empty() && item.goal.as_ref().is_some_and(|g| g.unnamed) {
             change(|b| {
@@ -240,7 +250,16 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
                 }
             }
         }
-    })
+    })?;
+    let item = read()?.item(id)?.clone();
+    if goes_on && item.more.is_empty() && item.goal.as_ref().is_some_and(|g| g.state == "proposed" && alone::plain(g)) {
+        agree(id, &json!({}))?;
+        update_item(id, |i| {
+            let steps = i.goal.as_ref().map_or(0, |g| g.steps.len());
+            alone::tell(i, "began", steps.to_string());
+        })?;
+    }
+    Ok(read()?.item(id)?.clone())
 }
 
 /// The person agrees, with the steps as they left them.
@@ -300,11 +319,22 @@ pub(super) fn step_passed(id: &str) -> Result<()> {
             step.done = true;
         }
         goal.at += 1;
-        if goal.at >= goal.steps.len() {
-            if goal.left.is_empty() || goal.sweeping {
-                goal.state = "done".into();
-                return Ok(());
-            }
+        let title = goal.steps.get(at).map(|s| s.title.clone()).unwrap_or_default();
+        let (over, left) = (goal.at >= goal.steps.len(), goal.left.len());
+        let done = over && (goal.left.is_empty() || goal.sweeping);
+        if done {
+            goal.state = "done".into();
+        }
+        item.tried.clear();
+        item.unanswered = false;
+        alone::tell(item, "passed", title);
+        if done {
+            alone::tell(item, "finished", left.to_string());
+            super::super::push::finished(&item.title, true);
+            return Ok(());
+        }
+        let goal = item.goal.as_mut().expect("there a moment ago");
+        if over {
             goal.sweeping = true;
             let left = std::mem::take(&mut goal.left);
             goal.steps.push(last_step(&project, &left));

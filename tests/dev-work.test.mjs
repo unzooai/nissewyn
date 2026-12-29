@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkText, currentTalk, decision, devErrorText, devNoteText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
+import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
 
@@ -169,4 +169,17 @@ test("自己会再试的不算等人；看一眼和再试各有各的说法", ()
   assert.equal(makingOf([{ ...later, status: "held", holds: [{ code: "look", detail: "0" }] }]).stage, "look");
   assert.match(devNoteText({ code: "look", detail: "0" }), /1/);
   assert.deepEqual([modeOf({}, true), modeOf({ mode: "" }, false), modeOf({ mode: "step" }, true)], ["go", "usual", "step"]);
+});
+
+test("自己会接着做的不算停下，做过什么用它的口气说", () => {
+  const held = { status: "held", holds: [{ code: "test", detail: "" }], goal: { fresh: true, state: "going" } };
+  assert.equal(makingOf([held]).stage, "stuck");
+  assert.equal(makingOf([{ ...held, goes_on: true }]).stage, "making");
+  assert.equal(makingOf([{ ...held, status: "failed", goal: { fresh: true, state: "planning" }, goes_on: true }]).stage, "planning");
+  assert.equal(needsYou({ ...held, goes_on: true }), false);
+  const say = (code, detail = "") => diaryText({ at: "", code, detail });
+  assert.match(say("handed", "agy>claude-code"), /Claude/);
+  assert.doesNotMatch(say("handed", "agy>claude-code"), />|claude-code/);
+  assert.notEqual(say("finished", "0"), say("finished", "2"));
+  assert.equal(say("something_newer"), "", "不认识的不说");
 });

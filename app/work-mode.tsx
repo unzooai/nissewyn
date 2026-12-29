@@ -7,7 +7,7 @@ import type { WorkMode } from "./lib/dev-work";
 function modeText(mode: WorkMode): string {
   switch (mode) {
     case "go":
-      return t("出错自己改，改不完的小问题先记下，最后一起改。需要你授权，或者实在做不下去，才停下来。");
+      return t("你说一句，我做到底：列好步骤直接开工，做不对就换个办法或换个智能体。要你授权的事 10 分钟没人答，就当你不同意，绕开接着做。");
     case "step":
       return t("每做完一步停下来，你打开看过，点一下再做下一步。");
     case "usual":
