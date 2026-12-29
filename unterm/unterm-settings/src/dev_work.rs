@@ -56,6 +56,7 @@ mod live;
 mod mode;
 mod profile;
 mod release;
+mod removals;
 mod review;
 mod talk;
 mod tidy;
@@ -171,6 +172,10 @@ pub struct Project {
     /// go | step | usual: when it stops for the person; see [`mode`].
     #[serde(default)]
     pub mode: String,
+    /// full | ask; empty: as the person has it for everything. See
+    /// [`alone::full`].
+    #[serde(default)]
+    pub access: String,
     /// The repository's own commit hooks are run.
     #[serde(default = "yes")]
     pub hooks: bool,
@@ -895,6 +900,9 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(v) = one_of("mode", mode::NAMES)? {
         project.mode = v;
+    }
+    if let Some(v) = one_of("access", &["", "full", "ask"])? {
+        project.access = v;
     }
     if let Some(v) = one_of("review", &["", "on"])? {
         project.review = v;
@@ -1648,6 +1656,7 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
         workdir: dir.display().to_string(),
         text_only: true,
         agent: who::choose(&book, project, who::Role::Reader),
+        full: false,
     };
     match console_tasks::run_dev(handler, task, false) {
         Ok(run) if run["state"] != "failed" => change(|b| {
@@ -1865,6 +1874,17 @@ In your last reply, say in {language} what you changed, why, and how you checked
     )
 }
 
+/// For an agent that kept nothing of the conversation: what it is about, what
+/// it did last, and only then what is wanted now.
+fn told_again(first: &str, item: &Item) -> String {
+    let did = if item.reply.is_empty() { String::new() } else { format!("\n\nWhat you said at the end of it:\n{}", clip(&item.reply, 3_000)) };
+    format!(
+        "{first}\n\nYou worked on this before and do not remember it. What you did is in your folder: look at it first (`git status`, `git diff`), \
+keep what is right, and go on from there; do not begin anew.{did}\n\nWhat is wanted now:\n{}",
+        item.say
+    )
+}
+
 /// Give a started item its copy and its agent.
 fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     let failed = check::trouble;
@@ -1900,7 +1920,8 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     } else if agent != chosen && who::choose(&book, &Project { agent: agent.clone(), ..project.clone() }, who::Role::Coder) != agent { (chosen, true) } else { (agent, false) };
     // One that never got a word in has no conversation to go on with, nor
     // has one that takes it over.
-    let follow_up = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let asked_more = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let follow_up = asked_more && console_tasks::remembers(&item_task(id), &agent);
     let profile = profile::load(&project.id);
     let rules = guides::for_project(&project, &profile);
     let first = || match &item.goal {
@@ -1914,7 +1935,9 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         (false, true) => first(),
         (false, false) => format!("{}\n\nAlso:\n{}", first(), item.say),
     };
-    let prompt = if handed_on {
+    let prompt = if asked_more && !follow_up {
+        told_again(&first(), &item)
+    } else if handed_on {
         let trouble = trace::last_trouble(id).map(|t| format!("\n\nWhat went wrong last:\n{t}")).unwrap_or_default();
         format!("{prompt}\n\nAnother agent began this and could not go on. What it did is in your folder: look at it first (`git status`, `git diff`), keep what is right, and finish it.{trouble}")
     } else {
@@ -1933,6 +1956,7 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         workdir: item.worktree.clone(),
         text_only: false,
         agent,
+        full: alone::full(&project, &item),
     };
     let run = console_tasks::run_dev(handler, task, follow_up).map_err(failed("start"))?;
     if run["state"] == "failed" {
@@ -2134,7 +2158,7 @@ fn tracked(dir: &Path, paths: &[String]) -> bool {
 
 fn turn_down_first_deletions(book: &Book) {
     static TURNED_DOWN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let working: Vec<&Item> = book.items.iter().filter(|i| i.status == "working" && !i.talk).collect();
+    let working: Vec<&Item> = book.items.iter().filter(|i| i.status == "working" && !i.talk && !book.project(&i.project).is_ok_and(|p| alone::goes_on(p, i))).collect();
     if working.is_empty() {
         return;
     }
@@ -2152,6 +2176,12 @@ fn turn_down_first_deletions(book: &Book) {
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     let book = read()?;
     turn_down_first_deletions(&book);
+    removals::point_to_the_list(&book);
+    for item in book.items.iter().filter(|i| i.status == "working" && i.goal.is_some()) {
+        if let Ok(project) = book.project(&item.project) {
+            removals::clear_up(project, item);
+        }
+    }
     alone::answer_for_nobody(&book);
     if book.projects.is_empty() || super::run_settings().held {
         return Ok(());
@@ -2704,6 +2734,7 @@ fn view() -> Result<Value> {
             let mut v = json!(i);
             v["task"] = json!(item_task(&i.id));
             v["goes_on"] = json!(alone::will_go_on(&book, i));
+            v["full"] = json!(book.project(&i.project).is_ok_and(|p| alone::full(p, i)));
             v["check"] = tidy::of_item(&book.findings, i);
             v["sources"] = i
                 .sources
@@ -3052,6 +3083,15 @@ mod tests {
     fn after(id: &str) -> Item {
         check::check_and_push(None, id).unwrap();
         read().unwrap().item(id).unwrap().clone()
+    }
+
+    #[test]
+    fn who_forgot_the_conversation_is_told_all_of_it() {
+        let (_env, _dir) = isolated();
+        assert!(!console_tasks::remembers("dev-item-none", "agy"));
+        let told = told_again("Do step 1 of 2: add.mjs", &Item { say: "test: failed".into(), reply: "I wrote add".into(), ..Item::default() });
+        let at = |words: &str| told.find(words).unwrap_or_else(|| panic!("{words}: {told}"));
+        assert!(at("Do step 1") < at("do not begin anew") && at("do not begin anew") < at("I wrote add") && at("I wrote add") < at("test: failed"));
     }
 
     #[test]

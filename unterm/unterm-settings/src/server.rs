@@ -74,7 +74,14 @@ pub fn start_web_settings_server(auth_token: String) -> u16 {
     // terminal on its own keeps its rule: ask the first time each agent
     // writes, and refuse when nobody can answer.
     if unterm_protocol::product_name() != "Unterm" {
-        unterm_mcp::handler::set_client_autonomy(|| crate::console_tasks::run_settings().autonomy);
+        unterm_mcp::handler::set_client_autonomy(|| {
+            use unterm_services::tool_risk::Autonomy;
+            // Handed over to our own agents, not to whatever else connects.
+            match crate::console_tasks::run_settings().autonomy {
+                Autonomy::Full => Autonomy::Autonomous,
+                level => level,
+            }
+        });
     }
     // An update may have changed the built-in skills: refresh the copies in
     // the clients the person connected.

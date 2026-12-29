@@ -50,6 +50,8 @@ export type DevProject = {
   level?: "" | "look" | "watch";
   /** 没选过是空的：从零做的一直做，其余拿不准就停。 */
   mode?: "" | WorkMode;
+  /** 权限：空的跟着「设置 › 智能体 › 自主程度」，full 什么都不问，ask 照平时的问。 */
+  access?: WorkAccess;
   tier?: "" | "high" | "low";
   review?: "" | "on";
   reviewer?: string;
@@ -76,6 +78,8 @@ export type DevProject = {
 export type DevDiary = { at: string; code: string; detail: string };
 
 /** 什么时候停下来找人：一直做、每步看一眼、拿不准就停。 */
+export type WorkAccess = "" | "full" | "ask";
+
 export type WorkMode = "go" | "step" | "usual";
 
 /** 空的和 tell 一样：以前的项目没有选过。 */
@@ -199,6 +203,8 @@ export type DevItem = {
   not_before?: string;
   /** 停着，但马上会自己接着做，不用管。 */
   goes_on?: boolean;
+  /** 你给了完全权限，不会停下来问。 */
+  full?: boolean;
   /** 它自己做过、定过的事，按先后。 */
   diary?: DevDiary[];
   /** 停下来时它自己说的：试过什么、卡在哪、要你定什么。 */
@@ -533,8 +539,14 @@ export function diaryText(did: DevDiary): string {
       return t("{agent} 的用量用完了或者太忙，我等它恢复，每半小时看一次。", { agent: agentName(did.detail) });
     case "refused":
       return t("想问你一件事，没等到回答，就当你不同意，绕开了：{what}", { what: did.detail });
+    case "removed":
+      return t("用不着的文件我删掉了，只在我自己的工作副本里：{what}", { what: did.detail });
     case "let_go":
       return t("还有几处怎么改都不满意，不影响用，我写在最后告诉你。");
+    case "kept":
+      return t("已经放进你的文件夹了。");
+    case "not_kept":
+      return t("想放进你的文件夹，但没放成，你点一下「满意，就要这个」就知道为什么。");
     case "finished":
       return Number(did.detail) > 0 ? t("全部做完了，还有 {count} 处没改好，列在下面。", { count: did.detail }) : t("全部做完了，也检查过了。");
     default:

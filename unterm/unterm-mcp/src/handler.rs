@@ -7608,7 +7608,7 @@ impl McpHandler {
             // not count here: an "always allow" is a grant at its risk.
             if matches!(policy, unterm_services::settings::McpInputConfirmation::Never) {
                 false
-            } else if level.allows(risk) && !reaches_out {
+            } else if level.may(risk, Some(input)) && !reaches_out {
                 self.audit(
                     "mcp.confirm.autonomy",
                     Some(&pane_id.to_string()),

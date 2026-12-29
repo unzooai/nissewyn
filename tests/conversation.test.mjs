@@ -113,6 +113,10 @@ test("fully automatic is a mode of its own, and choosing a level ends it", () =>
   assert.deepEqual([auto.autonomy, auto.unattended, agentModeOf(auto)], ["autonomous", true, "unattended"]);
   assert.equal(agentModeOf(parseAgentRunSettings(JSON.stringify(auto))), "unattended");
   assert.equal(withAgentMode(auto, "autonomous").unattended, false);
+  const full = withAgentMode(start, "full");
+  assert.deepEqual([full.autonomy, full.unattended, agentModeOf(full)], ["full", true, "full"]);
+  assert.equal(agentModeOf(parseAgentRunSettings(JSON.stringify(full))), "full");
+  assert.equal(withAgentMode(full, "balanced").unattended, false);
   // Never on at a lower level, whatever was written down.
   assert.equal(agentModeOf(parseAgentRunSettings(JSON.stringify({ autonomy: "balanced", unattended: true }))), "balanced");
   assert.equal(decisionLabel({ decided_by: "unattended", decision: "deny" }), "Fully automatic: skipped");

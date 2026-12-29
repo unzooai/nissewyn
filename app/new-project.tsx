@@ -4,15 +4,15 @@ import { FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { locale, t } from "./i18n";
 import { inDesktopApp, pickFolder } from "./lib/core-connection";
-import { devErrorText, type DevBoard, type WorkMode } from "./lib/dev-work";
+import { devErrorText, type DevBoard, type WorkAccess, type WorkMode } from "./lib/dev-work";
 import type { RuntimeTaskPort } from "./lib/provider";
-import { ModePicker } from "./work-mode";
+import { AccessPicker, ModePicker } from "./work-mode";
 
 export type DevPort = Pick<RuntimeTaskPort, "dev" | "devPost">;
 
 /** 从零开始时能选的几样，全都可以不管；位置没动过是 null，放在默认的地方。 */
-export type NewProjectOptions = { name: string; into: string | null; github: boolean; mode: WorkMode };
-export const plainNewProject: NewProjectOptions = { name: "", into: null, github: false, mode: "go" };
+export type NewProjectOptions = { name: string; into: string | null; github: boolean; mode: WorkMode; access: WorkAccess };
+export const plainNewProject: NewProjectOptions = { name: "", into: null, github: false, mode: "go", access: "" };
 
 /** 从一句话建一个新项目：建好文件夹、列步骤；等不等人同意，看工作方式。 */
 export async function startNewProject(
@@ -89,6 +89,7 @@ export function NewProjectFields({
       </div>
       <p>{t("会在这里面新建一个文件夹放代码，不动里面已有的东西。")}</p>
       <ModePicker value={value.mode} onChange={(mode) => onChange({ ...value, mode })} />
+      <AccessPicker value={value.access} onChange={(access) => onChange({ ...value, access })} />
       {board?.github_connected ? (
         <label className="new-project-github">
           <input type="checkbox" checked={value.github} onChange={(e) => onChange({ ...value, github: e.target.checked })} />

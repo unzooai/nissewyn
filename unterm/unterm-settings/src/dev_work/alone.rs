@@ -3,7 +3,8 @@
 //! does not get there, and a question nobody answers is taken as a no.
 //!
 //! None of it allows anything. An unanswered request is only ever turned
-//! down; keys, payments and budgets stop the work here as everywhere.
+//! down; keys, payments and budgets stop the work here as everywhere. What
+//! is allowed unasked is the person's to say: see [`full`].
 
 use unterm_services::tool_risk;
 
@@ -13,7 +14,7 @@ use super::*;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Did {
     pub at: String,
-    /// began | passed | put_off | handed | anew | later | refused | let_go | finished
+    /// began | passed | put_off | handed | anew | later | refused | let_go | removed | finished | kept | not_kept
     pub code: String,
     pub detail: String,
 }
@@ -31,17 +32,31 @@ pub(super) fn goes_on(project: &Project, item: &Item) -> bool {
     !item.talk && item.goal.as_ref().is_some_and(|g| g.fresh) && mode::of(project, item) == mode::Mode::Go
 }
 
+/// Whether the person handed it over: nothing about it is asked. For this
+/// project, or for everything they have done. Only for their own words: work
+/// that began with what a stranger wrote is never run like that.
+pub(super) fn full(project: &Project, item: &Item) -> bool {
+    let everywhere = || console_tasks::run_settings().autonomy == tool_risk::Autonomy::Full;
+    item.mine && item.sources.is_empty() && (project.access == "full" || project.access.is_empty() && everywhere())
+}
+
 /// Whether a plan may begin unread. Its commands are run as they are, so
 /// each has to be one the agent could have run unasked; else it is read first.
-pub(super) fn plain(goal: &goal::Goal) -> bool {
-    let level = console_tasks::run_settings().autonomy;
+pub(super) fn plain(project: &Project, item: &Item, goal: &goal::Goal) -> bool {
+    use tool_risk::Autonomy;
+    let level = match console_tasks::run_settings().autonomy {
+        _ if full(project, item) => Autonomy::Full,
+        // As for everything run on a project.
+        Autonomy::Full => Autonomy::Autonomous,
+        level => level,
+    };
     let page = |c: &str| !c.contains(char::is_whitespace) && (c.ends_with(".html") || c.ends_with(".htm"));
     goal.steps
         .iter()
         .map(|s| s.check.as_str())
         .chain([goal.test.as_str(), goal.open.as_str()])
         .filter(|c| !c.is_empty() && !page(c))
-        .all(|c| tool_risk::classify("bash", &json!({"command": c}), None).is_some_and(|risk| level.allows(risk)))
+        .all(|c| tool_risk::classify("bash", &json!({"command": c}), None).is_some_and(|risk| level.may(risk, Some(c))))
 }
 
 // ---- another one takes over --------------------------------------------------
@@ -100,9 +115,27 @@ pub(super) fn will_go_on(book: &Book, item: &Item) -> bool {
     goes_on(project, item) && worth_another(project, item) && (next_one(book, project, item).is_some() || may_let_go(item))
 }
 
+/// Done, nothing left open, and nobody has to say that they want it: into
+/// the person's folder. Only here on this computer, where it can be taken
+/// back; what is on GitHub is merged by them.
+fn hands_over(book: &Book, item: &Item) -> bool {
+    item.status == "branch"
+        && item.goal.as_ref().is_some_and(|g| g.state == "done" && g.left.is_empty())
+        && item.diary.last().is_none_or(|d| d.code != "not_kept")
+        && book.project(&item.project).is_ok_and(|p| !p.has_remote && goes_on(p, item) && full(p, item))
+}
+
 /// What stopped, and need not have, goes on. Also what an earlier version
 /// left standing.
 pub(super) fn carry_on(book: &Book) -> Result<()> {
+    for item in book.items.iter().filter(|i| hands_over(book, i)) {
+        // Where it cannot, the person finds it done and takes it.
+        let (code, why) = match fresh::take(&item.id) {
+            Ok(()) => ("kept", String::new()),
+            Err(e) => ("not_kept", format!("{e:#}")),
+        };
+        update_item(&item.id, |i| tell(i, code, why))?;
+    }
     for item in book.items.iter().filter(|i| will_go_on(book, i)) {
         let next = next_one(book, book.project(&item.project)?, item);
         change(|b| {
@@ -333,6 +366,42 @@ mod tests {
         assert_eq!(plan("step", "npm test"), is("held", "proposed"));
         assert_eq!(plan("", "git push origin main"), is("held", "proposed"));
         assert_eq!(plan("", "rm -rf /"), is("held", "proposed"));
+    }
+
+    #[test]
+    fn full_access_is_for_the_persons_own_words_and_ends_in_their_folder() {
+        let (_env, root) = isolated();
+        let of = |access: &str| Project { access: access.into(), ..Project::default() };
+        let own = Item { mine: true, ..Item::default() };
+        assert!(full(&of("full"), &own) && !full(&of(""), &own) && !full(&of("ask"), &own));
+        assert!(!full(&of("full"), &Item::default()), "somebody else wrote it");
+        assert!(!full(&of("full"), &Item { sources: vec!["issue-1".into()], ..own.clone() }));
+        let settings = console_tasks::RunSettings { autonomy: tool_risk::Autonomy::Full, ..console_tasks::run_settings() };
+        console_tasks::set_run_settings(settings).unwrap();
+        assert!(full(&of(""), &own) && !full(&of("ask"), &own));
+        assert!(!full(&of(""), &Item::default()));
+
+        let made = fresh::create(&json!({"text": "Adds", "name": "adder", "into": root.path().display().to_string(), "access": "full"})).unwrap();
+        let id = made["item"].as_str().unwrap();
+        let project = read().unwrap().project(made["id"].as_str().unwrap()).unwrap().clone();
+        let push = goal::Goal { steps: vec![goal::Step { check: "git push origin main".into(), ..Default::default() }], ..Default::default() };
+        let wipe = goal::Goal { test: "rm -rf /".into(), ..Default::default() };
+        assert!(plain(&project, &get(id), &push) && !plain(&project, &get(id), &wipe));
+        let (dir, branch, base) = make_worktree(&project, &get(id)).unwrap();
+        std::fs::write(Path::new(&dir).join("a.txt"), "1\n").unwrap();
+        update_item(id, |i| {
+            (i.worktree, i.branch, i.base_commit, i.head) = (dir, branch, base.clone(), base);
+            i.status = "checking".into();
+            let g = i.goal.as_mut().unwrap();
+            g.state = "going".into();
+            g.steps = vec![goal::Step { title: "One".into(), ..Default::default() }];
+        })
+        .unwrap();
+        check::check_and_push(None, id).unwrap();
+        assert_eq!(get(id).status, "branch");
+        on();
+        assert_eq!((get(id).status.as_str(), get(id).diary.last().unwrap().code.as_str()), ("done", "kept"));
+        assert!(Path::new(&project.path).join("a.txt").exists());
     }
 
     #[test]

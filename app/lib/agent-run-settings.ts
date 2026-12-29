@@ -22,7 +22,8 @@ export type AgentRunSettings = {
    * - cautious（谨慎）：只放行只读；
    * - balanced（平衡，默认）：只读、工作文件夹里改文件、普通命令、在它自己的浏览器身份里操作；
    * - autonomous（放手）：再加上对外发送。
-   * 删除、读取账号密钥、花钱任何一档都要人答。
+   * - full（完全权限）：删除也直接做，不等人；花钱、账号密钥跳过。
+   * 前三档里，删除、读取账号密钥、花钱都要人答。
    */
   autonomy: AgentAutonomy;
   /**
@@ -39,23 +40,23 @@ export type AgentRunSettings = {
   acceptedAgents?: string[];
 };
 
-export type AgentAutonomy = "cautious" | "balanced" | "autonomous";
+export type AgentAutonomy = "cautious" | "balanced" | "autonomous" | "full";
 
 export const agentAutonomyLevels: readonly AgentAutonomy[] = ["cautious", "balanced", "autonomous"];
 
-/** 设置里能选的四档：三档自主程度，加上“全自动”。 */
+/** 设置里能选的五档：三档自主程度，加上“全自动”（该问的跳过）和“完全权限”（直接做）。 */
 export type AgentMode = AgentAutonomy | "unattended";
 
-export const agentModes: readonly AgentMode[] = [...agentAutonomyLevels, "unattended"];
+export const agentModes: readonly AgentMode[] = [...agentAutonomyLevels, "unattended", "full"];
 
 export function agentModeOf(settings: Pick<AgentRunSettings, "autonomy" | "unattended">): AgentMode {
-  return settings.unattended ? "unattended" : settings.autonomy;
+  return settings.autonomy === "full" ? "full" : settings.unattended ? "unattended" : settings.autonomy;
 }
 
 export function withAgentMode(settings: AgentRunSettings, mode: AgentMode): AgentRunSettings {
   return mode === "unattended"
     ? { ...settings, autonomy: "autonomous", unattended: true }
-    : { ...settings, autonomy: mode, unattended: false };
+    : { ...settings, autonomy: mode, unattended: mode === "full" };
 }
 
 export const AGENT_RUN_SETTINGS_KEY = "nissewyn.agent-run";
@@ -84,10 +85,10 @@ export function parseAgentRunSettings(text: string | null): AgentRunSettings {
           : defaultAgentRunSettings.agent,
       cwd: typeof raw.cwd === "string" ? raw.cwd.trim() : defaultAgentRunSettings.cwd,
       governed: typeof raw.governed === "boolean" ? raw.governed : defaultAgentRunSettings.governed,
-      autonomy: agentAutonomyLevels.includes(raw.autonomy as AgentAutonomy)
+      autonomy: raw.autonomy === "full" || agentAutonomyLevels.includes(raw.autonomy as AgentAutonomy)
         ? (raw.autonomy as AgentAutonomy)
         : defaultAgentRunSettings.autonomy,
-      unattended: raw.unattended === true && raw.autonomy === "autonomous",
+      unattended: raw.autonomy === "full" || (raw.unattended === true && raw.autonomy === "autonomous"),
       browserProfile: typeof browserProfile === "string" ? browserProfile.trim() : "",
       ...(Array.isArray(accepted) ? { acceptedAgents: accepted.filter((id) => typeof id === "string") } : {}),
     };

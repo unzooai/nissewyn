@@ -481,6 +481,7 @@ pub(super) fn answer(handler: &McpHandler, book: &Book, project: &Project) -> Re
             workdir: dir.display().to_string(),
             text_only: true,
             agent: who::choose(book, project, who::Role::Reader),
+            full: false,
         };
         return match console_tasks::run_dev(handler, task, false) {
             Ok(run) if run["state"] != "failed" => set("asked", None),

@@ -166,6 +166,8 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     if !dir.is_dir() {
         return Err(note("check", format!("the working copy is gone: {}", item.worktree)));
     }
+    // Written down at the very end of the turn.
+    removals::clear_up(&project, &item);
     let looked = guard::changes(&dir, &item.base_commit).map_err(trouble("commit"))?;
     // The last step may find all of it mended already: it is gone over again.
     let sweeping = item.trouble.is_empty() && item.goal.as_ref().is_some_and(|g| g.sweeping && g.current().is_some());

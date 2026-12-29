@@ -124,8 +124,12 @@ that fails. The first one settles the largest doubt.\n\
 pub(super) const PASSING: &str = "The project's tests pass at the end of every step. This comes before what the plan says about a step: \
 where it has a test come before its code, the code that makes the test pass belongs to the same step, and nobody has to see the test fail.";
 
+const IN_PLACE: &str = "- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
+If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.";
+
 pub(super) fn step_prompt(project: &Project, item: &Item, goal: &Goal) -> String {
     let Some(step) = goal.current() else { return String::new() };
+    let removing = if alone::goes_on(project, item) { removals::HOW } else { IN_PLACE };
     let test = if project.test.is_empty() { String::new() } else { format!("- Before you finish, this has to pass: `{}`\n", project.test) };
     let check = if step.check.is_empty() { String::new() } else { format!("- So does this, which shows the step is done: `{}`\n", step.check) };
     format!(
@@ -135,8 +139,7 @@ How to work:\n\
 - Your folder, {}, is a copy of the project made for this goal; the steps before are in it. Work only inside it, and open terminals in it.\n\
 - Only this step. What you find besides it, say in your last reply.\n{test}{check}\
 - {PASSING}\n\
-- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
-If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.\n\
+{removing}\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If the step makes no sense any more, change nothing and say why.\n\n\
@@ -252,7 +255,7 @@ pub(super) fn with_plan(id: &str, reply: &str) -> Result<Item> {
         }
     })?;
     let item = read()?.item(id)?.clone();
-    if goes_on && item.more.is_empty() && item.goal.as_ref().is_some_and(|g| g.state == "proposed" && alone::plain(g)) {
+    if goes_on && item.more.is_empty() && item.goal.as_ref().is_some_and(|g| g.state == "proposed" && project.is_some_and(|p| alone::plain(p, &item, g))) {
         agree(id, &json!({}))?;
         update_item(id, |i| {
             let steps = i.goal.as_ref().map_or(0, |g| g.steps.len());

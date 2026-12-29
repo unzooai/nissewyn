@@ -9,7 +9,7 @@ import { MarkdownView } from "./markdown-view";
 import { inDesktopApp, openLocal, revealPath } from "./lib/core-connection";
 import { devErrorText, diaryText, itemActions, makingPart, modeOf, whatIsWrong, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
 import type { RuntimeTaskPort } from "./lib/provider";
-import { ModePicker } from "./work-mode";
+import { AccessPicker, ModePicker } from "./work-mode";
 
 type Port = Pick<RuntimeTaskPort, "devPost" | "terminalScreen" | "terminalInput">;
 
@@ -183,7 +183,14 @@ export function Making({
       ) : null}
 
       {stage !== "taken" && stage !== "ready" ? (
-        <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
+        <>
+          <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
+          <AccessPicker
+            value={project.access ?? ""}
+            disabled={busy}
+            onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，从它下一轮开始算"))}
+          />
+        </>
       ) : null}
     </section>
   );

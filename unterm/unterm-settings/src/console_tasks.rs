@@ -165,6 +165,8 @@ pub fn run_settings() -> RunSettings {
 /// the morning when the schedule fires.
 pub fn set_run_settings(next: RunSettings) -> Result<RunSettings> {
     let next = RunSettings {
+        // Whoever hands it over does not want to be waited for.
+        unattended: next.unattended || next.autonomy == Autonomy::Full,
         agent: next.agent.trim().into(),
         cwd: next.cwd.trim().into(),
         fallback_agent: next.fallback_agent.trim().into(),
@@ -1531,6 +1533,9 @@ pub(crate) struct DevTask {
     /// No tools: see `agent_run::text_only_args`.
     pub text_only: bool,
     pub agent: String,
+    /// The person gave it full access; only for what is theirs to begin with,
+    /// never for work that began with a stranger's words.
+    pub full: bool,
 }
 
 fn is_dev(task: &Task) -> bool {
@@ -1555,6 +1560,7 @@ pub(crate) fn run_dev(handler: &McpHandler, ask: DevTask, follow_up: bool) -> Re
         "paused": false,
         "agent": ask.agent,
         "dev": true,
+        "full": ask.full && !ask.text_only,
         "text_only": ask.text_only,
         "workdir": ask.workdir,
     });
@@ -1577,6 +1583,17 @@ pub(crate) fn run_dev(handler: &McpHandler, ask: DevTask, follow_up: bool) -> Re
     }
     let request = RunRequest { task_id: ask.id, prompt: Some(ask.prompt), follow_up, ..RunRequest::default() };
     run(handler, request, "dev")
+}
+
+/// Whether this agent still has its conversation about the task. Not every
+/// one keeps them, and one that starts anew knows nothing of the work.
+pub(crate) fn remembers(console_id: &str, agent: &str) -> bool {
+    let there = || -> Result<bool> {
+        let store = store()?;
+        let task = console_task(&store, console_id)?;
+        Ok(latest_conversation(&store, &task, agent)?.is_some())
+    };
+    there().unwrap_or(false)
 }
 
 /// A task's latest run, as its conversation shows it.
@@ -1683,6 +1700,7 @@ fn autonomy_rank(level: Autonomy) -> u8 {
         Autonomy::Cautious => 0,
         Autonomy::Balanced => 1,
         Autonomy::Autonomous => 2,
+        Autonomy::Full => 3,
     }
 }
 
@@ -1929,7 +1947,10 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         settings.governed = false;
     } else if is_dev(&task) {
         settings.governed = true;
-        if autonomy_rank(settings.autonomy) > autonomy_rank(Autonomy::Balanced) {
+        if task.detail["full"] == true {
+            settings.autonomy = Autonomy::Full;
+            settings.unattended = true;
+        } else if autonomy_rank(settings.autonomy) > autonomy_rank(Autonomy::Balanced) {
             settings.autonomy = Autonomy::Balanced;
         }
     }
@@ -4604,6 +4625,10 @@ mod tests {
         assert!(run_settings().unattended);
         api_settings_set(br#"{"agent": "codex-cli"}"#);
         assert!(run_settings().unattended, "saving something else keeps it");
+        api_settings_set(br#"{"autonomy": "autonomous"}"#);
+        assert!(!run_settings().unattended);
+        api_settings_set(br#"{"autonomy": "full"}"#);
+        assert!(run_settings().unattended && run_settings().autonomy == Autonomy::Full, "nobody is waited for");
         api_settings_set(br#"{"autonomy": "autonomous"}"#);
         assert!(!run_settings().unattended);
         assert_eq!(api_settings_set(br#"{"autonomy": "yolo"}"#).status, 400);

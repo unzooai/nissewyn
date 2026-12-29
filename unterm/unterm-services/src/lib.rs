@@ -35,6 +35,7 @@ pub mod workspace_scope;
 pub mod peer_mcp;
 pub mod recording;
 pub mod routing;
+pub mod ruin;
 pub mod scrollback_options;
 pub mod search_regex;
 pub mod server_info;

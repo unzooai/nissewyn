@@ -60,7 +60,7 @@ import {
   type DevTidy,
 } from "./lib/dev-work";
 import { NewProjectFields, plainNewProject, startNewProject } from "./new-project";
-import { ModePicker } from "./work-mode";
+import { AccessPicker, ModePicker } from "./work-mode";
 import { MarkdownView } from "./markdown-view";
 import type { DevAgent } from "./lib/dev-platform";
 import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
@@ -1510,6 +1510,7 @@ function ProjectSettings({
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
   const [mode, setMode] = useState(() => modeOf(project, fresh));
+  const [access, setAccess] = useState(project.access ?? "");
 
   useEffect(() => {
     if (!project.repo || !connected) return;
@@ -1541,6 +1542,7 @@ function ProjectSettings({
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
+          access,
           lang: locale(),
         }),
       t("设置已保存"),
@@ -1632,7 +1634,8 @@ function ProjectSettings({
           ) : null}
           <div className="plugins-setting">
             <ModePicker value={mode} onChange={setMode} />
-            <span className="plugins-hint">{t("哪些操作要先问你，在「设置 › 智能体 › 自主程度」里选。密钥和花钱不会替你决定。")}</span>
+            <AccessPicker value={access} onChange={setAccess} />
+            <span className="plugins-hint">{t("密钥和花钱不会替你决定，给了完全权限也一样。")}</span>
           </div>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("从哪个分支开始改")}</span>

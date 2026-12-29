@@ -1,5 +1,6 @@
 "use client";
 
+import { agreeToFullAccess } from "./work-mode";
 import { Bot, FolderOpen, Globe2, KeyRound, Plus, RefreshCw, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -597,6 +598,7 @@ export function AgentRunPanel({
                 className={agentModeOf(settings) === level ? "active" : ""}
                 onClick={() =>
                   agentModeOf(settings) !== level &&
+                  (level !== "full" || agreeToFullAccess()) &&
                   save(withAgentMode(settings, level), t("自主程度已改为“{level}”", { level: autonomyName(level) }))
                 }
               >
@@ -796,6 +798,7 @@ function browserSummary(browser: RuntimeBrowser | null, error: string | null): s
 
 function autonomyName(level: AgentMode): string {
   if (level === "unattended") return t("全自动");
+  if (level === "full") return t("完全权限");
   return level === "cautious" ? t("谨慎") : level === "autonomous" ? t("放手") : t("平衡");
 }
 
@@ -803,6 +806,8 @@ function autonomyDetail(level: AgentMode): string {
   switch (level) {
     case "unattended":
       return t("和“放手”一样，而且从不停下来等你。账号密钥和花钱一律跳过，删除只做你明确要求过的，跳过的写在结果里。代码项目仍不会自己往外发。");
+    case "full":
+      return t("直接动手，不问也不等：删除、安装、推送、改别处的文件都做。花钱和账号密钥跳过。从零做的软件也一样；别人提的 Issue 和你接入的其他客户端除外。");
     case "cautious":
       return t("只有看文件、看网页不问；改文件、运行命令、打开网页都先问你。");
     case "autonomous":

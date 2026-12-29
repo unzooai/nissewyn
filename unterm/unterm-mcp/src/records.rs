@@ -120,6 +120,10 @@ pub fn dispatch_with(
     if method == "agent_session.handover" {
         return handover(params);
     }
+    // Only the person hands everything over, and they do it in the app.
+    if connection.conn_id != 0 && params.get("autonomy").and_then(Value::as_str).is_some_and(|l| l.trim().eq_ignore_ascii_case("full")) {
+        return Err(anyhow!("full access is given by the person in the app, not asked for here"));
+    }
     if connection.conn_id != 0 && PERSON_FIELDS.iter().any(|field| params.get(*field).is_some()) {
         let mut params = params.clone();
         if let Some(map) = params.as_object_mut() {
