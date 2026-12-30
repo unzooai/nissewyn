@@ -83,6 +83,18 @@ pub(crate) mod test_env {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Where the state is between two tests.
+    fn nowhere() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("nissewyn-tests-{}", std::process::id()))
+    }
+
+    #[test]
+    fn between_tests_nothing_reaches_the_real_data() {
+        drop(EnvGuard::new());
+        let _guard = lock();
+        assert_eq!(unterm_protocol::state_path("x"), Some(nowhere().join("x")));
+    }
+
     pub(crate) struct EnvGuard {
         _guard: MutexGuard<'static, ()>,
         saved: Vec<(&'static str, Option<OsString>)>,
@@ -106,6 +118,9 @@ pub(crate) mod test_env {
         fn drop(&mut self) {
             for (k, v) in self.saved.drain(..) {
                 match v {
+                    // A thread a test began may still be writing. Never let
+                    // that be into the data of whoever runs the tests.
+                    _ if k == "UNTERM_STATE_DIR" => std::env::set_var(k, nowhere()),
                     Some(val) => std::env::set_var(k, val),
                     None => std::env::remove_var(k),
                 }

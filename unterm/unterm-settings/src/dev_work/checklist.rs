@@ -132,7 +132,9 @@ pub(super) fn last(id: &str) -> Value {
 /// When it was last looked over, and how many musts failed that the person has
 /// not let go since. None when there is nothing to tell them, or when the
 /// looking itself went wrong. One that could not be told holds a release up
-/// as well, and is said there: here it would nag about what may be fine.
+/// as well, and is said there: here it would nag about what may be fine. Nor
+/// is it news that nobody said yet how the project is tested: every project
+/// just added begins like that.
 pub(super) fn failed_last(id: &str, p: &Profile) -> Option<(String, usize)> {
     let told = last(id);
     if told["error"].is_string() {
@@ -141,7 +143,7 @@ pub(super) fn failed_last(id: &str, p: &Profile) -> Option<(String, usize)> {
     let checks: Vec<Check> = serde_json::from_value(told["checks"].clone()).ok()?;
     // A reason given after the check counts at once.
     let let_go = |c: &Check| c.id != "secret_files" && p.exempt.contains_key(&c.id);
-    let failed = checks.iter().filter(|c| c.level == "must" && c.state == "failed" && !let_go(c)).count();
+    let failed = checks.iter().filter(|c| c.level == "must" && c.state == "failed" && c.id != "tests" && !let_go(c)).count();
     (failed > 0).then(|| (text_of(&told, "at"), failed))
 }
 
@@ -464,15 +466,15 @@ mod tests {
         assert!(waiting().is_empty(), "never looked over");
 
         let failed = json!({"at": "2026-12-30T10:00:00Z", "checks": [
-            check("tests", "must", "failed"), check("versions", "must", "failed"), check("platforms", "must", "exempt"), check("ci", "warn", "failed"),
+            check("tests", "must", "failed"), check("open_urgent", "must", "failed"), check("versions", "must", "failed"), check("platforms", "must", "exempt"), check("ci", "warn", "failed"),
         ]});
         keep(failed.clone());
         let told = waiting();
         assert_eq!(told.len(), 1, "one for a project, however many failed");
         assert_eq!((&told[0]["what"], &told[0]["project"], &told[0]["name"], &told[0]["count"]), (&json!("health"), &json!("p"), &json!("P"), &json!(2)));
-        let_go(&["tests"]);
+        let_go(&["open_urgent"]);
         assert_eq!(waiting()[0]["count"], 1);
-        let_go(&["tests", "versions"]);
+        let_go(&["open_urgent", "versions"]);
         assert!(waiting().is_empty(), "let go counts before the next check");
 
         let_go(&["secret_files"]);
@@ -480,6 +482,8 @@ mod tests {
         assert_eq!(waiting().len(), 1, "a key in the files is never let go");
         keep(json!({"at": "", "checks": [check("tests", "must", "ok"), check("ci", "warn", "failed")]}));
         assert!(waiting().is_empty(), "it passes now");
+        keep(json!({"at": "", "checks": [check("tests", "must", "failed")]}));
+        assert!(waiting().is_empty(), "just added: nobody said yet how it is tested");
         let mut broken = failed;
         broken["error"] = json!("git failed");
         keep(broken);
