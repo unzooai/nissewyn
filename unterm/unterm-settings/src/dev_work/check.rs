@@ -68,6 +68,7 @@ fn commit(dir: &Path, project: &Project, files: &[String], message: &str) -> Res
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(["-c", "core.longpaths=true"]).args(&args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     tidy_env(&mut command, project);
+    share_builds(&mut command, project);
     let ran = exec(command, TEST_LIMIT).map_err(trouble("commit"))?;
     if ran.ok {
         return Ok(());
@@ -431,6 +432,16 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
 
 /// A command of the project's, in a copy of it.
 pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool, String)> {
+    run(project, dir, words, true)
+}
+
+/// One whose files are wanted afterwards: they are looked for in `dir`, so
+/// it does not build into the store shared by all copies.
+pub(super) fn make_in(project: &Project, dir: &Path, words: &str) -> Result<(bool, String)> {
+    run(project, dir, words, false)
+}
+
+fn run(project: &Project, dir: &Path, words: &str, shared: bool) -> Result<(bool, String)> {
     if words.trim().is_empty() {
         bail!("there is no command to run");
     }
@@ -438,6 +449,9 @@ pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool
     // Unbuffered: Python keeps what it prints to itself until the end otherwise.
     command.current_dir(dir).env("CI", "1").env("PYTHONUNBUFFERED", "1");
     tidy_env(&mut command, project);
+    if shared {
+        share_builds(&mut command, project);
+    }
     let ran = exec(command, TEST_LIMIT)?;
     let mut said = format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim().to_string();
     if ran.timed_out {
@@ -446,21 +460,37 @@ pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool
     Ok((ran.ok, tail(&said, 6_000)))
 }
 
-/// What our own commands start with: one build store for all copies of a
-/// project (each building its own fills a disk in a day), and no proxy that
-/// is not there any more. And a state folder apart: the project may be this
-/// very program, whose tests would else write into the data of the one that
-/// runs them (terminals: [`unterm_protocol::apart_from`]).
-pub(super) fn tidy_env(command: &mut Command, project: &Project) {
+/// Where the project's Rust is: its own folder or, with no Cargo.toml there,
+/// those right under it that have one.
+pub(super) fn rust_roots(project: &Project) -> Vec<PathBuf> {
+    let root = PathBuf::from(&project.path);
+    if root.join("Cargo.toml").is_file() {
+        return vec![root];
+    }
+    std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("Cargo.toml").is_file()).collect()
+}
+
+/// One build store for all copies of a project: each building its own fills
+/// a disk in a day. Not with several Rust projects side by side: what they
+/// build may have the same name, and one would run the other's.
+fn share_builds(command: &mut Command, project: &Project) {
+    if std::env::var_os("CARGO_TARGET_DIR").is_some() || rust_roots(project).len() != 1 {
+        return;
+    }
+    if let Ok(dir) = state("dev/cache") {
+        command.env("CARGO_TARGET_DIR", dir.join(&project.id).join("target"));
+    }
+}
+
+/// What our own commands start with: no proxy that is not there any more,
+/// and a state folder apart: the project may be this very program, whose
+/// tests would else write into the data of the one that runs them
+/// (terminals: [`unterm_protocol::apart_from`]).
+fn tidy_env(command: &mut Command, project: &Project) {
     if let Ok(dir) = state("dev/apart") {
         command.env("UNTERM_STATE_DIR", dir.join(&project.id));
         for ours in unterm_protocol::HOST_ENV {
             command.env_remove(ours);
-        }
-    }
-    if let Ok(dir) = state("dev/cache") {
-        if std::env::var_os("CARGO_TARGET_DIR").is_none() && Path::new(&project.path).join("Cargo.toml").is_file() {
-            command.env("CARGO_TARGET_DIR", dir.join(&project.id).join("target"));
         }
     }
     for name in worker::dead_proxies() {
@@ -498,6 +528,37 @@ mod tests {
         let (ok, said) = run_in(&project, dir.path(), words).unwrap();
         assert!(ok && said.contains(&format!("[{}]", state("dev/apart").unwrap().join("p1").display())), "{said}");
         assert!(!said.contains("UNTERM_PRODUCT_NAME"), "{said}");
+    }
+
+    #[test]
+    fn copies_share_one_build_store_when_there_is_one_rust_project() {
+        let (_env, dir) = super::super::tests::isolated();
+        std::env::remove_var("CARGO_TARGET_DIR");
+        let make = |id: &str, manifests: &[&str]| {
+            let root = dir.path().join(id);
+            std::fs::create_dir_all(root.join("docs")).unwrap();
+            for m in manifests {
+                std::fs::create_dir_all(root.join(m)).unwrap();
+                std::fs::write(root.join(m).join("Cargo.toml"), "").unwrap();
+            }
+            Project { id: id.into(), path: root.display().to_string(), ..Project::default() }
+        };
+        // In brackets, or nothing (cmd leaves the name of one that is not set).
+        let words = if cfg!(windows) { "echo [%CARGO_TARGET_DIR%]" } else { "echo [$CARGO_TARGET_DIR]" };
+        let none = if cfg!(windows) { "[%CARGO_TARGET_DIR%]" } else { "[]" };
+        let told = |ran: Result<(bool, String)>| ran.unwrap().1;
+        let store = |id: &str| format!("[{}]", state("dev/cache").unwrap().join(id).join("target").display());
+
+        let below = make("below", &["app"]);
+        assert_eq!(told(run_in(&below, dir.path(), words)), store("below"));
+        assert_eq!(told(make_in(&below, dir.path(), words)), none, "a package is looked for in the copy");
+        assert_eq!(told(run_in(&make("top", &["", "a", "b"]), dir.path(), words)), store("top"));
+        assert_eq!(told(run_in(&make("several", &["a", "b"]), dir.path(), words)), none, "they do not mix");
+        assert_eq!(told(run_in(&make("no_rust", &[]), dir.path(), words)), none);
+
+        std::env::set_var("CARGO_TARGET_DIR", "theirs");
+        assert_eq!(told(run_in(&below, dir.path(), words)), "[theirs]");
+        assert_eq!(told(make_in(&below, dir.path(), words)), "[theirs]");
     }
 
     #[test]

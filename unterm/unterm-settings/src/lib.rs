@@ -76,6 +76,7 @@ pub(crate) mod test_env {
         "UNTERM_BUILTIN_SKILLS",
         "UNTERM_GITHUB_API",
         "UNTERM_TEST_CONNECTOR_KEY",
+        "CARGO_TARGET_DIR",
     ];
 
     pub(crate) fn lock() -> MutexGuard<'static, ()> {
