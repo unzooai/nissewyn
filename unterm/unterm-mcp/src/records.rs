@@ -249,6 +249,8 @@ fn invoke(
 }
 
 pub fn dispatch(method: &str, params: &Value) -> Result<Value> {
+    #[cfg(test)]
+    crate::state_of_its_own();
     match method {
         "scope.list" => Ok(json!({"workspaces": workspace_scope::list()?})),
 

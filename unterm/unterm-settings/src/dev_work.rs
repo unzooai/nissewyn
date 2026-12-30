@@ -1100,6 +1100,7 @@ fn remove_project(id: &str) -> Result<()> {
     }
     profile::forget(id);
     online::forget(id);
+    clear_apart(id);
     change(|book| {
         book.items.retain(|i| i.project != id);
         book.talk.retain(|t| t.project != id);
@@ -1824,6 +1825,18 @@ fn make_worktree(project: &Project, item: &Item) -> Result<(String, String, Stri
     Ok((dir, branch, commit))
 }
 
+/// Remove what programs under development kept while they were tried out.
+fn clear_apart(id: &str) {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return;
+    }
+    if let Ok(dir) = state("dev/apart").map(|root| root.join(id)).and_then(|d| if d.is_dir() { Ok(d) } else { bail!("not there") }) {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log::warn!("dev work: {} was not removed: {e:#}", dir.display());
+        }
+    }
+}
+
 /// Remove an item's copy and its local branch. What was pushed stays pushed.
 fn clear_worktree(project: Option<&Project>, item: &Item) {
     if item.worktree.is_empty() {
@@ -1851,6 +1864,7 @@ fn clear_worktree(project: Option<&Project>, item: &Item) {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    clear_apart(dir.file_name().and_then(|n| n.to_str()).unwrap_or_default());
 }
 
 fn work_prompt(project: &Project, item: &Item) -> String {

@@ -117,6 +117,10 @@ pub(super) fn spawn(
     let mut command = command;
     command.env("UNTERM_PANE", id.to_string());
     command.env("WEZTERM_PANE", id.to_string());
+    if let Some(apart) = cwd.as_deref().and_then(|dir| unterm_protocol::apart_from(std::path::Path::new(dir))) {
+        command.env("UNTERM_STATE_DIR", apart);
+        command.env_remove("UNTERM_LOGIN_ITEM");
+    }
     let label = launch::command_label(&command);
     let pair = native_pty_system().openpty(pty_size(cols, rows))?;
     let child = pair.slave.spawn_command(command)?;

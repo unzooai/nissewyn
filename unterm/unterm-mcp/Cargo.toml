@@ -47,3 +47,4 @@ core-graphics.workspace = true
 
 [dev-dependencies]
 unterm-services = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

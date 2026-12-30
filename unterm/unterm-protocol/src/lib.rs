@@ -349,6 +349,25 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
     dirs_next::home_dir().map(|home| home.join(name))
 }
 
+/// The state directory for programs started in a copy of a project that is
+/// being worked on (`dev/w/<id>`), if `dir` is in one. What is being built
+/// there may be this very runtime: its tests and trial starts must find an
+/// empty place of their own, never the data of the one that runs them.
+pub fn apart_from(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let words = |p: &std::path::Path| -> Vec<String> {
+        let text = p.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        std::path::Path::new(text)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .map(|c| if cfg!(windows) { c.to_lowercase() } else { c })
+            .collect()
+    };
+    let (copies, inside) = (words(&state_path("dev/w")?), words(dir));
+    let id = inside.strip_prefix(copies.as_slice())?.first()?;
+    state_path("dev/apart").map(|root| root.join(id))
+}
+
 /// [`state_dir`] joined with `name`, for the common one-liner case.
 pub fn state_path(name: impl AsRef<std::path::Path>) -> Option<std::path::PathBuf> {
     state_dir().map(|dir| dir.join(name))
@@ -509,6 +528,18 @@ mod tests {
         std::env::set_var("UNTERM_STATE_DIR", &sandbox);
         assert_eq!(state_dir(), Some(sandbox.clone()));
         assert_eq!(state_path("audit"), Some(sandbox.join("audit")));
+        // A copy that is worked on, and all below it, has a place of its own;
+        // nothing else has.
+        let copy = sandbox.join("dev").join("w").join("a1b2");
+        let its_own = Some(sandbox.join("dev").join("apart").join("a1b2"));
+        assert_eq!(apart_from(&copy), its_own);
+        assert_eq!(apart_from(&copy.join("unterm").join("src")), its_own);
+        assert_eq!(apart_from(std::path::Path::new(&copy.display().to_string().replace('\\', "/"))), its_own);
+        #[cfg(windows)]
+        assert_eq!(apart_from(std::path::Path::new(&format!(r"\\?\{}", copy.display().to_string().to_uppercase()))).map(|p| p.to_string_lossy().to_lowercase()), its_own.map(|p| p.to_string_lossy().to_lowercase()));
+        for other in [sandbox.join("dev").join("w"), sandbox.join("dev").join("work").join("a1b2"), sandbox.clone(), std::path::PathBuf::from("a1b2")] {
+            assert_eq!(apart_from(&other), None, "{}", other.display());
+        }
         // Not "outside the home directory" -- on Windows the temp dir lives
         // under it. The thing that must never happen is landing back in the
         // real `~/.unterm`, which is what every leak looked like.

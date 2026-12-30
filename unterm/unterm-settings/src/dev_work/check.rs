@@ -448,8 +448,13 @@ pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool
 
 /// What our own commands start with: one build store for all copies of a
 /// project (each building its own fills a disk in a day), and no proxy that
-/// is not there any more.
+/// is not there any more. And a state folder apart: the project may be this
+/// very program, whose tests would else write into the data of the one that
+/// runs them (terminals: [`unterm_protocol::apart_from`]).
 pub(super) fn tidy_env(command: &mut Command, project: &Project) {
+    if let Ok(dir) = state("dev/apart") {
+        command.env("UNTERM_STATE_DIR", dir.join(&project.id)).env_remove("UNTERM_LOGIN_ITEM");
+    }
     if let Ok(dir) = state("dev/cache") {
         if std::env::var_os("CARGO_TARGET_DIR").is_none() && Path::new(&project.path).join("Cargo.toml").is_file() {
             command.env("CARGO_TARGET_DIR", dir.join(&project.id).join("target"));
@@ -479,6 +484,15 @@ mod tests {
         let holds = [note("test", "")];
         assert_eq!(mark_of(&holds, "test a failed in 1.2s at 0x7f"), mark_of(&holds, "test a failed in 3.4s at 0x9f"));
         assert_ne!(mark_of(&holds, "test a failed"), mark_of(&holds, "test b failed"));
+    }
+
+    #[test]
+    fn what_is_tried_out_does_not_see_our_own_data() {
+        let (_env, dir) = super::super::tests::isolated();
+        let project = Project { id: "p1".into(), ..Project::default() };
+        let words = if cfg!(windows) { "echo [%UNTERM_STATE_DIR%]" } else { "echo [$UNTERM_STATE_DIR]" };
+        let (ok, said) = run_in(&project, dir.path(), words).unwrap();
+        assert!(ok && said.contains(&format!("[{}]", state("dev/apart").unwrap().join("p1").display())), "{said}");
     }
 
     #[test]
