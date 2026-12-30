@@ -71,7 +71,7 @@ export const enPage23: Record<string, string> = {
   "删除、安装、推送都自己做，做完直接放进你的文件夹。花钱和密钥跳过。别人提的 Issue 不算，照常问你。": "Deletes, installs and pushes by itself, and puts the finished work in your folder. Payments and keys are skipped. Issues written by others do not count; those still ask you.",
   "就算设置里开了完全权限，这个项目有风险的操作也先问你。": "Even with full access in Settings, risky steps in this project ask you first.",
   "在「设置 › 智能体 › 自主程度」里统一选。": "Chosen for everything in Settings › Agents › Autonomy.",
-  "权限改好了，从它下一轮开始算": "Access changed. It applies from the next round",
+  "权限改好了，现在就生效": "Access changed. It applies right away",
   "已经放进你的文件夹了。": "It is in your folder now.",
   "想放进你的文件夹，但没放成，你点一下「满意，就要这个」就知道为什么。": "I tried to put it in your folder but could not. Press \"I like it, keep it\" to see why.",
   "完全权限": "Full access",
