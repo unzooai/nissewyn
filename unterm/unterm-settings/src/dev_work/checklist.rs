@@ -129,6 +129,21 @@ pub(super) fn last(id: &str) -> Value {
     file(id).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
+/// When it was last looked over, and how many musts failed that the person has
+/// not let go since. None when there is nothing to tell them, or when the
+/// looking itself went wrong.
+pub(super) fn failed_last(id: &str, p: &Profile) -> Option<(String, usize)> {
+    let told = last(id);
+    if told["error"].is_string() {
+        return None;
+    }
+    let checks: Vec<Check> = serde_json::from_value(told["checks"].clone()).ok()?;
+    // A reason given after the check counts at once.
+    let let_go = |c: &Check| c.id != "secret_files" && p.exempt.contains_key(&c.id);
+    let failed = checks.iter().filter(|c| c.level == "must" && c.state == "failed" && !let_go(c)).count();
+    (failed > 0).then(|| (text_of(&told, "at"), failed))
+}
+
 /// Look the project over on a thread of its own.
 pub(super) fn now_for(id: &str) -> Result<bool> {
     let project = read()?.project(id)?.clone();
@@ -425,6 +440,49 @@ mod tests {
         let mut list = List::new(&p);
         versions(&mut list, at, &p);
         assert!(blocking(&list.all).is_empty());
+    }
+
+    #[test]
+    fn musts_that_failed_wait_for_the_person_until_they_pass_or_are_let_go() {
+        let (_env, _dir) = isolated();
+        change(|b| {
+            b.projects.push(Project { id: "p".into(), name: "P".into(), ..Project::default() });
+            Ok(())
+        })
+        .unwrap();
+        let check = |id: &str, level: &str, state: &str| json!({"id": id, "level": level, "state": state});
+        let keep = |told: Value| {
+            let path = file("p").unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, told.to_string()).unwrap();
+        };
+        let let_go = |ids: &[&str]| {
+            let exempt = ids.iter().map(|id| (id.to_string(), "not for us".to_string())).collect();
+            profile::save("p", &Profile { exempt, ..Profile::default() }).unwrap();
+        };
+        assert!(waiting().is_empty(), "never looked over");
+
+        let failed = json!({"at": "2026-12-30T10:00:00Z", "checks": [
+            check("tests", "must", "failed"), check("versions", "must", "failed"), check("platforms", "must", "exempt"), check("ci", "warn", "failed"),
+        ]});
+        keep(failed.clone());
+        let told = waiting();
+        assert_eq!(told.len(), 1, "one for a project, however many failed");
+        assert_eq!((&told[0]["what"], &told[0]["project"], &told[0]["name"], &told[0]["count"]), (&json!("health"), &json!("p"), &json!("P"), &json!(2)));
+        let_go(&["tests"]);
+        assert_eq!(waiting()[0]["count"], 1);
+        let_go(&["tests", "versions"]);
+        assert!(waiting().is_empty(), "let go counts before the next check");
+
+        let_go(&["secret_files"]);
+        keep(json!({"at": "", "checks": [check("secret_files", "must", "failed")]}));
+        assert_eq!(waiting().len(), 1, "a key in the files is never let go");
+        keep(json!({"at": "", "checks": [check("tests", "must", "ok"), check("ci", "warn", "failed")]}));
+        assert!(waiting().is_empty(), "it passes now");
+        let mut broken = failed;
+        broken["error"] = json!("git failed");
+        keep(broken);
+        assert!(waiting().is_empty(), "the check itself went wrong");
     }
 
     #[test]

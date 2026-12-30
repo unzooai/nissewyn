@@ -135,12 +135,15 @@ export function DevView({
   onOpenConnectors,
   onDecide,
   focus,
+  focusHealth = false,
 }: {
   runtime: Port;
   notify: (message: string) => void;
   onDecide: (sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
   /** 一打开就看哪个项目。 */
   focus?: string | null;
+  /** 直接看它的体检。 */
+  focusHealth?: boolean;
   onOpenTask: (taskId: string) => void;
   /** 到“终端”页接手它的终端。 */
   onOpenTerminal: (sessionId: string) => Promise<void>;
@@ -149,7 +152,7 @@ export function DevView({
   const [board, setBoard] = useState<DevBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(focus ?? null);
-  const [tab, setTab] = useState<Tab>("list");
+  const [tab, setTab] = useState<Tab>(focusHealth ? "health" : "list");
   const [adding, setAdding] = useState(false);
   const [overview, setOverview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -205,7 +208,7 @@ export function DevView({
   const items = useMemo(() => (board?.items ?? []).filter((i) => i.project === project?.id), [board, project?.id]);
   const talking = currentTalk(items);
   // 从零做的，只看到哪了、下一步做什么；全部工具要看再打开。
-  const [full, setFull] = useState<ReadonlySet<string>>(new Set());
+  const [full, setFull] = useState<ReadonlySet<string>>(new Set(focusHealth && focus ? [focus] : []));
   const making = makingOf(items);
   const simple = making !== null && project !== null && !full.has(project.id);
   const listed = items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status));

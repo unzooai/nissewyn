@@ -3031,7 +3031,11 @@ pub(crate) fn waiting() -> Vec<Value> {
         if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {
             out.push(json!({"id": format!("dev:{}:{}:{}", p.id, r.version, r.state), "what": format!("release_{}", r.state), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
         }
-        for e in profile::load(&p.id).expiries.iter().filter(|e| checklist::days_left(&e.on).is_some_and(|d| d <= 30)) {
+        let profile = profile::load(&p.id);
+        if let Some((at, count)) = checklist::failed_last(&p.id, &profile) {
+            out.push(json!({"id": format!("dev:{}:health", p.id), "what": "health", "project": p.id, "name": p.name, "count": count, "at": at}));
+        }
+        for e in profile.expiries.iter().filter(|e| checklist::days_left(&e.on).is_some_and(|d| d <= 30)) {
             out.push(json!({"id": format!("dev:{}:expiry:{}:{}", p.id, e.name, e.on), "what": "expiry", "project": p.id, "name": p.name, "title": format!("{} · {}", e.name, e.on), "at": Value::Null}));
         }
     }
