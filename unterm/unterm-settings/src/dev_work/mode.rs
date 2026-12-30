@@ -101,6 +101,8 @@ pub(super) fn afresh(item: &mut Item) {
     item.trouble.clear();
     item.failures = 0;
     item.worked = 0;
+    item.waited = 0;
+    item.tried.clear();
     if let Some(goal) = &mut item.goal {
         goal.rounds = 0;
     }
@@ -302,7 +304,7 @@ mod tests {
         let i = plan("INVALID_ARGUMENT (code 400)");
         assert!(i.status == "failed" && !i.not_before.is_empty() && i.failures == 1);
         let i = plan(r#"{"steps":[{"title":"One"}]}"#);
-        assert_eq!((i.status.as_str(), i.failures), ("held", 0));
+        assert_eq!((i.status.as_str(), i.failures), ("queued", 0), "a plan, and begun");
         set(&project, "usual");
         update_item(&item.id, |i| i.not_before.clear()).unwrap();
         assert_eq!(plan("no").not_before, "");

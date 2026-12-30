@@ -913,13 +913,14 @@ fn start_with(
                         } else if let (Some(host), Some(level), Some(risk)) = (&host, autonomy, risk) {
                             // The same send again is never answered unasked:
                             // the first one may already have gone out.
-                            if level.allows(risk) && !repeat && reaches_out.is_none() {
+                            if level.may_call(risk, tool, input) && !repeat && reaches_out.is_none() {
                                 judged = Some((request_id.clone(), host.clone(), risk, input.clone()));
                             } else if context.unattended {
                                 // Money and secrets are nobody's to decide
                                 // but the person's; a send or a deletion
                                 // they asked for in so many words may go.
                                 let reviewable = !repeat
+                                    && level != crate::tool_risk::Autonomy::Full
                                     && reaches_out.is_none()
                                     && matches!(risk, unterm_gateway::Risk::ExternalSideEffect | unterm_gateway::Risk::Destructive)
                                     && reviewer_on()

@@ -29403,6 +29403,14 @@ body {
 .dev-making li.is-now i { border-color: var(--clarity-blue); background: var(--clarity-blue); color: #fff; }
 .dev-making-now h3 { margin: 0 0 4px; font-size: 19px; line-height: 1.4; }
 .dev-making-now p { margin: 0; color: var(--clarity-soft); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.dev-making-now { display: flex; align-items: flex-start; gap: 12px; }
+.dev-making-now > div { min-width: 0; }
+.dev-making-now img { flex: none; border-radius: 10px; }
+.dev-making-diary { display: grid; justify-items: start; gap: 6px; font-size: 13px; line-height: 1.6; }
+.dev-making-diary ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.dev-making-diary li { display: flex; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.dev-making-diary time { flex: none; color: var(--clarity-soft); font-variant-numeric: tabular-nums; }
+.dev-making-diary span { min-width: 0; }
 .dev-making-steps { display: grid; gap: 8px; }
 .dev-making-try { color: var(--clarity-soft); font-size: 13px; overflow-wrap: anywhere; }
 .dev-making-wrong { display: grid; gap: 6px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }

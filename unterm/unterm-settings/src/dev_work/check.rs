@@ -109,7 +109,7 @@ fn cannot_run(words: &str, said: &str) -> Option<String> {
 /// Hold it for the person, or give it back to the agent when it can mend it.
 fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &str) -> Result<()> {
     let mark = mark_of(&holds, said);
-    let mendable = !item.talk
+    let mendable = (!item.talk || alone::sees_through(project, item))
         && !item.push_anyway
         && !holds.is_empty()
         && holds.iter().all(|h| REPAIRABLE.contains(&h.code.as_str()));
@@ -166,6 +166,8 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     if !dir.is_dir() {
         return Err(note("check", format!("the working copy is gone: {}", item.worktree)));
     }
+    // Written down at the very end of the turn.
+    removals::clear_up(&project, &item);
     let looked = guard::changes(&dir, &item.base_commit).map_err(trouble("commit"))?;
     // The last step may find all of it mended already: it is gone over again.
     let sweeping = item.trouble.is_empty() && item.goal.as_ref().is_some_and(|g| g.sweeping && g.current().is_some());
@@ -286,6 +288,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         .map_err(trouble("check"))?;
         if mode::may_wait(&project, &item, &holds) {
             update_item(id, |i| {
+                alone::tell(i, "put_off", holds.len().to_string());
                 if let Err(e) = goal::put_off(i) {
                     log::warn!("dev work: {}: {e:#}", i.id);
                 }

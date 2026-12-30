@@ -124,8 +124,12 @@ that fails. The first one settles the largest doubt.\n\
 pub(super) const PASSING: &str = "The project's tests pass at the end of every step. This comes before what the plan says about a step: \
 where it has a test come before its code, the code that makes the test pass belongs to the same step, and nobody has to see the test fail.";
 
+const IN_PLACE: &str = "- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
+If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.";
+
 pub(super) fn step_prompt(project: &Project, item: &Item, goal: &Goal) -> String {
     let Some(step) = goal.current() else { return String::new() };
+    let removing = if alone::goes_on(project, item) { removals::HOW } else { IN_PLACE };
     let test = if project.test.is_empty() { String::new() } else { format!("- Before you finish, this has to pass: `{}`\n", project.test) };
     let check = if step.check.is_empty() { String::new() } else { format!("- So does this, which shows the step is done: `{}`\n", step.check) };
     format!(
@@ -135,8 +139,7 @@ How to work:\n\
 - Your folder, {}, is a copy of the project made for this goal; the steps before are in it. Work only inside it, and open terminals in it.\n\
 - Only this step. What you find besides it, say in your last reply.\n{test}{check}\
 - {PASSING}\n\
-- Change files in place. Never delete a file of the project to write it anew: the first try is turned down by itself, and you update the file instead. \
-If it really has to go, try once more, and the person is asked. That is meant for you to do, not a way around the no.\n\
+{removing}\n\
 - Do not commit, push, open pull requests, publish or answer anyone. That is done after you.\n\
 - Leave no scratch files behind.\n\
 - If the step makes no sense any more, change nothing and say why.\n\n\
@@ -195,15 +198,25 @@ fn tidy_step(s: Step) -> Step {
 
 /// The planning turn is over: its answer is put before the person.
 pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
-    let plan = read_plan(reply);
     // It was only to look.
     let item = read()?.item(id)?.clone();
-    let steady = read()?.project(&item.project).is_ok_and(|p| mode::steady(p, &item));
     let dir = Path::new(&item.worktree);
     if !guard::pending(dir)?.is_empty() {
         git(dir, &["reset", "--hard", "-q", &item.base_commit])?;
         git(dir, &["clean", "-fdq"])?;
     }
+    with_plan(id, reply).map(|_| ())
+}
+
+/// Put before the person, or begun at once when they want it to go on and
+/// nothing in it asks for a yes.
+pub(super) fn with_plan(id: &str, reply: &str) -> Result<Item> {
+    let plan = read_plan(reply);
+    let book = read()?;
+    let item = book.item(id)?.clone();
+    let project = book.project(&item.project).ok();
+    let steady = project.is_some_and(|p| mode::steady(p, &item));
+    let goes_on = project.is_some_and(|p| alone::goes_on(p, &item));
     if let Ok(Planned { name, .. }) = &plan {
         if !name.is_empty() && item.goal.as_ref().is_some_and(|g| g.unnamed) {
             change(|b| {
@@ -240,7 +253,16 @@ pub(super) fn take_plan(id: &str, reply: &str) -> Result<()> {
                 }
             }
         }
-    })
+    })?;
+    let item = read()?.item(id)?.clone();
+    if goes_on && item.more.is_empty() && item.goal.as_ref().is_some_and(|g| g.state == "proposed" && project.is_some_and(|p| alone::plain(p, &item, g))) {
+        agree(id, &json!({}))?;
+        update_item(id, |i| {
+            let steps = i.goal.as_ref().map_or(0, |g| g.steps.len());
+            alone::tell(i, "began", steps.to_string());
+        })?;
+    }
+    Ok(read()?.item(id)?.clone())
 }
 
 /// The person agrees, with the steps as they left them.
@@ -300,11 +322,22 @@ pub(super) fn step_passed(id: &str) -> Result<()> {
             step.done = true;
         }
         goal.at += 1;
-        if goal.at >= goal.steps.len() {
-            if goal.left.is_empty() || goal.sweeping {
-                goal.state = "done".into();
-                return Ok(());
-            }
+        let title = goal.steps.get(at).map(|s| s.title.clone()).unwrap_or_default();
+        let (over, left) = (goal.at >= goal.steps.len(), goal.left.len());
+        let done = over && (goal.left.is_empty() || goal.sweeping);
+        if done {
+            goal.state = "done".into();
+        }
+        item.tried.clear();
+        item.unanswered = false;
+        alone::tell(item, "passed", title);
+        if done {
+            alone::tell(item, "finished", left.to_string());
+            super::super::push::finished(&item.title, true);
+            return Ok(());
+        }
+        let goal = item.goal.as_mut().expect("there a moment ago");
+        if over {
             goal.sweeping = true;
             let left = std::mem::take(&mut goal.left);
             goal.steps.push(last_step(&project, &left));

@@ -147,6 +147,7 @@ pub(super) fn ask_anyone(handler: &McpHandler, project: &str, role: Role, id: &s
             workdir: dir.display().to_string(),
             text_only: true,
             agent: agent.clone(),
+            full: false,
         };
         match ask(handler, task) {
             Err(e) if who::used_up(&agent, &format!("{e:#}")) => last = agent,

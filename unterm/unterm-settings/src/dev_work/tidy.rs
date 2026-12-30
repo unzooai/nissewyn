@@ -824,6 +824,7 @@ pub(super) fn step(handler: &McpHandler, id: &str) -> Result<()> {
             workdir: dir.display().to_string(),
             text_only: true,
             agent: who::choose(&read()?, project, who::Role::Reader),
+            full: false,
         };
         return match console_tasks::run_dev(handler, task, false) {
             Ok(run) if run["state"] != "failed" => {

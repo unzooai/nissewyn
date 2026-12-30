@@ -60,7 +60,7 @@ import {
   type DevTidy,
 } from "./lib/dev-work";
 import { NewProjectFields, plainNewProject, startNewProject } from "./new-project";
-import { ModePicker } from "./work-mode";
+import { AccessPicker, ModePicker } from "./work-mode";
 import { MarkdownView } from "./markdown-view";
 import type { DevAgent } from "./lib/dev-platform";
 import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
@@ -821,7 +821,10 @@ function Talk({
         </button>
       </form>
       <span className="plugins-hint">
-        {simple ? t("它做好了会先给你看，你点头才放进文件夹。") : t("它在单独的副本里读代码、改代码，记得前面说过的；改动由你决定什么时候交出去。也可以问「现在进展怎样」，或者说「先做登录那个」。")}
+        {simple
+          ? items.some((item) => item.full) && !project.has_remote
+            ? t("你给了完全权限：它改完自己检查，通过了就直接放进你的文件夹。")
+            : t("它做好了会先给你看，你点头才放进文件夹。") : t("它在单独的副本里读代码、改代码，记得前面说过的；改动由你决定什么时候交出去。也可以问「现在进展怎样」，或者说「先做登录那个」。")}
       </span>
     </section>
   );
@@ -1510,6 +1513,7 @@ function ProjectSettings({
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
   const [mode, setMode] = useState(() => modeOf(project, fresh));
+  const [access, setAccess] = useState(project.access ?? "");
 
   useEffect(() => {
     if (!project.repo || !connected) return;
@@ -1541,6 +1545,7 @@ function ProjectSettings({
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
+          access,
           lang: locale(),
         }),
       t("设置已保存"),
@@ -1632,7 +1637,8 @@ function ProjectSettings({
           ) : null}
           <div className="plugins-setting">
             <ModePicker value={mode} onChange={setMode} />
-            <span className="plugins-hint">{t("哪些操作要先问你，在「设置 › 智能体 › 自主程度」里选。密钥和花钱不会替你决定。")}</span>
+            <AccessPicker value={access} onChange={setAccess} />
+            <span className="plugins-hint">{t("密钥和花钱不会替你决定，给了完全权限也一样。")}</span>
           </div>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("从哪个分支开始改")}</span>

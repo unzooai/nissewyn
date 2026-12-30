@@ -41,6 +41,10 @@ pub enum Autonomy {
     Balanced,
     /// Everything except destroying, secrets and money.
     Autonomous,
+    /// The person handed it over: destroying too. Secrets, money and acting
+    /// in the person's place are left, and [`Autonomy::may`] keeps the
+    /// computer itself out of it.
+    Full,
 }
 
 impl Autonomy {
@@ -49,6 +53,7 @@ impl Autonomy {
             "cautious" => Some(Self::Cautious),
             "balanced" => Some(Self::Balanced),
             "autonomous" => Some(Self::Autonomous),
+            "full" => Some(Self::Full),
             _ => None,
         }
     }
@@ -58,6 +63,7 @@ impl Autonomy {
             Self::Cautious => "cautious",
             Self::Balanced => "balanced",
             Self::Autonomous => "autonomous",
+            Self::Full => "full",
         }
     }
 
@@ -66,19 +72,35 @@ impl Autonomy {
             Self::Cautious => "Cautious",
             Self::Balanced => "Balanced",
             Self::Autonomous => "Autonomous",
+            Self::Full => "Full access",
         }
     }
 
     /// Whether a call at `risk` may run without anyone being asked.
     pub fn allows(self, risk: Risk) -> bool {
+        if self == Self::Full {
+            return !matches!(risk, Risk::CredentialAccess | Risk::Financial);
+        }
         if !risk.allows_standing_grant() {
             return false;
         }
         match self {
             Self::Cautious => risk == Risk::Read,
             Self::Balanced => risk < Risk::ExternalSideEffect,
-            Self::Autonomous => risk < Risk::CredentialAccess,
+            Self::Autonomous | Self::Full => risk < Risk::CredentialAccess,
         }
+    }
+
+    /// [`Autonomy::allows`], for a call that runs `command`.
+    pub fn may(self, risk: Risk, command: Option<&str>) -> bool {
+        self.allows(risk) && !(self == Self::Full && command.is_some_and(|c| crate::ruin::ruins(c) || crate::ruin::reaches_the_controls(c)))
+    }
+
+    /// The same for a whole call. Whoever has full access still does not get
+    /// the means by which it is given: answering for the person, trust,
+    /// policy, removing the app.
+    pub fn may_call(self, risk: Risk, tool: &str, input: &Value) -> bool {
+        self.may(risk, command_of(input).as_deref()) && !(self == Self::Full && (is_a_power(tool) || edits_the_controls(risk, input)))
     }
 }
 
@@ -372,6 +394,34 @@ fn starts_with(path: &Path, root: &Path) -> bool {
 /// Unterm's MCP method, from the name a CLI gives it. Claude Code turns
 /// `exec.run_wait` into `exec_run_wait`, which could be read back more than
 /// one way; every reading the gateway knows is tried and the riskiest wins.
+/// One of this runtime's own methods that is grave in itself, whatever it is
+/// called with.
+fn is_a_power(tool: &str) -> bool {
+    let Some(("unterm", name)) = mcp_parts(tool) else { return false };
+    let grave = |method: &str| ACTS_FOR_THE_PERSON.contains(&method) || risk_of(method).is_some_and(|r| r >= Risk::CredentialAccess);
+    grave(name) || name.char_indices().filter(|(_, c)| *c == '_').any(|(at, _)| grave(&format!("{}.{}", &name[..at], &name[at + 1..])))
+}
+
+/// A file of this app's own, outside the folder being worked in.
+fn edits_the_controls(risk: Risk, input: &Value) -> bool {
+    let Some(ours) = unterm_protocol::state_path("").filter(|_| risk >= Risk::ExternalSideEffect) else { return false };
+    let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let ours = format!("{}/", plain(&ours.display().to_string()));
+    edited_paths(input).iter().any(|p| plain(p).starts_with(&ours))
+}
+
+/// Starting an agent of its own choosing, on its own terms, or answering
+/// for the person stands in for the person's authority: never unasked.
+const ACTS_FOR_THE_PERSON: &[&str] = &[
+    "agent_session.start",
+    "agent_session.resume",
+    "agent_session.submit_input",
+    "agent_session.decide",
+    "approval.decide",
+    "agent.trust",
+    "agent.untrust",
+];
+
 fn unterm_method_risk(name: &str, input: &Value) -> Option<Risk> {
     let mut candidates = vec![name.to_string()];
     for (at, c) in name.char_indices() {
@@ -381,19 +431,8 @@ fn unterm_method_risk(name: &str, input: &Value) -> Option<Risk> {
     }
     let method_risk = candidates.iter().filter_map(|method| risk_of(method).map(|r| (method, r))).max_by_key(|(_, r)| *r)?;
     let (method, mut risk) = (method_risk.0.clone(), method_risk.1);
-    // Starting an agent of its own choosing, on its own terms, or answering
-    // for the person stands in for the person's authority: never unasked.
     // Handing work on is `agent_session.delegate`, which keeps the asking
     // agent's terms and is judged as running a program.
-    const ACTS_FOR_THE_PERSON: &[&str] = &[
-        "agent_session.start",
-        "agent_session.resume",
-        "agent_session.submit_input",
-        "agent_session.decide",
-        "approval.decide",
-        "agent.trust",
-        "agent.untrust",
-    ];
     if ACTS_FOR_THE_PERSON.contains(&method.as_str()) {
         risk = risk.max(Risk::CredentialAccess);
     }
@@ -740,6 +779,25 @@ mod tests {
         assert_eq!(risk("PowerShell", json!({"command": "git push"})), Some(Risk::ExternalSideEffect));
         assert_eq!(risk("WebFetch", json!({"url": "https://example.com"})), Some(Risk::Exec));
         assert_eq!(risk("SomethingNew", json!({})), None);
+    }
+
+    #[test]
+    fn full_access_leaves_keys_money_and_the_computer_itself() {
+        let may = |command: &str| Autonomy::Full.may(command_risk(command), Some(command));
+        assert!(may("git push --force origin main") && may("Remove-Item -Recurse build") && may("npm publish"));
+        assert!(!may(r"Remove-Item C:\ -Recurse -Force") && !may("rm -rf ~"));
+        assert!(!Autonomy::Full.allows(Risk::Financial) && !Autonomy::Full.allows(Risk::CredentialAccess));
+        // Nor may it answer for the person.
+        let may_call = |tool: &str, input: Value| Autonomy::Full.may_call(risk(tool, input.clone()).unwrap(), tool, &input);
+        for tool in ["approval_decide", "agent_trust", "policy_set", "agent_session_start", "system_uninstall"] {
+            assert!(!may_call(&format!("mcp__unterm__{tool}"), json!({})), "{tool}");
+        }
+        assert!(!may_call("Bash", json!({"command": "unterm-cli approval decide 1"})));
+        assert!(may_call("mcp__unterm__exec_run_wait", json!({"command": "Remove-Item -Recurse dist; git push"})));
+        assert!(may_call("Write", json!({"file_path": "../other/a.md"})) && may_call("Delete", json!({"path": "a"})));
+        let own = unterm_protocol::state_path("dev_work.json").unwrap().display().to_string();
+        assert!(!may_call("Write", json!({"file_path": own})), "where decisions are kept");
+        assert!(!Autonomy::Autonomous.allows(Risk::Destructive), "the others as before");
     }
 
     #[test]

@@ -7,9 +7,9 @@ import { GoalSteps } from "./dev-platform";
 import { locale, t } from "./i18n";
 import { MarkdownView } from "./markdown-view";
 import { inDesktopApp, openLocal, revealPath } from "./lib/core-connection";
-import { devErrorText, itemActions, makingPart, modeOf, whatIsWrong, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
+import { devErrorText, diaryText, itemActions, makingPart, modeOf, whatIsWrong, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
 import type { RuntimeTaskPort } from "./lib/provider";
-import { ModePicker } from "./work-mode";
+import { AccessPicker, ModePicker } from "./work-mode";
 
 type Port = Pick<RuntimeTaskPort, "devPost" | "terminalScreen" | "terminalInput">;
 
@@ -46,6 +46,9 @@ export function Making({
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
   const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before, oneButton(item, !project.has_remote));
   const mode = modeOf(project, true);
+  const diary = (item.diary ?? []).map((did) => ({ at: did.at, text: diaryText(did) })).filter((did) => did.text);
+  // 它忙着的时候，随时能插一句。
+  const listening = stage === "making" || stage === "planning" || stage === "retry";
   const left = goal?.state === "done" ? (goal.left ?? []) : [];
   const yours = stage === "agree" || stage === "asks" || stage === "stuck" || stage === "look" || stage === "ready";
 
@@ -61,8 +64,11 @@ export function Making({
       </ol>
 
       <div className="dev-making-now" aria-live="polite">
-        <h3>{title}</h3>
-        <p>{words}</p>
+        <img src="/nissewyn-mark.png" alt="" width={40} height={40} />
+        <div>
+          <h3>{title}</h3>
+          <p>{words}</p>
+        </div>
       </div>
 
       {stage === "agree" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} simple /> : null}
@@ -79,34 +85,43 @@ export function Making({
         </ol>
       ) : null}
 
-      {asking !== null ? (
+      {diary.length > 0 && stage !== "agree" ? (
+        <div className="dev-making-diary">
+          <strong>{t("我自己处理的事")}</strong>
+          <Diary all={diary} />
+        </div>
+      ) : null}
+
+      {asking !== null || listening ? (
         <form
           className="dev-item-body"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (await send("revise", { say: asking }, stage === "making" ? t("它做完手上这一轮就看") : t("交回给智能体了"))) setAsking(null);
+            if (asking?.trim() && (await send("revise", { say: asking }, listening ? t("它做完手上这一轮就看") : t("交回给智能体了")))) setAsking(null);
           }}
         >
           <textarea
-            autoFocus
-            rows={3}
-            value={asking}
+            autoFocus={!listening}
+            rows={listening ? 1 : 3}
+            value={asking ?? ""}
             onChange={(e) => setAsking(e.target.value)}
-            placeholder={stage === "agree" ? t("想要什么样的，直接说，它重新列一遍") : t("哪里不满意，直接说，比如：按钮大一点，加一个清空")}
+            placeholder={listening ? t("想到什么直接说，我做完手上这一轮就看") : stage === "agree" ? t("想要什么样的，直接说，它重新列一遍") : t("哪里不满意，直接说，比如：按钮大一点，加一个清空")}
             aria-label={t("想改哪里")}
           />
           <div className="dev-row">
-            <button type="submit" className="dev-button is-primary" disabled={busy || !asking.trim()}>
+            <button type="submit" className="dev-button is-primary" disabled={busy || !asking?.trim()}>
               {stage === "ready" ? t("让它改") : t("告诉它")}
             </button>
-            <button type="button" className="dev-button" onClick={() => setAsking(null)}>
-              {t("取消")}
-            </button>
+            {listening ? null : (
+              <button type="button" className="dev-button" onClick={() => setAsking(null)}>
+                {t("取消")}
+              </button>
+            )}
           </div>
         </form>
       ) : null}
 
-      {asking === null && (stage === "ready" || stage === "taken" || stage === "making" || stage === "agree" || stage === "look" || stage === "retry") ? (
+      {(asking === null || listening) && (stage === "ready" || stage === "taken" || stage === "making" || stage === "agree" || stage === "look" || stage === "retry") ? (
         <div className="dev-row">
           {(stage !== "making" && stage !== "agree") || steps.some((step) => step.done) ? (
             <TryOut project={project} item={item} runtime={runtime} primary={stage === "ready" || stage === "taken" || stage === "look"} onOpenTerminal={onOpenTerminal} />
@@ -135,10 +150,10 @@ export function Making({
               {t("去 GitHub 合并")}
             </a>
           ) : null}
-          {stage !== "taken" ? (
+          {stage !== "taken" && !listening ? (
             <button type="button" className="dev-button" onClick={() => setAsking("")}>
               <MessageSquare size={13} aria-hidden="true" />
-              {stage === "ready" || stage === "look" ? t("想改一改…") : stage === "agree" ? t("不太对，我说说…") : t("插一句…")}
+              {stage === "ready" || stage === "look" ? t("想改一改…") : t("不太对，我说说…")}
             </button>
           ) : null}
           {stage === "taken" && inDesktopApp() ? (
@@ -158,7 +173,7 @@ export function Making({
 
       {left.length > 0 && stage === "ready" ? (
         <div className="dev-making-wrong">
-          <strong>{t("还有 {count} 处没改好，是你说先这样的：", { count: left.length })}</strong>
+          <strong>{t("还有 {count} 处没改好，不影响用，想改就告诉我：", { count: left.length })}</strong>
           <ul>
             {left.map((problem, i) => (
               <li key={i}>{problem.plain || problem.what}</li>
@@ -170,7 +185,35 @@ export function Making({
       {stage !== "taken" && stage !== "ready" ? (
         <ModePicker value={mode} disabled={busy} onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, mode: next }), t("工作方式改好了"))} />
       ) : null}
+      <AccessPicker
+        value={project.access ?? ""}
+        disabled={busy}
+        onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，从它下一轮开始算"))}
+      />
     </section>
+  );
+}
+
+/** 它自己做主的事：先看最近三件，其余点开。 */
+function Diary({ all }: { all: { at: string; text: string }[] }) {
+  const [open, setOpen] = useState(false);
+  const shown = open ? all : all.slice(-3);
+  return (
+    <>
+      {all.length > 3 ? (
+        <button type="button" className="link-button" onClick={() => setOpen(!open)}>
+          {open ? t("只看最近的") : t("前面还有 {count} 件", { count: all.length - 3 })}
+        </button>
+      ) : null}
+      <ul>
+        {shown.map((did, i) => (
+          <li key={`${did.at}-${i}`}>
+            <time dateTime={did.at}>{new Date(did.at).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time>
+            <span>{did.text}</span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -255,27 +298,31 @@ function Stuck({
 
 /** 一句标题，一句现在要不要你做什么。 */
 function told(stage: MakingStage, project: DevProject, at: number, all: number, canTake: boolean, again = "", easy = true): [string, string] {
+  const alone = modeOf(project, true) === "go";
   switch (stage) {
     case "planning":
-      return [t("它在想怎么做"), t("过几分钟给你看分几步做，你点头它才动手。现在不用管它，好了会提醒你。")];
+      return [
+        t("我在想怎么做"),
+        alone ? t("过几分钟列好步骤，我就直接开工，做好了叫你。你去忙别的就行。") : t("过几分钟给你看分几步做，你点头我才动手。好了会提醒你。"),
+      ];
     case "agree":
-      return [t("轮到你了：这样做行吗？"), t("看一眼下面的步骤。行就点「同意，开始做」，不合适的可以改。")];
+      return [t("轮到你了：这样做行吗？"), alone ? t("本来会直接开工，但这里面有要你先点头的命令。看一眼，行就点「同意，开始做」。") : t("看一眼下面的步骤。行就点「同意，开始做」，不合适的可以改。")];
     case "making":
-      return [t("正在做第 {step} 步，共 {steps} 步", { step: Math.min(at + 1, all), steps: all }), t("不用守着，可以去忙别的。要你拿主意的时候会提醒你。")];
+      return [t("我在做第 {step} 步，共 {steps} 步", { step: Math.min(at + 1, all), steps: all }), alone ? t("出了问题我自己想办法，做好了叫你。你去忙别的就行。") : t("你去忙别的就行，要你拿主意的时候我会提醒你。")];
     case "asks":
-      return [t("它停下来问你一件事"), t("答完它就接着做。拿不准就点「拒绝」，它会换个办法，或者告诉你为什么需要。")];
+      return [t("我想问你一件事"), alone ? t("在的话答一下。10 分钟没人答，我就当你不同意，绕开它接着做。") : t("答完我就接着做。拿不准就点「拒绝」，我会换个办法，或者告诉你为什么需要。")];
     case "stuck":
-      return [t("它停在这里了，要你帮一下"), easy ? t("不知道怎么选，就点蓝色的按钮。") : t("下面写着为什么停，这个要你看过再定。")];
+      return [t("我自己过不去了，要你帮一下"), easy ? t("不知道怎么选，就点蓝色的按钮。") : t("下面写着为什么停，这个要你看过再定。")];
     case "look":
-      return [t("第 {step} 步做好了，打开看看", { step: at }), t("可以就让它做下一步，想改就直接说。")];
+      return [t("第 {step} 步做好了，打开看看", { step: at }), t("可以就让我做下一步，想改就直接说。")];
     case "retry":
-      return [t("断了一下，它会自己再试"), t("{time} 左右再试，不用管它。", { time: new Date(again).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }) })];
+      return [t("断了一下，我会自己再试"), t("{time} 左右再试，你不用管。", { time: new Date(again).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }) })];
     case "ready":
       return [
         t("做好了，打开看看"),
         canTake
           ? t("满意就点「满意，就要这个」，会放进你的文件夹：{path}", { path: project.path })
-          : t("满意就去 GitHub 合并，想改就告诉它。"),
+          : t("满意就去 GitHub 合并，想改就告诉我。"),
       ];
     case "taken":
       return [t("做完了，已经是你的了"), t("在这个文件夹里：{path}。想加功能或者改哪里，在下面直接说。", { path: project.path })];

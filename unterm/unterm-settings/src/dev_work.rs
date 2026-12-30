@@ -42,6 +42,7 @@ use unterm_mcp::handler::McpHandler;
 use super::console_tasks::{self, DevTask, Schedule};
 use super::server::Response;
 
+mod alone;
 mod bounds;
 mod check;
 mod checklist;
@@ -55,6 +56,7 @@ mod live;
 mod mode;
 mod profile;
 mod release;
+mod removals;
 mod review;
 mod talk;
 mod tidy;
@@ -170,6 +172,10 @@ pub struct Project {
     /// go | step | usual: when it stops for the person; see [`mode`].
     #[serde(default)]
     pub mode: String,
+    /// full | ask; empty: as the person has it for everything. See
+    /// [`alone::full`].
+    #[serde(default)]
+    pub access: String,
     /// The repository's own commit hooks are run.
     #[serde(default = "yes")]
     pub hooks: bool,
@@ -392,6 +398,21 @@ pub struct Item {
     pub failures: u32,
     #[serde(default)]
     pub goal: Option<goal::Goal>,
+    /// What it did by itself, for the person to read.
+    #[serde(default)]
+    pub diary: Vec<alone::Did>,
+    /// Who takes it over when it starts next; empty: whoever has it.
+    #[serde(default)]
+    pub hand_to: String,
+    /// Who was given this step anew by itself.
+    #[serde(default)]
+    pub tried: Vec<String>,
+    /// A question of this step went unanswered.
+    #[serde(default)]
+    pub unanswered: bool,
+    /// How often it waited for a subscription to be usable again.
+    #[serde(default)]
+    pub waited: u32,
 }
 
 impl Item {
@@ -879,6 +900,9 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(v) = one_of("mode", mode::NAMES)? {
         project.mode = v;
+    }
+    if let Some(v) = one_of("access", &["", "full", "ask"])? {
+        project.access = v;
     }
     if let Some(v) = one_of("review", &["", "on"])? {
         project.review = v;
@@ -1632,6 +1656,7 @@ fn read_reports(handler: &McpHandler, id: &str) -> Result<()> {
         workdir: dir.display().to_string(),
         text_only: true,
         agent: who::choose(&book, project, who::Role::Reader),
+        full: false,
     };
     match console_tasks::run_dev(handler, task, false) {
         Ok(run) if run["state"] != "failed" => change(|b| {
@@ -1849,6 +1874,17 @@ In your last reply, say in {language} what you changed, why, and how you checked
     )
 }
 
+/// For an agent that kept nothing of the conversation: what it is about, what
+/// it did last, and only then what is wanted now.
+fn told_again(first: &str, item: &Item) -> String {
+    let did = if item.reply.is_empty() { String::new() } else { format!("\n\nWhat you said at the end of it:\n{}", clip(&item.reply, 3_000)) };
+    format!(
+        "{first}\n\nYou worked on this before and do not remember it. What you did is in your folder: look at it first (`git status`, `git diff`), \
+keep what is right, and go on from there; do not begin anew.{did}\n\nWhat is wanted now:\n{}",
+        item.say
+    )
+}
+
 /// Give a started item its copy and its agent.
 fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     let failed = check::trouble;
@@ -1879,10 +1915,13 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     // The one that began it goes on with it, as long as it can.
     let chosen = who::choose(&book, &project, who::Role::Coder);
     let agent = if item.by.is_empty() || item.by != chosen && project.agent.is_empty() && item.reply.is_empty() { chosen.clone() } else { item.by.clone() };
-    let (agent, handed_on) = if agent != chosen && who::choose(&book, &Project { agent: agent.clone(), ..project.clone() }, who::Role::Coder) != agent { (chosen, true) } else { (agent, false) };
+    let (agent, handed_on) = if who::can_write(&book, &item.hand_to) {
+        (item.hand_to.clone(), true)
+    } else if agent != chosen && who::choose(&book, &Project { agent: agent.clone(), ..project.clone() }, who::Role::Coder) != agent { (chosen, true) } else { (agent, false) };
     // One that never got a word in has no conversation to go on with, nor
     // has one that takes it over.
-    let follow_up = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let asked_more = !fresh && !handed_on && !item.say.is_empty() && !(item.talk && item.reply.is_empty());
+    let follow_up = asked_more && console_tasks::remembers(&item_task(id), &agent);
     let profile = profile::load(&project.id);
     let rules = guides::for_project(&project, &profile);
     let first = || match &item.goal {
@@ -1896,14 +1935,20 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         (false, true) => first(),
         (false, false) => format!("{}\n\nAlso:\n{}", first(), item.say),
     };
-    let prompt = if handed_on {
+    let prompt = if asked_more && !follow_up {
+        told_again(&first(), &item)
+    } else if handed_on {
         let trouble = trace::last_trouble(id).map(|t| format!("\n\nWhat went wrong last:\n{t}")).unwrap_or_default();
         format!("{prompt}\n\nAnother agent began this and could not go on. What it did is in your folder: look at it first (`git status`, `git diff`), keep what is right, and finish it.{trouble}")
     } else {
         prompt
     };
     trace::begin(&item, &agent, &prompt);
-    update_item(id, |i| i.by = agent.clone()).map_err(failed("start"))?;
+    update_item(id, |i| {
+        i.by = agent.clone();
+        i.hand_to.clear();
+    })
+    .map_err(failed("start"))?;
     let task = DevTask {
         id: item_task(id),
         title: item.title.clone(),
@@ -1911,6 +1956,7 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         workdir: item.worktree.clone(),
         text_only: false,
         agent,
+        full: alone::full(&project, &item),
     };
     let run = console_tasks::run_dev(handler, task, follow_up).map_err(failed("start"))?;
     if run["state"] == "failed" {
@@ -1986,7 +2032,8 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
     change(|b| {
         let project = b.project(&item.project).ok().cloned();
         let back_off = project.as_ref().and_then(|p| p.backoff_hours).unwrap_or(6);
-        let steady = project.is_some_and(|p| mode::steady(&p, item));
+        let steady = project.as_ref().is_some_and(|p| mode::steady(p, item));
+        let goes_on = project.is_some_and(|p| alone::goes_on(&p, item));
         let i = b.item_mut(&item.id)?;
         if i.status != "working" {
             return Ok(());
@@ -2016,6 +2063,7 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
                 i.attempts = 0;
                 if steady {
                     i.failures = 0;
+                    i.waited = 0;
                 }
                 (if i.talk { "talking" } else { "checking" }.into(), None)
             }
@@ -2024,7 +2072,11 @@ fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()>
             _ => ("failed".into(), Some(note("agent", error))),
         };
         i.not_before.clear();
-        if i.status == "failed" && steady && ended != "cancelled" {
+        let on = i.status == "failed" && ended == "failed" && goes_on;
+        let words = i.error.as_ref().map(|e| e.detail.clone()).unwrap_or_default();
+        if on && alone::when_it_is_back(i, &words) {
+            // Nobody's mistake, and it passes.
+        } else if i.status == "failed" && steady && ended != "cancelled" {
             // A line that dropped, a service that was busy: soon again.
             i.failures += 1;
             if let Some(minutes) = mode::wait_after(i.failures) {
@@ -2106,7 +2158,7 @@ fn tracked(dir: &Path, paths: &[String]) -> bool {
 
 fn turn_down_first_deletions(book: &Book) {
     static TURNED_DOWN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let working: Vec<&Item> = book.items.iter().filter(|i| i.status == "working" && !i.talk).collect();
+    let working: Vec<&Item> = book.items.iter().filter(|i| i.status == "working" && !i.talk && !book.project(&i.project).is_ok_and(|p| alone::goes_on(p, i))).collect();
     if working.is_empty() {
         return;
     }
@@ -2124,6 +2176,13 @@ fn turn_down_first_deletions(book: &Book) {
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     let book = read()?;
     turn_down_first_deletions(&book);
+    removals::point_to_the_list(&book);
+    for item in book.items.iter().filter(|i| i.status == "working" && i.goal.is_some()) {
+        if let Ok(project) = book.project(&item.project) {
+            removals::clear_up(project, item);
+        }
+    }
+    alone::answer_for_nobody(&book);
     if book.projects.is_empty() || super::run_settings().held {
         return Ok(());
     }
@@ -2173,6 +2232,9 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     // Before the turns are looked at: one stopped here did not fail.
     if let Err(e) = bounds::keep_time(&book) {
         log::warn!("dev work: keeping time: {e:#}");
+    }
+    if let Err(e) = alone::carry_on(&read()?) {
+        log::warn!("dev work: going on: {e:#}");
     }
     let book = read()?;
     for item in &book.items {
@@ -2360,7 +2422,7 @@ pub fn start(handler: Arc<McpHandler>) {
 pub fn has_work() -> bool {
     read().is_ok_and(|b| {
         b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || !p.reading.is_empty())
-            || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking"))
+            || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking") || !i.not_before.is_empty() && i.status == "failed" || alone::will_go_on(&b, i))
             || b.talk.iter().any(talk::Said::unanswered)
             || b.findings.iter().any(tidy::under_way)
     })
@@ -2393,6 +2455,8 @@ fn act(body: &Value) -> Result<()> {
             item.failures = 0;
             item.tokens = 0;
             item.worked = 0;
+            item.waited = 0;
+            item.tried.clear();
             if let Some(goal) = &mut item.goal {
                 goal.rounds = 0;
             }
@@ -2669,6 +2733,8 @@ fn view() -> Result<Value> {
         .map(|i| {
             let mut v = json!(i);
             v["task"] = json!(item_task(&i.id));
+            v["goes_on"] = json!(alone::will_go_on(&book, i));
+            v["full"] = json!(book.project(&i.project).is_ok_and(|p| alone::full(p, i)));
             v["check"] = tidy::of_item(&book.findings, i);
             v["sources"] = i
                 .sources
@@ -2904,7 +2970,7 @@ pub(crate) fn waiting() -> Vec<Value> {
     let Ok(book) = read() else { return vec![] };
     let mut out = Vec::new();
     let name = |id: &str| book.projects.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
-    for i in book.items.iter().filter(|i| i.status == "held") {
+    for i in book.items.iter().filter(|i| i.status == "held" && !alone::will_go_on(&book, i)) {
         let what = if i.goal.as_ref().is_some_and(|g| g.state == "proposed") { "plan" } else { "held" };
         let codes: Vec<&str> = i.holds.iter().map(|h| h.code.as_str()).collect();
         // Nobody says yes to a plan they cannot read, commands included.
@@ -3017,6 +3083,15 @@ mod tests {
     fn after(id: &str) -> Item {
         check::check_and_push(None, id).unwrap();
         read().unwrap().item(id).unwrap().clone()
+    }
+
+    #[test]
+    fn who_forgot_the_conversation_is_told_all_of_it() {
+        let (_env, _dir) = isolated();
+        assert!(!console_tasks::remembers("dev-item-none", "agy"));
+        let told = told_again("Do step 1 of 2: add.mjs", &Item { say: "test: failed".into(), reply: "I wrote add".into(), ..Item::default() });
+        let at = |words: &str| told.find(words).unwrap_or_else(|| panic!("{words}: {told}"));
+        assert!(at("Do step 1") < at("do not begin anew") && at("do not begin anew") < at("I wrote add") && at("I wrote add") < at("test: failed"));
     }
 
     #[test]
