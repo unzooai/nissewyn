@@ -2261,6 +2261,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
         }
         release::step(&book, project);
         online::step(&book, project);
+        growth::step(&book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
             log::warn!("dev work: answering for {}: {e:#}", project.name);
         }

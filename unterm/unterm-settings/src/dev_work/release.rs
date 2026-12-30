@@ -643,6 +643,11 @@ pub(super) fn publish(id: &str, body: &Value) -> Result<()> {
     } else {
         ended(id)?;
     }
+    // After the steps have begun: the look waits for them. It is out either
+    // way.
+    if let Err(e) = growth::came_out(&project.id) {
+        log::warn!("dev work: looking at the links after the release: {e:#}");
+    }
     Ok(())
 }
 
@@ -794,8 +799,27 @@ pub(super) fn step(book: &Book, project: &Project) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{isolated, repositories, sh};
+    use super::super::tests::{github_says, isolated, repositories, sh};
     use super::*;
+
+    #[test]
+    fn once_it_is_public_the_links_are_looked_at() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        std::env::set_var("UNTERM_TEST_CONNECTOR_KEY", "k");
+        let id = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        change(|b| {
+            b.project_mut(&id)?.repo = Some("a/b".into());
+            Ok(())
+        })
+        .unwrap();
+        save(&id, &mut Release { version: "1.1.0".into(), state: "draft".into(), github_id: 5, ..Release::default() }).unwrap();
+        let _server = github_says(vec![("/repos/a/b/releases/5", json!({"html_url": "https://github.com/a/b/releases/5"}))]);
+        assert!(publish(&id, &json!({"confirm": "1.0.0"})).is_err());
+        assert!(!growth::load(&id).came_out, "it is not out");
+        publish(&id, &json!({"confirm": "1.1.0"})).unwrap();
+        assert!(growth::load(&id).came_out);
+    }
 
     fn v(file: &str, how: &str, at: &str) -> Version {
         Version { file: file.into(), how: how.into(), at: at.into() }
