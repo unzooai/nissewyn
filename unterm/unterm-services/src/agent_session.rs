@@ -236,8 +236,8 @@ struct Live {
     cwd: Option<String>,
     /// A governed session's grant, revoked when it closes.
     grant: Option<String>,
-    /// How much it answers on its own, for a helper it hands work to.
-    autonomy: Option<crate::tool_risk::Autonomy>,
+    /// How much it answers on its own, as the person has it now.
+    terms: Arc<Mutex<Terms>>,
     /// Set once the CLI has asked to write to a terminal without saying
     /// what: from then on Unterm's terminal judges its commands.
     terminal_judges: Arc<AtomicBool>,
@@ -246,6 +246,14 @@ struct Live {
     commits: Arc<Mutex<Commits>>,
     /// What the person has said in this session, oldest first.
     person: Arc<Mutex<Vec<String>>>,
+}
+
+/// What the person lets a session do without them. Theirs to change while it
+/// works: see [`change_terms`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Terms {
+    autonomy: Option<crate::tool_risk::Autonomy>,
+    unattended: bool,
 }
 
 /// Sending steps of one session: asked (by request id) and done (by what
@@ -731,6 +739,7 @@ fn start_with(
         said.push(words.to_string());
     }
     let person = Arc::new(Mutex::new(said));
+    let terms = Arc::new(Mutex::new(Terms { autonomy, unattended: context.unattended }));
     let review_base = command.clone();
     let turn = TurnTracker::default();
     let tap: Option<runtime::Tap> = host.as_ref().map(|host| {
@@ -787,6 +796,7 @@ fn start_with(
             let watch = running.external_id_watch();
             let commits = Arc::clone(&commits);
             let person = Arc::clone(&person);
+            let terms = Arc::clone(&terms);
             let mut page = crate::consequence::PageMemory::default();
             let mut recent = String::new();
             let mut resume_written: Option<String> = None;
@@ -813,6 +823,7 @@ fn start_with(
                         if resume_written.as_deref() != Some(external.as_str()) {
                             let record = ResumeRecord {
                                 external_id: external.clone(),
+                                autonomy: terms.lock().unwrap().autonomy,
                                 written_at: chrono::Utc::now().to_rfc3339(),
                                 ..base.clone()
                             };
@@ -847,6 +858,11 @@ fn start_with(
                     let mut asked_risk = None;
                     let mut left_to_terminal = None;
                     let mut skipped = None;
+                    // Held until the question is judged and published: a
+                    // change of terms comes wholly before it or finds it
+                    // pending, never in between.
+                    let held = terms.lock().unwrap();
+                    let Terms { autonomy, unattended } = *held;
                     if let BrainEvent::PermissionRequested { request_id, tool, input, .. } = &event {
                         let mut risk = crate::tool_risk::classify(tool, input, cwd.as_deref());
                         // A step that sends, pays or deletes is judged by
@@ -915,7 +931,7 @@ fn start_with(
                             // the first one may already have gone out.
                             if level.may_call(risk, tool, input) && !repeat && reaches_out.is_none() {
                                 judged = Some((request_id.clone(), host.clone(), risk, input.clone()));
-                            } else if context.unattended {
+                            } else if unattended {
                                 // Money and secrets are nobody's to decide
                                 // but the person's; a send or a deletion
                                 // they asked for in so many words may go.
@@ -940,7 +956,7 @@ fn start_with(
                                     review_job = Some((request_id.clone(), json!({"tool": tool, "input": input}).to_string()));
                                 }
                             }
-                        } else if let (Some(host), true) = (&host, context.unattended) {
+                        } else if let (Some(host), true) = (&host, unattended) {
                             // A tool nobody here knows.
                             skipped = Some((request_id.clone(), host.clone(), SKIPPED_UNATTENDED, input.clone()));
                         } else {
@@ -978,6 +994,7 @@ fn start_with(
                     }
                     turn.stamp(&event, &mut described);
                     push(&events, &context, &id, described);
+                    drop(held);
                     if let Some((request_id, call)) = review_job {
                         let case = crate::reviewer::Case {
                             person: person.lock().unwrap().clone(),
@@ -985,7 +1002,7 @@ fn start_with(
                             call,
                             evidence: recent.clone(),
                         };
-                        spawn_review(id.clone(), request_id, case, review_base.clone(), adapter_id, Arc::clone(&events), context.clone());
+                        spawn_review(id.clone(), request_id, case, review_base.clone(), adapter_id, Arc::clone(&events), context.clone(), Arc::clone(&terms));
                     }
                     if let Some((request_id, host, risk, input)) = judged {
                         commits.lock().unwrap().allowed(&request_id);
@@ -1015,7 +1032,7 @@ fn start_with(
                         push(&events, &context, &id, resolved);
                     }
                     if let Some((request_id, host, input)) = redirected {
-                        let answer = if context.unattended { DECIDE_YOURSELF } else { ASK_IN_REPLY };
+                        let answer = if unattended { DECIDE_YOURSELF } else { ASK_IN_REPLY };
                         let decision = Decision::Deny { message: answer.to_string(), interrupt: false };
                         for line in host.permission_reply(&request_id, &decision, &input) {
                             let _ = writer.write_line(&line);
@@ -1083,7 +1100,7 @@ fn start_with(
             turn,
             cwd: cwd.map(str::to_string),
             grant,
-            autonomy,
+            terms,
             terminal_judges,
             commits,
             person,
@@ -1111,6 +1128,7 @@ fn spawn_review(
     adapter: &'static str,
     events: Arc<Mutex<Vec<Value>>>,
     context: TaskContext,
+    terms: Arc<Mutex<Terms>>,
 ) {
     let _ = std::thread::Builder::new().name("agent-session-review".into()).spawn(move || {
         let outcome = crate::reviewer::command_for(&base, adapter)
@@ -1130,7 +1148,7 @@ fn spawn_review(
             Ok(review) => review.reason,
             Err(error) => format!("The reviewer could not run ({error}); please decide."),
         };
-        if context.unattended {
+        if terms.lock().unwrap().unattended {
             let _ = decide_as(&id, &request_id, false, Some(SKIPPED_UNATTENDED), false, "unattended", Some(&reason));
             return;
         }
@@ -1166,13 +1184,78 @@ pub struct Standing {
 pub fn standing(id: &str) -> Option<Standing> {
     let sessions = sessions().lock().unwrap();
     let live = sessions.get(id)?;
+    let terms = *live.terms.lock().unwrap();
     Some(Standing {
         cwd: live.cwd.clone(),
-        autonomy: live.autonomy,
+        autonomy: terms.autonomy,
         governed: live.grant.is_some(),
-        context: live.context.clone(),
+        context: TaskContext { unattended: terms.unattended, ..live.context.clone() },
         terminal_judges: live.terminal_judges.load(Ordering::SeqCst),
     })
+}
+
+/// The person changed what a run may do without them, while it works: every
+/// session of it (its helpers share its ids) goes on under the new terms from
+/// here, and what it is waiting on is judged again under them. Returns how
+/// many sessions changed.
+///
+/// Only for the app itself, on the person's word; no agent and no client can
+/// reach this. The other limits stay: what a level never allows, a step that
+/// already went out once, and what lies outside a space are not let through.
+pub fn change_terms(run_id: &str, autonomy: crate::tool_risk::Autonomy, unattended: bool) -> usize {
+    let next = Terms { autonomy: Some(autonomy), unattended };
+    let sessions = sessions().lock().unwrap();
+    let mut changed = 0;
+    for (id, live) in sessions.iter() {
+        if live.context.run_id.as_deref() != Some(run_id) || live.context.no_tools || live.host.is_none() {
+            continue;
+        }
+        let mut terms = live.terms.lock().unwrap();
+        if *terms == next {
+            continue;
+        }
+        *terms = next;
+        changed += 1;
+        // A conversation picked up later begins from here.
+        if let Ok(Some(record)) = resume_record(id) {
+            if let Err(error) = write_resume_record(&ResumeRecord { autonomy: next.autonomy, ..record }) {
+                log::warn!("session {id}: its new terms were not written down: {error:#}");
+            }
+        }
+        judge_again(id, live, autonomy, unattended);
+    }
+    changed
+}
+
+/// The questions a session is waiting on, under the terms it has now.
+fn judge_again(id: &str, live: &Live, level: crate::tool_risk::Autonomy, unattended: bool) {
+    let pending: Vec<(String, Value)> = live.pending.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (request_id, input) in pending {
+        let asked = live
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e["event"] == "approval.requested" && e["approval"]["request_id"] == request_id.as_str())
+            .map(|e| e["approval"].clone());
+        let Some(asked) = asked else { continue };
+        let risk: Option<unterm_gateway::Risk> = serde_json::from_value(asked["risk"].clone()).ok();
+        let tool = asked["tool_call"]["tool"].as_str().unwrap_or_default();
+        let repeat = asked["repeat"] == true;
+        let may = risk.is_some_and(|risk| level.may_call(risk, tool, &input)) && !repeat && asked["reaches_out"].is_null();
+        let settled = if may {
+            settle(id, live, &request_id, Decision::Allow, "autonomy", None)
+        } else if unattended && asked["review"]["state"] != "running" {
+            let why = if repeat { SKIPPED_REPEAT } else { SKIPPED_UNATTENDED };
+            settle(id, live, &request_id, Decision::Deny { message: why.to_string(), interrupt: false }, "unattended", None)
+        } else {
+            continue;
+        };
+        if let Err(error) = settled {
+            log::warn!("session {id}: {request_id} was not settled under its new terms: {error:#}");
+        }
+    }
 }
 
 /// One brain event as this surface's vocabulary.
@@ -1426,6 +1509,19 @@ fn decide_as(
     let live = sessions
         .get(id)
         .ok_or_else(|| anyhow!("no such session: {id}"))?;
+    let decision = if allow {
+        Decision::Allow
+    } else {
+        Decision::Deny {
+            message: message.unwrap_or("denied by the user").to_string(),
+            interrupt,
+        }
+    };
+    settle(id, live, request_id, decision, decided_by, reason)
+}
+
+/// Answer one waiting question of a live session, and put it on the record.
+fn settle(id: &str, live: &Live, request_id: &str, decision: Decision, decided_by: &str, reason: Option<&str>) -> Result<Value> {
     let host = live
         .host
         .as_ref()
@@ -1436,16 +1532,8 @@ fn decide_as(
         .unwrap()
         .remove(request_id)
         .ok_or_else(|| anyhow!("no pending approval {request_id} in session {id}: already answered, or never asked"))?;
-    let decision = if allow {
-        Decision::Allow
-    } else {
-        Decision::Deny {
-            message: message.unwrap_or("denied by the user").to_string(),
-            interrupt,
-        }
-    };
     write_lines(&live.running, host.permission_reply(request_id, &decision, &input))?;
-    if allow {
+    if matches!(decision, Decision::Allow) {
         live.commits.lock().unwrap().allowed(request_id);
     }
     let mut resolved = resolution(request_id, &decision, decided_by);
@@ -1510,7 +1598,7 @@ fn resolution(request_id: &str, decision: &Decision, decided_by: &str) -> Value 
 pub fn pending_requests() -> Vec<Value> {
     let sessions = sessions().lock().unwrap();
     let mut out: Vec<Value> = Vec::new();
-    for (id, live) in sessions.iter().filter(|(_, live)| !live.context.unattended) {
+    for (id, live) in sessions.iter().filter(|(_, live)| !live.terms.lock().unwrap().unattended) {
         let pending: Vec<String> = live.pending.lock().unwrap().keys().cloned().collect();
         if pending.is_empty() {
             continue;
@@ -1609,7 +1697,7 @@ pub fn close(id: &str) -> Result<Value> {
         turn,
         cwd: _,
         grant,
-        autonomy: _,
+        terms: _,
         terminal_judges: _,
         commits: _,
         person: _,
@@ -3010,6 +3098,82 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"i
         let second = resolved(&events, "r2").unwrap();
         assert_eq!(second["approval"]["decision"], "deny", "{second}");
         assert_eq!(second["approval"]["message"], SKIPPED_REPEAT);
+        close(&id).unwrap();
+    }
+
+    fn of_a_run(script: &str, run: &str, level: crate::tool_risk::Autonomy, unattended: bool) -> String {
+        start_with_autonomy(
+            &a_codex_like_agent(script),
+            None,
+            &[],
+            Some("tidy up"),
+            Some("claude"),
+            TaskContext { run_id: Some(run.into()), unattended, ..TaskContext::default() },
+            false,
+            level,
+        )
+        .unwrap()
+    }
+    fn answer_to(events: &[Value], request: &str) -> Option<Value> {
+        events.iter().find(|e| e["event"] == "approval.resolved" && e["approval"]["request_id"] == request).map(|e| e["approval"].clone())
+    }
+    fn asked_for(events: &[Value], request: &str) -> bool {
+        events.iter().any(|e| e["event"] == "approval.requested" && e["approval"]["request_id"] == request)
+    }
+
+    #[test]
+    fn full_access_given_while_it_waits_lets_it_go_on_at_once() {
+        use crate::tool_risk::Autonomy::*;
+        let _dir = isolate();
+        let id = of_a_run(SENDS_MAIL, "run-a", Balanced, false);
+        wait_for(&id, |e| asked_for(e, "r1"));
+        assert_eq!(pending_approvals(&id).unwrap(), ["r1"]);
+        assert_eq!(change_terms("run-b", Full, true), 0, "another run is not touched");
+        assert_eq!(change_terms("run-a", Balanced, false), 0);
+        assert_eq!(pending_approvals(&id).unwrap(), ["r1"]);
+        assert_eq!(change_terms("run-a", Full, true), 1);
+        let events = wait_for(&id, |e| said(e, "clicked"));
+        let first = answer_to(&events, "r1").unwrap();
+        assert_eq!((first["decided_by"].as_str(), first["decision"].as_str()), (Some("autonomy"), Some("allow_once")));
+        assert!(pending_requests().iter().all(|e| e["session_id"] != id.as_str()));
+        let now = standing(&id).unwrap();
+        assert_eq!((now.autonomy, now.context.unattended), (Some(Full), true));
+        // And what it asks next: the same send again is not made twice.
+        submit_input(&id, "again").unwrap();
+        let events = wait_for(&id, |e| answer_to(e, "r2").is_some());
+        assert_eq!(answer_to(&events, "r2").unwrap()["message"], SKIPPED_REPEAT);
+        close(&id).unwrap();
+    }
+
+    #[test]
+    fn full_access_given_while_it_waits_does_not_let_through_what_it_never_allows() {
+        use crate::tool_risk::Autonomy::*;
+        let _dir = isolate();
+        for never in ["rm -rf /", "cat ~/.ssh/id_rsa"] {
+            let script = HOSTED_CLAUDE.replace("echo hi > out.txt", never);
+            assert_ne!(script, HOSTED_CLAUDE);
+            let id = of_a_run(&script, "run-c", Cautious, false);
+            wait_for(&id, |e| asked_for(e, "r1"));
+            assert_eq!(change_terms("run-c", Full, true), 1);
+            let events = wait_for(&id, |e| said(e, "denied"));
+            let answer = answer_to(&events, "r1").unwrap();
+            assert_eq!((answer["decided_by"].as_str(), answer["message"].as_str()), (Some("unattended"), Some(SKIPPED_UNATTENDED)), "{never}");
+            close(&id).unwrap();
+        }
+    }
+
+    #[test]
+    fn full_access_taken_back_is_taken_back_at_once() {
+        use crate::tool_risk::Autonomy::*;
+        let _dir = isolate();
+        let id = of_a_run(SENDS_MAIL, "run-d", Full, true);
+        wait_for(&id, |e| said(e, "clicked"));
+        assert_eq!(change_terms("run-d", Balanced, false), 1);
+        submit_input(&id, "again").unwrap();
+        let events = wait_for(&id, |e| asked_for(e, "r2"));
+        assert!(answer_to(&events, "r2").is_none(), "{events:#?}");
+        assert_eq!(pending_approvals(&id).unwrap(), ["r2"]);
+        assert!(pending_requests().iter().any(|e| e["session_id"] == id.as_str()), "the person is asked again");
         close(&id).unwrap();
     }
 

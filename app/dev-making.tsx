@@ -188,7 +188,7 @@ export function Making({
       <AccessPicker
         value={project.access ?? ""}
         disabled={busy}
-        onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，从它下一轮开始算"))}
+        onChange={(next) => void act(() => runtime.devPost("project/save", { id: project.id, access: next }), t("权限改好了，现在就生效"))}
       />
     </section>
   );

@@ -191,10 +191,80 @@ pub fn set_run_settings(next: RunSettings) -> Result<RunSettings> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let before = run_settings();
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, serde_json::to_vec_pretty(&next)?)?;
     std::fs::rename(&temp, &path)?;
+    if (before.autonomy, before.unattended) != (next.autonomy, next.unattended) {
+        super::dev_work::access_changed();
+        if let Err(error) = refresh_all_terms() {
+            log::warn!("what is running keeps the level it began under: {error:#}");
+        }
+    }
     Ok(next)
+}
+
+/// How free one run of a task is, by what the person has set now.
+fn set_terms(settings: &mut RunSettings, task: &Task, cap: Option<Autonomy>) {
+    if let Some(cap) = cap {
+        if autonomy_rank(cap) < autonomy_rank(settings.autonomy) {
+            settings.autonomy = cap;
+        }
+    }
+    // Work on a code project began with what strangers wrote: sending
+    // anything out is asked about, however free the person's own runs are,
+    // and its agent never has a shell of its own.
+    if is_text_only(task) {
+        settings.autonomy = Autonomy::Cautious;
+        settings.governed = false;
+    } else if is_dev(task) {
+        settings.governed = true;
+        if task.detail["full"] == true {
+            settings.autonomy = Autonomy::Full;
+            settings.unattended = true;
+        } else if autonomy_rank(settings.autonomy) > autonomy_rank(Autonomy::Balanced) {
+            settings.autonomy = Autonomy::Balanced;
+        }
+    }
+}
+
+/// What is running goes on under what the person has set now, and what it
+/// waits for is judged again: they need not stop it and begin anew.
+fn refresh_terms(store: &TaskStore, id: &TaskId) -> Result<()> {
+    let Some(task) = store.task(id)? else { return Ok(()) };
+    if is_text_only(&task) {
+        return Ok(());
+    }
+    let Some((_, Some(step))) = running_run(store, &task)? else { return Ok(()) };
+    let Some(run) = step.detail["console_run_id"].as_str() else { return Ok(()) };
+    let cap = step.detail["autonomy_cap"].as_str().and_then(Autonomy::parse);
+    let mut settings = run_settings();
+    set_terms(&mut settings, &task, cap);
+    agent_session::change_terms(run, settings.autonomy, settings.unattended);
+    Ok(())
+}
+
+fn refresh_all_terms() -> Result<()> {
+    let store = store()?;
+    for task in store.tasks()?.into_iter().filter(|t| t.kind == KIND) {
+        refresh_terms(&store, &task.id)?;
+    }
+    Ok(())
+}
+
+/// The person gave this piece of work full access, or took it back.
+pub(crate) fn dev_access(console_id: &str, full: bool) -> Result<()> {
+    let store = store()?;
+    let Some(task) = store.task(&task_key(console_id)?)? else { return Ok(()) };
+    if !is_dev(&task) || is_text_only(&task) {
+        return Ok(());
+    }
+    if task.detail["full"] != full {
+        let mut detail = task.detail.clone();
+        detail["full"] = json!(full);
+        store.set_task_detail(&task.id, detail)?;
+    }
+    refresh_terms(&store, &task.id)
 }
 
 // ---- where a task works --------------------------------------------------
@@ -1933,27 +2003,8 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         prompt.clone()
     };
     let mut settings = run_settings();
-    if let Some(cap) = request.autonomy_cap {
-        if autonomy_rank(cap) < autonomy_rank(settings.autonomy) {
-            settings.autonomy = cap;
-        }
-    }
-    // Work on a code project began with what strangers wrote: sending
-    // anything out is asked about, however free the person's own runs are,
-    // and its agent never has a shell of its own.
     let text_only = is_text_only(&task);
-    if text_only {
-        settings.autonomy = Autonomy::Cautious;
-        settings.governed = false;
-    } else if is_dev(&task) {
-        settings.governed = true;
-        if task.detail["full"] == true {
-            settings.autonomy = Autonomy::Full;
-            settings.unattended = true;
-        } else if autonomy_rank(settings.autonomy) > autonomy_rank(Autonomy::Balanced) {
-            settings.autonomy = Autonomy::Balanced;
-        }
-    }
+    set_terms(&mut settings, &task, request.autonomy_cap);
     // A standing helper's own agent.
     if let Some(agent) = task.detail.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty()) {
         settings.agent = agent.to_string();
@@ -2071,6 +2122,9 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         "prompt": prompt,
         "cwd": workdir,
     });
+    if let Some(cap) = request.autonomy_cap {
+        detail["autonomy_cap"] = json!(cap.as_str());
+    }
     if request.follow_up || request.continue_from.is_some() {
         detail["continued"] = json!(continue_from.is_some());
     }
@@ -2228,6 +2282,10 @@ pub fn run(handler: &McpHandler, request: RunRequest, trigger: &str) -> Result<V
         detail["adapter"] = json!(adapter);
     }
     store.set_step_detail(&step.id, detail.clone(), State::Running)?;
+    // The person may have changed it while the agent was starting.
+    if let Err(error) = refresh_terms(&store, &task.id) {
+        log::warn!("console run {console_run_id}: {error:#}");
+    }
 
     let (follow_task, follow_run, follow_step) = (task.id.clone(), run.id.clone(), step.id.clone());
     std::thread::Builder::new()
@@ -4496,6 +4554,38 @@ mod tests {
         assert_eq!(note.matches("Send mail.example").count(), 2);
         assert!(note.contains("it did happen") && note.contains("nobody has checked"));
         assert!(lost_note(&json!({"activity": []})).is_none());
+    }
+
+    #[test]
+    fn access_given_or_taken_back_reaches_the_work_already_going_on() {
+        let _env = crate::test_env::EnvGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        std::env::set_var("UNTERM_TASKS_DB", dir.path().join("tasks.db"));
+        unterm_services::cockpit::fleet_store::reset_for_tests();
+        let store = store().unwrap();
+        let make = |id: &str, detail: Value| store.create_task_as(task_key(id).unwrap(), KIND, id, detail).unwrap();
+        make("dev-item-a", json!({"console_id": "dev-item-a", "dev": true, "full": false}));
+        make("dev-talk-a", json!({"console_id": "dev-talk-a", "dev": true, "text_only": true, "full": false}));
+        make("task-a", json!({"console_id": "task-a"}));
+        let of = |id: &str| console_task(&store, id).unwrap();
+        let terms = |id: &str, begun: Autonomy, cap: Option<Autonomy>| {
+            let mut settings = RunSettings { autonomy: begun, ..RunSettings::default() };
+            set_terms(&mut settings, &of(id), cap);
+            (settings.autonomy, settings.unattended)
+        };
+        assert_eq!(terms("dev-item-a", Autonomy::Full, None), (Autonomy::Balanced, false));
+        for id in ["dev-item-a", "dev-talk-a", "task-a", "dev-item-gone"] {
+            dev_access(id, true).unwrap();
+        }
+        assert_eq!(terms("dev-item-a", Autonomy::Cautious, None), (Autonomy::Full, true));
+        assert!(of("task-a").detail["full"].is_null(), "only work on a project has access of its own");
+        assert_eq!(terms("dev-talk-a", Autonomy::Full, None).0, Autonomy::Cautious, "what only reads stays without tools");
+        dev_access("dev-item-a", false).unwrap();
+        assert_eq!(terms("dev-item-a", Autonomy::Cautious, None), (Autonomy::Cautious, false));
+        // Handed over by another agent: never more than that one had.
+        assert_eq!(terms("task-a", Autonomy::Full, Some(Autonomy::Balanced)).0, Autonomy::Balanced);
+        assert_eq!(terms("task-a", Autonomy::Cautious, Some(Autonomy::Balanced)).0, Autonomy::Cautious);
     }
 
     #[test]

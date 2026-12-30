@@ -1464,6 +1464,20 @@ fn reading_task(project: &str) -> String {
     format!("dev-{project}-read")
 }
 
+/// What is being worked on goes on under the access the person gives now.
+pub(crate) fn access_changed() {
+    let book = match read() {
+        Ok(book) => book,
+        Err(error) => return log::warn!("access was not looked at again: {error:#}"),
+    };
+    for item in book.items.iter().filter(|i| i.status == "working") {
+        let Ok(project) = book.project(&item.project) else { continue };
+        if let Err(error) = console_tasks::dev_access(&item_task(&item.id), alone::full(project, item)) {
+            log::warn!("{}: its access was not changed: {error:#}", item.id);
+        }
+    }
+}
+
 fn item_task(item: &str) -> String {
     format!("dev-item-{item}")
 }
@@ -1962,6 +1976,8 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     if run["state"] == "failed" {
         return Err(note("start", text_of(&run, "error")));
     }
+    // Access may have been given or taken back while it started.
+    access_changed();
     Ok(())
 }
 
@@ -2864,7 +2880,10 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/project/add") => add_project(body).map(|id| json!({"id": id})),
         ("POST", "/api/dev/project/new") => fresh::create(body),
         ("POST", "/api/dev/project/github") => fresh::to_github(id).map(done),
-        ("POST", "/api/dev/project/save") => change(|b| apply_choices(b.project_mut(id)?, body)).map(done),
+        ("POST", "/api/dev/project/save") => change(|b| apply_choices(b.project_mut(id)?, body)).map(|()| {
+            access_changed();
+            done(())
+        }),
         ("POST", "/api/dev/project/remove") => remove_project(id).map(done),
         ("POST", "/api/dev/collect") => change(|b| {
             let project = b.project_mut(id)?;
