@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -1782,6 +1783,8 @@ export default function HomePage() {
   const [conversationSeed, setConversationSeed] = useState<string | undefined>(undefined);
   /** 从新任务里开始的软件项目，“软件开发”页打开就看它。 */
   const [devFocus, setDevFocus] = useState<string | null>(null);
+  const [devHealth, setDevHealth] = useState(false);
+  const healthShown = useCallback(() => setDevHealth(false), []);
   const [inspectedRunTaskId, setInspectedRunTaskId] =
     useState<string | null>(null);
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
@@ -11355,6 +11358,7 @@ export default function HomePage() {
             notify={setNotice}
             onOpenProject={(id) => {
               setDevFocus(id);
+              setDevHealth(false);
               openView("dev");
             }}
             onFollowUp={sendConversationFollowUp}
@@ -12194,7 +12198,17 @@ export default function HomePage() {
 
         {activeView === "approvals" && (
           <section className="approvals-view">
-            <NeedsYou needs={needs} runtime={workspaceProvider.runtime} onOpenTask={openTask} onOpenDev={() => openView("dev")} onDone={refreshNeeds} />
+            <NeedsYou
+              needs={needs}
+              runtime={workspaceProvider.runtime}
+              onOpenTask={openTask}
+              onOpenDev={(project, health) => {
+                setDevFocus(project);
+                setDevHealth(health);
+                openView("dev");
+              }}
+              onDone={refreshNeeds}
+            />
             {approvals.length ? (
               <>
                 <div className="approval-inbox-toolbar">
@@ -13547,6 +13561,8 @@ export default function HomePage() {
             runtime={workspaceProvider.runtime}
             notify={setNotice}
             focus={devFocus}
+            focusHealth={devHealth}
+            onHealthShown={healthShown}
             onDecide={decideInConversation}
             onOpenTask={(taskId) => {
               setConversationId(taskId);

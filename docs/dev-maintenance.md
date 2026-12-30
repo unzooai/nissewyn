@@ -238,6 +238,9 @@ verdict is a model's: a matching line shows the code exists, not that it works.
   Waiting for the person and a sleeping computer do not count. When the time is up it is
   stopped, what it did stays in its copy, and the person says whether it goes on. A check
   that is running is let finish. What is developed in conversation has no such limit.
+- While an agent is at work, the size of its change is looked at about once a minute. Past twice
+  the limit above it is stopped in the same way. Sent on by the person from there, it may add
+  one more share before it is stopped again.
 - An item that stops says what was tried, what is in the way and what there is to decide: in
   the agent's own words if it gave them, otherwise from the records.
 - It never merges or opens a non-draft PR, and releases only at the person's word. By itself

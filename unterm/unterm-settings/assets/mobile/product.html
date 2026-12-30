@@ -129,6 +129,8 @@ const ZH = {
   "runs out soon": "快到期了",
   "A release waits for you on the computer": "发版到了要你点头的一步，去电脑上看",
   "A change to look at on the computer": "有改动要看一眼，去电脑上看",
+  "Required checks that failed:": "必过的检查没过，项数：",
+  "See Health on the computer": "去电脑上的体检页看",
   "Pause automatic work for 2 hours": "自动开工歇 2 小时",
   "Agree and start": "同意，开始做",
   "Allow": "允许",
@@ -363,8 +365,8 @@ function renderNeeds() {
       const what = item.source.what || "";
       const plan = what === "plan";
       card.append(el("div", "who", (view.project || "") + " · " + t("development")));
-      card.append(el("div", "what", view.title || ""));
-      card.append(el("div", "who", plan ? t("It has a plan and waits for your yes") : what === "expiry" ? t("runs out soon") : what.startsWith("release") ? t("A release waits for you on the computer") : t("A change to look at on the computer")));
+      card.append(el("div", "what", what === "health" ? t("Required checks that failed:") + " " + view.count : view.title || ""));
+      card.append(el("div", "who", plan ? t("It has a plan and waits for your yes") : what === "health" ? t("See Health on the computer") : what === "expiry" ? t("runs out soon") : what.startsWith("release") ? t("A release waits for you on the computer") : t("A change to look at on the computer")));
       if (plan && view.plan) {
         if (view.plan.summary) card.append(el("p", "", view.plan.summary));
         (view.plan.steps || []).forEach((s, i) => {

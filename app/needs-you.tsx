@@ -4,6 +4,7 @@ import { ExternalLink, FolderGit2, Hand, MessageSquare, SearchCheck } from "luci
 import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { lostStepText, needsOf, type InboxItem } from "./lib/conversation";
+import { devNeedText } from "./lib/dev-platform";
 import type { RuntimeTaskPort } from "./lib/provider";
 
 /**
@@ -35,7 +36,8 @@ type Props = {
   needs: InboxItem[];
   runtime: Pick<RuntimeTaskPort, "answerHandover" | "settleInbox" | "activateTab">;
   onOpenTask: (taskId: string) => void;
-  onOpenDev: () => void;
+  /** 到软件开发里的那个项目；health：直接看它的体检。 */
+  onOpenDev: (project: string | null, health: boolean) => void;
   onDone: () => Promise<void>;
 };
 
@@ -48,12 +50,12 @@ export function NeedsYou({ needs, runtime, onOpenTask, onOpenDev, onDone }: Prop
           <section key={item.inbox_item_id} className="conversation-handover">
             <header>
               <FolderGit2 size={16} aria-hidden="true" />
-              <strong>{devNeedText(item.source.what)}</strong>
+              <strong>{devNeedText(item.source.what, item.view.count)}</strong>
             </header>
             <p>{[item.view.project, item.view.title].filter(Boolean).join(" · ")}</p>
             {item.view.ask ? <p className="needs-you-text">{item.view.ask}</p> : null}
             <footer>
-              <button type="button" className="primary" onClick={onOpenDev}>
+              <button type="button" className="primary" onClick={() => onOpenDev(item.source.project ?? null, item.source.what === "health")}>
                 {t("去软件开发看")}
               </button>
             </footer>
@@ -64,23 +66,6 @@ export function NeedsYou({ needs, runtime, onOpenTask, onOpenDev, onDone }: Prop
       )}
     </div>
   );
-}
-
-function devNeedText(what: string | undefined): string {
-  switch (what) {
-    case "plan":
-      return t("步骤列好了，看看要不要这样做");
-    case "release_ready":
-      return t("检查都过了，等你开始");
-    case "release_blocked":
-      return t("有必须的检查没过，先不能发");
-    case "release_draft":
-      return t("都齐了，等你公开");
-    case "expiry":
-      return t("快到期了");
-    default:
-      return t("改动要你看一眼");
-  }
 }
 
 function NeedCard({ item, runtime, onOpenTask, onDone }: Omit<Props, "needs" | "onOpenDev"> & { item: InboxItem }) {

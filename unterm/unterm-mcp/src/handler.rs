@@ -5936,6 +5936,8 @@ fn without_pagers(env: &mut Vec<(String, String)>) {
 
 impl McpHandler {
     pub fn new() -> Self {
+        #[cfg(test)]
+        crate::state_of_its_own();
         Self
     }
 

@@ -15,3 +15,15 @@ pub mod upload;
 mod win_capture;
 
 pub use server::{start_headless_mcp_server, start_mcp_server, start_mcp_server_with_version};
+
+/// The tests keep what they write in a folder of their own. Without this they
+/// took snapshots of, and wrote records into, the data of whoever ran them.
+#[cfg(test)]
+pub(crate) fn state_of_its_own() {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        std::env::set_var("UNTERM_STATE_DIR", dir.path());
+        dir
+    });
+}

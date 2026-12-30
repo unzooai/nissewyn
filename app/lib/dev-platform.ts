@@ -237,6 +237,26 @@ export function releaseText(state: NonNullable<DevRelease>["state"]): string {
   }
 }
 
+/** “待确认的操作”里开发维护的一条，说它在等什么。 */
+export function devNeedText(what: string | undefined, count?: number | null): string {
+  switch (what) {
+    case "plan":
+      return t("步骤列好了，看看要不要这样做");
+    case "release_ready":
+      return t("检查都过了，等你开始");
+    case "release_blocked":
+      return t("有必须的检查没过，先不能发");
+    case "release_draft":
+      return t("都齐了，等你公开");
+    case "health":
+      return t("体检有 {count} 项必过的没过", { count: count ?? 1 });
+    case "expiry":
+      return t("快到期了");
+    default:
+      return t("改动要你看一眼");
+  }
+}
+
 export function partName(part: Pick<DevPart, "id" | "kind">): string {
   if (part.kind === "sums") return t("校验和");
   if (part.kind === "publish") return t("送到商店或仓库：{name}", { name: part.id });

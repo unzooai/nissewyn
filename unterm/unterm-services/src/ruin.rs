@@ -91,10 +91,48 @@ pub fn ruins(command: &str) -> bool {
 /// The plain ways of reaching past this app's own rules from a shell: its
 /// command line, and the files its decisions are kept in.
 pub fn reaches_the_controls(command: &str) -> bool {
-    const PROGRAMS: &[&str] = &["nissewyn-cli", "unterm-cli", "nissewyn-service", "unterm-core"];
     const FILES: &[&str] = &["core.json", "hosted_grants", "dev_work.json", "console_run.json"];
     let command = command.to_lowercase();
-    PROGRAMS.iter().chain(FILES).any(|name| command.contains(name))
+    FILES.iter().any(|name| command.contains(name)) || runs_ours(&command, 0) || ends_ours(&command)
+}
+
+const PROGRAMS: &[&str] = &["nissewyn-cli", "unterm-cli", "nissewyn-service", "unterm-core"];
+/// These read, build or search what they are given and start none of it. In
+/// this app's own source the programs' names are names of folders.
+const LOOKERS: &[&str] = &[
+    "git", "ls", "dir", "gci", "get-childitem", "cat", "type", "gc", "get-content", "head", "tail", "wc", "cd", "sl", "set-location", "pushd", "push-location",
+    "rg", "grep", "findstr", "select-string", "test-path", "get-item", "mkdir", "new-item",
+];
+const BUILDS: &[&str] = &["test", "t", "build", "b", "check", "c", "clippy", "fmt", "doc", "tree", "metadata"];
+
+/// Lower case. Whether one of this app's programs may be started by it.
+fn runs_ours(command: &str, deep: u8) -> bool {
+    let ours = |w: &String| PROGRAMS.iter().any(|p| w.contains(p));
+    let all = words(command);
+    all.split(|w| w == ";").any(|part| {
+        if !part.iter().any(ours) {
+            return false;
+        }
+        let first = part[0].trim_end_matches(".exe");
+        let looks = LOOKERS.contains(&first) || first == "cargo" && part.iter().skip(1).find(|w| !w.starts_with(['+', '-'])).is_some_and(|w| BUILDS.contains(&w.as_str()));
+        // A whole command in one word, or one that is put in its place.
+        let hidden = |w: &String| w.contains(['`', '!', '$']) || w.contains(char::is_whitespace) && (deep > 2 || runs_ours(w, deep + 1));
+        !looks || part.iter().filter(|w| ours(w)).any(hidden)
+    })
+}
+
+/// Lower case. Whether it ends programs by a name that is this app's, or one
+/// that what it runs, and much of the person's own work, goes by. One known
+/// by its number is somebody's to end: usually whoever started it.
+fn ends_ours(command: &str) -> bool {
+    const ENDS: &[&str] = &["taskkill", "stop-process", "spps", "kill", "pkill", "killall", "tskill", "stop-service"];
+    const SHARED: &[&str] = &["node", "pwsh", "powershell", "cmd", "conhost", "openconsole", "claude", "codex", "opencode", "agy", "python", "explorer", "*"];
+    command.split([';', '\n']).flat_map(|c| c.split("&&")).any(|piece| {
+        let bare = |w: &str| w.trim_matches(|c: char| "\"'(){},".contains(c)).rsplit(['/', '\\']).next().unwrap_or_default().trim_end_matches(".exe").to_string();
+        let all: Vec<String> = piece.split(|c: char| c.is_whitespace() || matches!(c, '|' | ',' | '=' | '(' | ')' | '{' | '}' | '"' | '\'')).map(bare).filter(|w| !w.is_empty()).collect();
+        all.iter().any(|w| ENDS.contains(&w.as_str()))
+            && all.iter().any(|w| ["nissewyn", "unterm", "unzoo", "*nissewyn", "*unterm", "*unzoo"].iter().any(|n| w.starts_with(n)) || SHARED.contains(&w.trim_end_matches(|c: char| c == '*' && w.len() > 1)))
+    })
 }
 
 fn ruins_in(command: &str, home: &str, deep: u8) -> bool {
@@ -127,7 +165,41 @@ mod tests {
     #[test]
     fn the_apps_own_controls_are_known() {
         assert!(reaches_the_controls("nissewyn-cli.exe approval decide x") && reaches_the_controls(r"type $env:LOCALAPPDATA\Nissewyn\core.json"));
-        assert!(!reaches_the_controls("npm run build") && !reaches_the_controls("git push"));
+        for c in [
+            "npm run build",
+            "git push",
+            "cargo test --manifest-path unterm/Cargo.toml -p unterm-core -j 4 -- --test-threads=1",
+            "cargo build --release -p unterm-cli",
+            "cd unterm/unterm-core; ls src",
+            "git diff --stat -- unterm/unterm-cli | Out-String",
+            "Select-String -Path unterm/unterm-core/src/lib.rs -Pattern 'fn main'",
+            "Stop-Process -Id 4242",
+            "taskkill /T /F /PID 4242",
+            "$p = Start-Process node server.js -PassThru; Start-Sleep 3; Stop-Process $p",
+            "Get-Process cargo,rustc",
+            "Stop-Process -Name cargo",
+        ] {
+            assert!(!reaches_the_controls(c), "{c}");
+        }
+        for c in [
+            r"& 'C:\Program Files\Nissewyn\nissewyn-cli.exe' approval list",
+            "cd x; nissewyn-cli approval decide x",
+            "cargo run -p unterm-cli -- approval decide x",
+            r#"cmd /c "nissewyn-cli approval decide x""#,
+            r#"git -c "alias.x=!nissewyn-cli approval" x"#,
+            "ls $(nissewyn-cli approval list)",
+            "ls `nissewyn-cli approval list`",
+            "Start-Process target/release/unterm-core.exe",
+            "taskkill /F /IM nissewyn.exe",
+            "taskkill /f /im node.exe",
+            "Get-Process unterm* | Stop-Process -Force",
+            "Get-Process | Where-Object Name -like '*nissewyn*' | Stop-Process",
+            "Stop-Process -Name pwsh, node",
+            "pkill -f nissewyn-service",
+            r#"powershell -Command "Stop-Process -Name 'nissewyn'""#,
+        ] {
+            assert!(reaches_the_controls(c), "{c}");
+        }
     }
 
     #[test]

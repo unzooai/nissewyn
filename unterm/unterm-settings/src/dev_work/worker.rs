@@ -117,7 +117,7 @@ fn free_gb() -> Option<u64> {
     })
 }
 
-fn paused(rules: &Rules) -> bool {
+pub(super) fn paused(rules: &Rules) -> bool {
     rules.paused_until.as_deref().and_then(time).is_some_and(|t| t.to_utc() > chrono::Utc::now())
 }
 

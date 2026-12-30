@@ -54,10 +54,15 @@ pub(super) fn may_wait(project: &Project, item: &Item, holds: &[Note]) -> bool {
         && holds.iter().all(|h| h.code == "review")
 }
 
-/// Why a change waits for the person. The size of software that is new and
-/// on this computer alone is no reason to stop: it is told.
+/// The size of software that is new and on this computer alone is no reason
+/// to stop.
+pub(super) fn any_size(project: &Project, item: &Item) -> bool {
+    steady(project, item) && !project.has_remote && item.goal.as_ref().is_some_and(|g| g.fresh)
+}
+
+/// Why a change waits for the person. A size that is no reason to is told.
 pub(super) fn reasons(project: &Project, item: &Item, change: &guard::Changes, warns: &mut Vec<Note>) -> Vec<Note> {
-    let alone = steady(project, item) && !project.has_remote && item.goal.as_ref().is_some_and(|g| g.fresh);
+    let alone = any_size(project, item);
     let (size, rest): (Vec<Note>, Vec<Note>) = guard::reasons(change, bounds::Size::so_far(project, item))
         .into_iter()
         .partition(|h| alone && matches!(h.code.as_str(), "many_files" | "many_lines"));

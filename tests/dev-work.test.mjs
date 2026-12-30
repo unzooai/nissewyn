@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasNewer, onlineStage } from "../.test-build/dev-platform.mjs";
+import { devNeedText, hasNewer, onlineStage } from "../.test-build/dev-platform.mjs";
 import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
@@ -183,6 +183,12 @@ test("自己会接着做的不算停下，做过什么用它的口气说", () =>
   assert.doesNotMatch(say("handed", "agy>claude-code"), />|claude-code/);
   assert.notEqual(say("finished", "0"), say("finished", "2"));
   assert.equal(say("something_newer"), "", "不认识的不说");
+});
+
+test("体检里必过的没过，待确认里说清是几项", () => {
+  assert.equal(devNeedText("health", 3), "Required health checks that failed: 3");
+  const others = ["plan", "release_ready", "release_blocked", "release_draft", "expiry", "held"].map((what) => devNeedText(what));
+  assert.equal(new Set([...others, devNeedText("health", 3)]).size, 7, "各说各的");
 });
 
 test("给别人用：没点公开就不算上线，退回来的那一版不再催着更新", () => {

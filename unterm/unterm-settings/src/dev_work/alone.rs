@@ -220,7 +220,9 @@ fn unanswered(book: &Book, asked: &[Value], at: chrono::DateTime<chrono::Utc>) -
     for e in asked {
         let task = e["task_id"].as_str().unwrap_or_default();
         let Some(item) = book.items.iter().find(|i| i.status == "working" && item_task(&i.id) == task) else { continue };
-        if !book.project(&item.project).is_ok_and(|p| goes_on(p, item)) {
+        // With full access the person said they do not want to be asked: what
+        // is still asked must not hold the work up until they are back.
+        if !book.project(&item.project).is_ok_and(|p| goes_on(p, item) || !item.talk && full(p, item)) {
             continue;
         }
         let Some(since) = time(e["at"].as_str().unwrap_or_default()) else { continue };
@@ -237,7 +239,7 @@ fn unanswered(book: &Book, asked: &[Value], at: chrono::DateTime<chrono::Utc>) -
 }
 
 pub(super) fn answer_for_nobody(book: &Book) {
-    if !book.items.iter().any(|i| i.status == "working" && i.goal.is_some()) {
+    if !book.items.iter().any(|i| i.status == "working") {
         return;
     }
     for (id, session, request, what) in unanswered(book, &unterm_services::agent_session::pending_requests(), chrono::Utc::now()) {
@@ -473,6 +475,12 @@ mod tests {
         assert_eq!((late(2, item_task(&id)), late(3, item_task(&id))), (0, 1));
         change(|b| Ok(b.project_mut("p")?.mode = "usual".into())).unwrap();
         assert_eq!(late(600, item_task(&id)), 0, "they said to ask");
+        // Whoever asked not to be asked is not waited for, whatever the work.
+        change(|b| Ok(b.project_mut("p")?.access = "full".into())).unwrap();
+        update_item(&id, |i| (i.goal, i.unanswered) = (None, false)).unwrap();
+        assert_eq!((late(9, item_task(&id)), late(10, item_task(&id))), (0, 1));
+        update_item(&id, |i| i.mine = false).unwrap();
+        assert_eq!(late(600, item_task(&id)), 0, "what a stranger wrote is never taken as theirs");
     }
 
     #[test]

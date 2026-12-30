@@ -255,7 +255,7 @@ export type InboxItem = {
     run_id?: string;
     path?: string;
     call_id?: string;
-    /** 开发维护里的一件：plan、held、release_*、expiry。 */
+    /** 开发维护里的一件：plan、held、release_*、health、expiry。 */
     what?: string;
     project?: string;
     item?: string | null;
@@ -272,6 +272,8 @@ export type InboxItem = {
     project?: string | null;
     /** 它停下来时问的那一句。 */
     ask?: string | null;
+    /** 体检里几项必过的没过。 */
+    count?: number | null;
   };
 };
 

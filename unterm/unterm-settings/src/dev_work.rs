@@ -373,6 +373,9 @@ pub struct Item {
     /// Seconds an agent or a check was at it, since the person last sent it on.
     #[serde(default)]
     pub worked: u64,
+    /// How large the change was already when its agent was last sent out.
+    #[serde(default)]
+    pub began: bounds::Size,
     /// What the agent said about why it stopped.
     #[serde(default)]
     pub stuck: bounds::Stuck,
@@ -1100,6 +1103,7 @@ fn remove_project(id: &str) -> Result<()> {
     }
     profile::forget(id);
     online::forget(id);
+    clear_apart(id);
     change(|book| {
         book.items.retain(|i| i.project != id);
         book.talk.retain(|t| t.project != id);
@@ -1774,9 +1778,10 @@ fn tell(item: &mut Item, words: &str) {
         "working" | "checking" => add(&mut item.more),
         "queued" => add(&mut item.say),
         _ => {
+            let why = bounds::why_cut_off(item).map(|why| format!("\n\n{why}")).unwrap_or_default();
             queue(item);
             item.worked = 0;
-            item.say = words.into();
+            item.say = format!("{words}{why}");
             item.push_anyway = false;
         }
     }
@@ -1824,6 +1829,18 @@ fn make_worktree(project: &Project, item: &Item) -> Result<(String, String, Stri
     Ok((dir, branch, commit))
 }
 
+/// Remove what programs under development kept while they were tried out.
+fn clear_apart(id: &str) {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return;
+    }
+    if let Ok(dir) = state("dev/apart").map(|root| root.join(id)).and_then(|d| if d.is_dir() { Ok(d) } else { bail!("not there") }) {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log::warn!("dev work: {} was not removed: {e:#}", dir.display());
+        }
+    }
+}
+
 /// Remove an item's copy and its local branch. What was pushed stays pushed.
 fn clear_worktree(project: Option<&Project>, item: &Item) {
     if item.worktree.is_empty() {
@@ -1851,6 +1868,7 @@ fn clear_worktree(project: Option<&Project>, item: &Item) {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    clear_apart(dir.file_name().and_then(|n| n.to_str()).unwrap_or_default());
 }
 
 fn work_prompt(project: &Project, item: &Item) -> String {
@@ -1960,7 +1978,16 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         prompt
     };
     trace::begin(&item, &agent, &prompt);
+    let began = if fresh || item.talk {
+        bounds::Size::default()
+    } else {
+        guard::size(Path::new(&item.worktree), &item.base_commit).unwrap_or_else(|e| {
+            log::warn!("dev work: the size of {id} is not known: {e:#}");
+            bounds::UNKNOWN
+        })
+    };
     update_item(id, |i| {
+        i.began = began;
         i.by = agent.clone();
         i.hand_to.clear();
     })
@@ -2241,6 +2268,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
         }
         release::step(&book, project);
         online::step(&book, project);
+        growth::step(&book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
             log::warn!("dev work: answering for {}: {e:#}", project.name);
         }
@@ -2251,6 +2279,9 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     // Before the turns are looked at: one stopped here did not fail.
     if let Err(e) = bounds::keep_time(&book) {
         log::warn!("dev work: keeping time: {e:#}");
+    }
+    if let Err(e) = bounds::keep_size(&read()?) {
+        log::warn!("dev work: keeping to the size: {e:#}");
     }
     if let Err(e) = alone::carry_on(&read()?) {
         log::warn!("dev work: going on: {e:#}");
@@ -3008,7 +3039,11 @@ pub(crate) fn waiting() -> Vec<Value> {
         if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {
             out.push(json!({"id": format!("dev:{}:{}:{}", p.id, r.version, r.state), "what": format!("release_{}", r.state), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
         }
-        for e in profile::load(&p.id).expiries.iter().filter(|e| checklist::days_left(&e.on).is_some_and(|d| d <= 30)) {
+        let profile = profile::load(&p.id);
+        if let Some((at, count)) = checklist::failed_last(&p.id, &profile) {
+            out.push(json!({"id": format!("dev:{}:health", p.id), "what": "health", "project": p.id, "name": p.name, "count": count, "at": at}));
+        }
+        for e in profile.expiries.iter().filter(|e| checklist::days_left(&e.on).is_some_and(|d| d <= 30)) {
             out.push(json!({"id": format!("dev:{}:expiry:{}:{}", p.id, e.name, e.on), "what": "expiry", "project": p.id, "name": p.name, "title": format!("{} · {}", e.name, e.on), "at": Value::Null}));
         }
     }

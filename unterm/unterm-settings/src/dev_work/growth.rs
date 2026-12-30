@@ -14,6 +14,11 @@ pub struct Kept {
     /// What was found by the last look: links, store texts.
     pub found: Vec<Finding>,
     pub looked_at: String,
+    /// When the last look began, whatever came of it: what the next is
+    /// counted from.
+    pub tried_at: String,
+    /// A version came out and has not been looked at yet.
+    pub came_out: bool,
     pub drafts: Vec<Draft>,
     /// How far each source was read.
     pub read_to: std::collections::BTreeMap<String, String>,
@@ -240,19 +245,62 @@ fn material(project: &Project, kind: &str) -> String {
     clip(&out, 60_000)
 }
 
+/// Look on a thread of its own, unless something for this project is under
+/// way. No agent.
+fn look_now(project: &Project) -> bool {
+    let project = project.clone();
+    in_background(format!("grow:{}", project.id), move || {
+        let done = (|| -> Result<()> {
+            // Written before: one that fails or is cut off counts too.
+            // While a release is still putting its pages there, this look is
+            // not the one that follows it.
+            let releasing = is_busy(&format!("release:{}", project.id));
+            update(&project.id, |k| (k.tried_at, k.came_out) = (now(), k.came_out && releasing))?;
+            let found = look(&project);
+            update(&project.id, |k| (k.found, k.looked_at, k.error) = (found, now(), String::new()))
+        })();
+        if let Err(e) = done {
+            let _ = update(&project.id, |k| k.error = format!("{e:#}"));
+        }
+    })
+}
+
+/// Is it time to look without being asked? Once a week, and once after a
+/// version came out.
+fn due(kept: &Kept, at: chrono::DateTime<chrono::Utc>) -> bool {
+    let last = if kept.tried_at.is_empty() { &kept.looked_at } else { &kept.tried_at };
+    kept.came_out || time(last).is_none_or(|t| at - t.to_utc() >= chrono::Duration::days(7))
+}
+
+/// A version is public: its pages and downloads are looked at next.
+pub(super) fn came_out(id: &str) -> Result<()> {
+    update(id, |k| k.came_out = true)
+}
+
+/// Now and then: look when it is time to. True when a look began.
+pub(super) fn step(book: &Book, project: &Project) -> bool {
+    let id = &project.id;
+    // Busy is asked before the file is read: a look that ends in between has
+    // written when it was. What follows a release may still be putting the
+    // pages there.
+    if worker::paused(&book.worker) || is_busy(&format!("grow:{id}")) || is_busy(&format!("release:{id}")) {
+        return false;
+    }
+    due(&load(id), chrono::Utc::now()) && !profile::load(id).growth.links.is_empty() && look_now(project)
+}
+
 /// Look at the links, or write one draft.
 pub(super) fn run(handler: Arc<McpHandler>, id: &str, kind: &str) -> Result<bool> {
     let project = read()?.project(id)?.clone();
     if !matches!(kind, "links" | "search" | "store" | "feedback" | "social") {
         bail!("no such draft: {kind}");
     }
+    if kind == "links" {
+        return Ok(look_now(&project));
+    }
     let kind = kind.to_string();
     Ok(in_background(format!("grow:{id}"), move || {
         let done = (|| -> Result<()> {
-            if kind == "links" {
-                let found = look(&project);
-                return update(&project.id, |k| (k.found, k.looked_at, k.error) = (found, now(), String::new()));
-            }
             let p = profile::load(&project.id);
             let mut given = material(&project, &kind);
             let (mut upto, mut left) = (Vec::new(), Vec::new());
@@ -313,5 +361,89 @@ mod tests {
         let found = store_texts(&mine, "store");
         assert!(found.iter().any(|f| f.what == "store/de/name.txt" && f.detail == "31/30"));
         assert!(found.iter().any(|f| f.what == "keywords.txt" && f.detail == "de"), "{found:?}");
+    }
+
+    #[test]
+    fn it_is_time_once_a_week_and_after_a_version_came_out() {
+        let at = chrono::Utc::now();
+        let ago = |hours: i64| (at - chrono::Duration::hours(hours)).to_rfc3339();
+        let week = 7 * 24;
+        for (looked_at, tried_at, came_out, is) in [
+            (String::new(), String::new(), false, true),
+            (ago(week - 1), String::new(), false, false),
+            (ago(week), String::new(), false, true),
+            // The last one came to nothing: it counts all the same.
+            (ago(3 * week), ago(1), false, false),
+            (String::new(), ago(1), false, false),
+            (ago(3 * week), ago(week), false, true),
+            (ago(1), ago(1), true, true),
+        ] {
+            let kept = Kept { looked_at, tried_at, came_out, ..Kept::default() };
+            assert_eq!(due(&kept, at), is, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn links_are_looked_at_by_themselves_only_when_they_should_be() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let id = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let go = || {
+            let book = read().unwrap();
+            step(&book, book.project(&id).unwrap())
+        };
+        let ended = |key: &str| {
+            for _ in 0..3_000 {
+                if !is_busy(&format!("{key}:{id}")) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("{key} does not end");
+        };
+        // A project just added is looked over, which writes its profile.
+        ended("health");
+        assert!(!go(), "there are no links");
+
+        // An address that is refused before anything is sent.
+        let mut p = profile::load(&id);
+        p.growth.links = vec!["http://localhost:1/".into()];
+        profile::save(&id, &p).unwrap();
+        worker::pause(&json!({"for": "2h"})).unwrap();
+        assert!(!go(), "paused");
+        worker::pause(&json!({})).unwrap();
+
+        for key in ["grow", "release"] {
+            let (end, wait) = std::sync::mpsc::channel::<()>();
+            assert!(in_background(format!("{key}:{id}"), move || {
+                let _ = wait.recv();
+            }));
+            assert!(!go(), "{key} is under way");
+            drop(end);
+            ended(key);
+        }
+
+        assert!(go(), "never looked at");
+        ended("grow");
+        let kept = load(&id);
+        assert!(kept.found.len() == 1 && !kept.found[0].ok && !kept.looked_at.is_empty() && kept.drafts.is_empty(), "{kept:?}");
+        assert!(!go(), "what failed is not tried again at once");
+
+        came_out(&id).unwrap();
+        assert!(go(), "a version came out");
+        ended("grow");
+        assert!(!go(), "once for each version");
+
+        // Asked for by the person while the pages are still being put there.
+        came_out(&id).unwrap();
+        let (end, wait) = std::sync::mpsc::channel::<()>();
+        assert!(in_background(format!("release:{id}"), move || {
+            let _ = wait.recv();
+        }));
+        assert!(look_now(read().unwrap().project(&id).unwrap()));
+        ended("grow");
+        assert!(load(&id).came_out, "it is looked at again when they are there");
+        drop(end);
+        ended("release");
     }
 }

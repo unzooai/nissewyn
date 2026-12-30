@@ -501,7 +501,7 @@ fn make(id: &str) -> Result<()> {
         for x in mine {
             set_part(id, "package", &x.id, "running", "")?;
             let done = (|| -> Result<String> {
-                let (ok, said) = check::run_in(&project, &copy.dir, &x.build)?;
+                let (ok, said) = check::make_in(&project, &copy.dir, &x.build)?;
                 if !ok {
                     bail!("{}", tail(&said, 1_200));
                 }
@@ -630,6 +630,13 @@ pub(super) fn publish(id: &str, body: &Value) -> Result<()> {
     )
     .map_err(api_error)?;
     update(id, |r| (r.state, r.url) = ("public".into(), text_of(&made, "html_url")))?;
+    // It is out, whatever becomes of the rest. The look waits for the steps
+    // that follow.
+    let look = || {
+        if let Err(e) = growth::came_out(&project.id) {
+            log::warn!("dev work: looking at the links after the release: {e:#}");
+        }
+    };
     let after: Vec<String> = release.parts.iter().filter(|x| x.kind == "after").map(|x| x.id.clone()).collect();
     if !after.is_empty() {
         let id = id.to_string();
@@ -640,7 +647,9 @@ pub(super) fn publish(id: &str, body: &Value) -> Result<()> {
                 }
             }
         });
+        look();
     } else {
+        look();
         ended(id)?;
     }
     Ok(())
@@ -680,7 +689,7 @@ fn part(id: &str, kind: &str, name: &str) -> Result<()> {
                 return Ok((false, format!("still being reviewed: {}", tail(&said, 500))));
             }
         }
-        check::run_in(&project, &copy.dir, &command.replace("{version}", &release.version).replace("{tag}", &tag_of(&p, &release.version)))
+        check::make_in(&project, &copy.dir, &command.replace("{version}", &release.version).replace("{tag}", &tag_of(&p, &release.version)))
     })();
     match done {
         Ok((ok, said)) => set_part(id, kind, name, if ok { "ok" } else { "failed" }, &tail(&said, 1_200))?,
@@ -794,8 +803,27 @@ pub(super) fn step(book: &Book, project: &Project) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{isolated, repositories, sh};
+    use super::super::tests::{github_says, isolated, repositories, sh};
     use super::*;
+
+    #[test]
+    fn once_it_is_public_the_links_are_looked_at() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        std::env::set_var("UNTERM_TEST_CONNECTOR_KEY", "k");
+        let id = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        change(|b| {
+            b.project_mut(&id)?.repo = Some("a/b".into());
+            Ok(())
+        })
+        .unwrap();
+        save(&id, &mut Release { version: "1.1.0".into(), state: "draft".into(), github_id: 5, ..Release::default() }).unwrap();
+        let _server = github_says(vec![("/repos/a/b/releases/5", json!({"html_url": "https://github.com/a/b/releases/5"}))]);
+        assert!(publish(&id, &json!({"confirm": "1.0.0"})).is_err());
+        assert!(!growth::load(&id).came_out, "it is not out");
+        publish(&id, &json!({"confirm": "1.1.0"})).unwrap();
+        assert!(growth::load(&id).came_out);
+    }
 
     fn v(file: &str, how: &str, at: &str) -> Version {
         Version { file: file.into(), how: how.into(), at: at.into() }

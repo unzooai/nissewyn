@@ -196,6 +196,17 @@ pub(super) fn changes(dir: &Path, base: &str) -> Result<Changes> {
     Ok(out)
 }
 
+/// Only how large it is, counted as in [`changes`], while an agent is at work
+/// in the copy: git's index is left alone, or the agent's own git would find
+/// it locked. A file written again as it was is in no `--numstat`, unlike in
+/// `--name-only`, which would list it here.
+pub(super) fn size(dir: &Path, base: &str) -> Result<bounds::Size> {
+    let numstat = git(dir, &["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", "--no-ext-diff", "--no-textconv", "--no-renames", "-z", base])?;
+    let others = unknown(dir)?;
+    let new: usize = others.iter().filter(|name| !bounds::generated(name)).filter_map(|name| text_of_new(&dir.join(name))).map(|text| text.lines().count()).sum();
+    Ok(bounds::Size { files: numstat.split('\0').filter(|e| !e.is_empty()).count() + others.len(), lines: bounds::lines(&numstat) + new })
+}
+
 /// The start of a new file, when it is text.
 fn text_of_new(path: &Path) -> Option<String> {
     use std::io::Read;
