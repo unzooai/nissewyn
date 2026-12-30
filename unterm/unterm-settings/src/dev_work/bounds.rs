@@ -16,9 +16,9 @@ const MANY_LINES: usize = 1_500;
 /// Minutes an agent may be at one item, or at one step of a goal.
 const MINUTES: u64 = 120;
 
-/// How large a change may be. Nought lines: no limit.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Size {
+/// How large a change is, or may be. As a limit, nought lines: no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Size {
     pub files: usize,
     pub lines: usize,
 }
@@ -124,28 +124,120 @@ pub(super) fn keep_time(book: &Book) -> Result<()> {
     }
     for item in book.items.iter().filter(|i| i.status == "working" && !is_busy(&format!("start:{}", i.id))) {
         let Some(why) = out_of_time(book, item) else { continue };
-        match console_tasks::stop(&item_task(&item.id)) {
-            Ok(true) => {}
-            // It ended just now, or has not begun: the next pass knows more.
-            Ok(false) => continue,
-            Err(e) => {
-                log::warn!("dev work: {} did not stop: {e:#}", item.id);
-                continue;
+        cut_off(item, vec![why], CUT_OFF, None, &console_tasks::stop)?;
+    }
+    Ok(())
+}
+
+/// Stop its agent and leave it to the person, with what is done kept in its
+/// copy. `say`: what the agent is told when it is sent on. `changed`: how
+/// many files, when that is known already; git may take its time.
+fn cut_off(item: &Item, holds: Vec<Note>, say: &str, changed: Option<usize>, stop: &dyn Fn(&str) -> Result<bool>) -> Result<()> {
+    match stop(&item_task(&item.id)) {
+        Ok(true) => {}
+        // It ended just now, or has not begun: the next pass knows more.
+        Ok(false) => return Ok(()),
+        Err(e) => {
+            log::warn!("dev work: {} did not stop: {e:#}", item.id);
+            return Ok(());
+        }
+    }
+    let changed = changed.unwrap_or_else(|| changed_files(item));
+    trace::event(&item.id, "held", json!({"ok": false, "holds": holds}));
+    trace::finish(&item.id, json!({"outcome": "held"}));
+    update_item(&item.id, |i| {
+        if i.status != "working" {
+            return;
+        }
+        i.status = "held".into();
+        i.holds = holds;
+        i.changed = changed;
+        i.stuck = Stuck::default();
+        i.say = say.into();
+    })
+}
+
+// ---- size, while it is at work ---------------------------------------------
+
+/// Said to an agent that is sent on after its change had grown too large.
+const TOO_LARGE: &str = "You were stopped in the middle because your change had grown far larger than one piece of work may be. \
+Look at what is in your folder (`git status`, `git diff`), take out what the work does not need, and keep the rest small.";
+
+/// What goes with the person's words to an agent that was stopped for its size.
+pub(super) fn why_cut_off(item: &Item) -> Option<&'static str> {
+    (item.status == "held" && item.say == TOO_LARGE).then_some(TOO_LARGE)
+}
+
+/// How long after one look at the size of a change the next one is taken.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// Why it is stopped in the middle: more than twice what the check lets
+/// through. One that was larger than that when it was sent out has been seen
+/// by the person, and may grow by what one piece of work may have.
+fn far_too_large(project: &Project, item: &Item, now: Size) -> Vec<Note> {
+    if item.talk || mode::any_size(project, item) {
+        return vec![];
+    }
+    let (most, one) = (Size::so_far(project, item), Size::of(project));
+    let over = |now: usize, most: usize, one: usize, began: usize| {
+        let twice = most.saturating_mul(2);
+        now > if began > twice { began.saturating_add(one) } else { twice }
+    };
+    let mut out = vec![];
+    if over(now.files, most.files, one.files, item.began.files) {
+        out.push(note("many_files", now.files.to_string()));
+    }
+    if most.lines > 0 && over(now.lines, most.lines, one.lines, item.began.lines) {
+        out.push(note("many_lines", now.lines.to_string()));
+    }
+    out
+}
+
+struct Look {
+    at: Instant,
+    found: Option<Size>,
+}
+
+/// Stop who has gone far past the size a change may have, long before the
+/// check would say so.
+pub(super) fn keep_size(book: &Book) -> Result<()> {
+    keep_size_by(book, LOOK_EVERY, &console_tasks::stop)
+}
+
+/// Git may need seconds in a large project: it is asked on a thread of its
+/// own, and a later pass acts on the answer.
+fn keep_size_by(book: &Book, every: Duration, stop: &dyn Fn(&str) -> Result<bool>) -> Result<()> {
+    static LOOKS: Mutex<Option<HashMap<String, Look>>> = Mutex::new(None);
+    let at_it: Vec<(&Item, &Project)> = book
+        .items
+        .iter()
+        .filter(|i| i.status == "working" && !i.talk && !i.worktree.is_empty() && !is_busy(&format!("start:{}", i.id)))
+        .filter_map(|i| Some((i, book.project(&i.project).ok()?)))
+        .filter(|(i, p)| !mode::any_size(p, i))
+        .collect();
+    let mut found = vec![];
+    {
+        let mut looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        let looks = looks.get_or_insert_with(HashMap::new);
+        looks.retain(|id, _| at_it.iter().any(|(i, _)| i.id == *id));
+        for (item, project) in at_it {
+            // Just sent out: nothing to see yet.
+            let look = looks.entry(item.id.clone()).or_insert_with(|| Look { at: Instant::now(), found: None });
+            if let Some(size) = look.found.take() {
+                found.push((item, size.files, far_too_large(project, item, size)));
+            } else if look.at.elapsed() >= every {
+                let (id, dir, base) = (item.id.clone(), PathBuf::from(&item.worktree), item.base_commit.clone());
+                in_background(format!("size:{id}"), move || {
+                    let size = guard::size(&dir, &base).map_err(|e| log::info!("dev work: the size of {id} is not known: {e:#}")).ok();
+                    if let Some(look) = LOOKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|l| l.get_mut(&id)) {
+                        *look = Look { at: Instant::now(), found: size };
+                    }
+                });
             }
         }
-        let changed = changed_files(item);
-        trace::event(&item.id, "held", json!({"ok": false, "holds": [why]}));
-        trace::finish(&item.id, json!({"outcome": "held"}));
-        update_item(&item.id, |i| {
-            if i.status != "working" {
-                return;
-            }
-            i.status = "held".into();
-            i.holds = vec![why];
-            i.changed = changed;
-            i.stuck = Stuck::default();
-            i.say = CUT_OFF.into();
-        })?;
+    }
+    for (item, files, holds) in found.into_iter().filter(|(_, _, holds)| !holds.is_empty()) {
+        cut_off(item, holds, TOO_LARGE, Some(files), stop)?;
     }
     Ok(())
 }
@@ -214,7 +306,7 @@ pub(super) fn why_it_stopped(reply: &str) -> (String, Stuck) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::isolated;
+    use super::super::tests::{isolated, repositories, sh};
     use super::*;
 
     #[test]
@@ -265,6 +357,111 @@ mod tests {
         act(&json!({"id": "a", "action": "start"})).unwrap();
         let again = read().unwrap();
         assert_eq!((again.items[0].status.as_str(), again.items[0].worked), ("queued", 0), "it has its time again");
+    }
+
+    #[test]
+    fn only_what_is_far_past_its_size_is_stopped() {
+        let project = Project { most_files: Some(10), most_lines: Some(100), ..Project::default() };
+        let codes = |p: &Project, i: &Item, files, lines| far_too_large(p, i, Size { files, lines }).into_iter().map(|h| h.code).collect::<Vec<_>>();
+        let item = Item::default();
+        assert!(codes(&project, &item, 20, 200).is_empty(), "the check says it when it is done");
+        assert_eq!(codes(&project, &item, 21, 201), ["many_files", "many_lines"]);
+        assert!(codes(&Project { most_lines: Some(0), ..project.clone() }, &item, 1, 1_000_000).is_empty(), "no limit");
+        assert!(codes(&project, &Item { talk: true, ..Item::default() }, 99, 999).is_empty(), "the person is there");
+
+        let step = |fresh| Item { goal: Some(goal::Goal { at: 2, fresh, ..Default::default() }), ..Item::default() };
+        assert!(codes(&project, &step(false), 60, 600).is_empty(), "each step has its share");
+        assert_eq!(codes(&project, &step(false), 60, 601), ["many_lines"]);
+        assert!(codes(&project, &step(true), 9_999, 999_999).is_empty(), "made from nothing");
+
+        // The person saw it at 500 lines and sent it on.
+        let seen = Item { began: Size { files: 1, lines: 500 }, ..Item::default() };
+        assert!(codes(&project, &seen, 1, 600).is_empty(), "not stopped again at once");
+        assert_eq!(codes(&project, &seen, 1, 601), ["many_lines"]);
+    }
+
+    #[test]
+    fn an_agent_that_runs_away_is_stopped_and_its_work_is_kept() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string(), "most_lines": 5})).unwrap();
+        let begin = |id: &str| {
+            change(|b| {
+                b.items.push(Item { id: id.into(), project: project.clone(), ..Item::default() });
+                Ok(())
+            })
+            .unwrap();
+            let book = read().unwrap();
+            let (dir, branch, base) = make_worktree(book.project(&project).unwrap(), book.item(id).unwrap()).unwrap();
+            update_item(id, |i| (i.worktree, i.branch, i.base_commit, i.status) = (dir.clone(), branch, base, "working".into())).unwrap();
+            PathBuf::from(dir)
+        };
+        let (wild, calm) = (begin("wild"), begin("calm"));
+        for dir in [&wild, &calm] {
+            std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+            std::fs::write(dir.join("Cargo.lock"), "x\n".repeat(400)).unwrap();
+        }
+        std::fs::write(wild.join("new.txt"), "x\n".repeat(9)).unwrap();
+        std::fs::write(calm.join("new.txt"), "x\n".repeat(8)).unwrap();
+        for dir in [&wild, &calm] {
+            let base = sh(dir, &["rev-parse", "HEAD"]);
+            sh(dir, &["add", "a.txt"]);
+            let (size, checked) = (guard::size(dir, &base).unwrap(), guard::changes(dir, &base).unwrap());
+            assert_eq!((size.files, size.lines), (checked.files.len(), checked.lines), "as the check counts");
+        }
+
+        let stopped = std::cell::RefCell::new(vec![]);
+        let stop = |task: &str| {
+            stopped.borrow_mut().push(task.to_string());
+            Ok(true)
+        };
+        // Begins to follow them, sends git out, and acts on what it found.
+        let pass = || {
+            keep_size_by(&read().unwrap(), Duration::ZERO, &stop).unwrap();
+            while is_busy("size:wild") || is_busy("size:calm") {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        pass();
+        assert!(stopped.borrow().is_empty(), "the pass itself does not wait for git");
+        pass();
+        pass();
+        assert_eq!(*stopped.borrow(), [item_task("wild")]);
+        let book = read().unwrap();
+        let held = book.item("wild").unwrap();
+        assert_eq!((held.status.as_str(), &held.holds, held.changed), ("held", &vec![note("many_lines", "11")], 3));
+        assert!(wild.join("new.txt").exists());
+        assert_eq!(book.item("calm").unwrap().status, "working");
+        act(&json!({"id": "wild", "action": "revise", "say": "Only a.txt"})).unwrap();
+        let sent = read().unwrap().item("wild").unwrap().clone();
+        assert_eq!((sent.status.as_str(), sent.say), ("queued", format!("Only a.txt\n\n{TOO_LARGE}")), "it knows why it was stopped");
+    }
+
+    #[test]
+    fn a_file_written_again_as_it_was_is_no_change() {
+        let (_env, root) = isolated();
+        let (_, dir) = repositories(root.path());
+        for name in ["same.txt", "mode.sh"] {
+            std::fs::write(dir.join(name), "x\n").unwrap();
+        }
+        sh(&dir, &["add", "-A"]);
+        sh(&dir, &["commit", "-q", "-m", "more"]);
+        let base = sh(&dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("same.txt"), "x\n").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(dir.join("same.txt")).unwrap().set_modified(later).unwrap();
+        assert_eq!(sh(&dir, &["diff-files", "--name-only"]), "same.txt", "git's index does not know it is the same");
+        assert_eq!(guard::size(&dir, &base).unwrap(), Size::default());
+        assert_eq!(sh(&dir, &["diff-files", "--name-only"]), "same.txt", "the index was left alone");
+
+        // No lines either, and changes all the same.
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        sh(&dir, &["add", "empty.txt"]);
+        sh(&dir, &["update-index", "--chmod=+x", "mode.sh"]);
+        #[cfg(unix)]
+        std::fs::set_permissions(dir.join("mode.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(guard::size(&dir, &base).unwrap(), Size { files: 2, lines: 0 });
+        assert_eq!(guard::changes(&dir, &base).unwrap().files, ["empty.txt", "mode.sh"], "as the check counts");
     }
 
     #[test]

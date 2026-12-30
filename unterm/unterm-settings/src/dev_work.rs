@@ -373,6 +373,9 @@ pub struct Item {
     /// Seconds an agent or a check was at it, since the person last sent it on.
     #[serde(default)]
     pub worked: u64,
+    /// How large the change was already when its agent was last sent out.
+    #[serde(default)]
+    pub began: bounds::Size,
     /// What the agent said about why it stopped.
     #[serde(default)]
     pub stuck: bounds::Stuck,
@@ -1775,9 +1778,10 @@ fn tell(item: &mut Item, words: &str) {
         "working" | "checking" => add(&mut item.more),
         "queued" => add(&mut item.say),
         _ => {
+            let why = bounds::why_cut_off(item).map(|why| format!("\n\n{why}")).unwrap_or_default();
             queue(item);
             item.worked = 0;
-            item.say = words.into();
+            item.say = format!("{words}{why}");
             item.push_anyway = false;
         }
     }
@@ -1974,7 +1978,9 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         prompt
     };
     trace::begin(&item, &agent, &prompt);
+    let began = if fresh || item.talk { bounds::Size::default() } else { guard::size(Path::new(&item.worktree), &item.base_commit).unwrap_or_default() };
     update_item(id, |i| {
+        i.began = began;
         i.by = agent.clone();
         i.hand_to.clear();
     })
@@ -2265,6 +2271,9 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     // Before the turns are looked at: one stopped here did not fail.
     if let Err(e) = bounds::keep_time(&book) {
         log::warn!("dev work: keeping time: {e:#}");
+    }
+    if let Err(e) = bounds::keep_size(&read()?) {
+        log::warn!("dev work: keeping to the size: {e:#}");
     }
     if let Err(e) = alone::carry_on(&read()?) {
         log::warn!("dev work: going on: {e:#}");
