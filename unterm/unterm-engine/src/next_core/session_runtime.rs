@@ -119,7 +119,9 @@ pub(super) fn spawn(
     command.env("WEZTERM_PANE", id.to_string());
     if let Some(apart) = cwd.as_deref().and_then(|dir| unterm_protocol::apart_from(std::path::Path::new(dir))) {
         command.env("UNTERM_STATE_DIR", apart);
-        command.env_remove("UNTERM_LOGIN_ITEM");
+        for ours in unterm_protocol::HOST_ENV {
+            command.env_remove(ours);
+        }
     }
     let label = launch::command_label(&command);
     let pair = native_pty_system().openpty(pty_size(cols, rows))?;

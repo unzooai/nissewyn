@@ -349,6 +349,10 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
     dirs_next::home_dir().map(|home| home.join(name))
 }
 
+/// What the product that ships this runtime tells it about itself. Not for
+/// what is developed with it, which may be the same runtime under test.
+pub const HOST_ENV: &[&str] = &["UNTERM_PRODUCT_NAME", "UNTERM_LOGIN_ITEM"];
+
 /// The state directory for programs started in a copy of a project that is
 /// being worked on (`dev/w/<id>`), if `dir` is in one. What is being built
 /// there may be this very runtime: its tests and trial starts must find an
@@ -365,7 +369,7 @@ pub fn apart_from(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     };
     let (copies, inside) = (words(&state_path("dev/w")?), words(dir));
     let id = inside.strip_prefix(copies.as_slice())?.first()?;
-    state_path("dev/apart").map(|root| root.join(id))
+    state_dir().map(|root| root.join("dev").join("apart").join(id))
 }
 
 /// [`state_dir`] joined with `name`, for the common one-liner case.

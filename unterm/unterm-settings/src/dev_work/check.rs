@@ -453,7 +453,10 @@ pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool
 /// runs them (terminals: [`unterm_protocol::apart_from`]).
 pub(super) fn tidy_env(command: &mut Command, project: &Project) {
     if let Ok(dir) = state("dev/apart") {
-        command.env("UNTERM_STATE_DIR", dir.join(&project.id)).env_remove("UNTERM_LOGIN_ITEM");
+        command.env("UNTERM_STATE_DIR", dir.join(&project.id));
+        for ours in unterm_protocol::HOST_ENV {
+            command.env_remove(ours);
+        }
     }
     if let Ok(dir) = state("dev/cache") {
         if std::env::var_os("CARGO_TARGET_DIR").is_none() && Path::new(&project.path).join("Cargo.toml").is_file() {
@@ -490,9 +493,11 @@ mod tests {
     fn what_is_tried_out_does_not_see_our_own_data() {
         let (_env, dir) = super::super::tests::isolated();
         let project = Project { id: "p1".into(), ..Project::default() };
-        let words = if cfg!(windows) { "echo [%UNTERM_STATE_DIR%]" } else { "echo [$UNTERM_STATE_DIR]" };
+        std::env::set_var("UNTERM_PRODUCT_NAME", "Nissewyn");
+        let words = if cfg!(windows) { "echo [%UNTERM_STATE_DIR%]& set UNTERM_" } else { "echo [$UNTERM_STATE_DIR]; env" };
         let (ok, said) = run_in(&project, dir.path(), words).unwrap();
         assert!(ok && said.contains(&format!("[{}]", state("dev/apart").unwrap().join("p1").display())), "{said}");
+        assert!(!said.contains("UNTERM_PRODUCT_NAME"), "{said}");
     }
 
     #[test]
