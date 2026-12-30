@@ -105,6 +105,28 @@ built on the side: give a goal for it.
 - **Growth** checks links and store text by plain code, and writes drafts. It posts nothing.
 - **Outsiders' PRs** are read as text. Their code is never fetched, built or run.
 
+## Letting others use it
+
+After "done" comes one more button. What was made is built in a copy of its newest commit, its
+tests are run, and files that are missing or look like keys stop it. Then:
+
+- **A page** goes to the person's own Cloudflare account (Pages, free). Cloudflare's own tool,
+  `wrangler`, signs in in the browser, keeps the sign-in and uploads; an exact version of it is
+  fetched with `npx`, so Node.js is needed. Nothing passes through us. The person sees what
+  others will see and presses **Make public**: that press is for this very build. A name that is already
+  in their account is refused, so no other site is written over.
+- **A program** becomes an installer or archive in `Documents/Nissewyn/packages`. It is not signed.
+- **What needs a server** that keeps running is said to need one. That is not done yet.
+
+`.nissewyn/ship.json` in the project says which it is, how it is built and what goes out. When it
+isn't there and it isn't a plain page, an agent works it out as a piece of work like any other.
+
+Once public, the address is opened every half hour; three failures in a row, with the internet
+otherwise there, are told. A new version goes out at a press, or by itself if the person turned that on: only
+with passing tests, and the version before comes back if the address stops opening. A version that was
+turned back from is not put out again by itself. It can be taken offline, which deletes only the site
+made here. What people say is pasted in, sorted, and picked by the person as always.
+
 ## When work begins by itself
 
 Not while paused, on battery, with little free disk, or (if chosen) while the computer is in
@@ -115,6 +137,8 @@ are looked at on the computer.
 
 ## Not there yet
 
+- Hosts other than Cloudflare Pages, own domains from the app (they can be added at Cloudflare), and
+  software that needs a server.
 - A signed registry of rules, and finding rules on GitHub: the rules that come with the app
   are the only ones used.
 - Feeds only for watching similar products; pages that need a browser are named, not read.

@@ -3,10 +3,12 @@
 import { Check, ExternalLink, FolderOpen, MessageSquare, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiveWork } from "./dev-live";
+import { GoLive } from "./dev-online";
 import { GoalSteps } from "./dev-platform";
 import { locale, t } from "./i18n";
 import { MarkdownView } from "./markdown-view";
 import { inDesktopApp, openLocal, revealPath } from "./lib/core-connection";
+import { onlineStage } from "./lib/dev-platform";
 import { devErrorText, diaryText, itemActions, makingPart, modeOf, whatIsWrong, type DevItem, type DevProject, type MakingStage } from "./lib/dev-work";
 import type { RuntimeTaskPort } from "./lib/provider";
 import { AccessPicker, ModePicker } from "./work-mode";
@@ -40,11 +42,15 @@ export function Making({
   const [asking, setAsking] = useState<string | null>(null);
   const goal = item.goal;
   const steps = goal?.steps ?? [];
-  const part = makingPart(stage, goal?.state === "planning");
+  // 做完之后，为了给别人用而再改的那一项，算在「给别人用」里。
+  const readying = project.online?.item === item.id && stage !== "taken";
+  const outside = ["live", "package"].includes(onlineStage(project.online));
+  const part = readying ? 4 : makingPart(stage, goal?.state === "planning") + (stage === "taken" && outside ? 1 : 0);
   const canTake = itemActions(item, !project.has_remote).includes("take");
   const send = (action: string, more: Record<string, unknown> = {}, done?: string) =>
     act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
-  const [title, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before, oneButton(item, !project.has_remote));
+  const [usual, words] = told(stage, project, goal?.at ?? 0, steps.length, canTake, item.not_before, oneButton(item, !project.has_remote));
+  const title = readying && stage === "making" ? t("我在把它改成别人也能用的样子") : stage === "taken" && project.online?.live ? t("上线了，别人现在就能用") : usual;
   const mode = modeOf(project, true);
   const diary = (item.diary ?? []).map((did) => ({ at: did.at, text: diaryText(did) })).filter((did) => did.text);
   // 它忙着的时候，随时能插一句。
@@ -55,7 +61,7 @@ export function Making({
   return (
     <section className={`dev-making${yours ? " is-yours" : ""}`} aria-label={t("做到哪了")}>
       <ol className="dev-making-parts">
-        {[t("说想法"), t("看步骤"), t("它来做"), t("打开看看")].map((name, i) => (
+        {[t("说想法"), t("看步骤"), t("它来做"), t("打开看看"), t("给别人用"), t("听反馈")].map((name, i) => (
           <li key={i} className={i < part ? "is-done" : i === part ? "is-now" : ""} aria-current={i === part ? "step" : undefined}>
             <i aria-hidden="true">{i < part ? <Check size={12} /> : i + 1}</i>
             {name}
@@ -124,7 +130,7 @@ export function Making({
       {(asking === null || listening) && (stage === "ready" || stage === "taken" || stage === "making" || stage === "agree" || stage === "look" || stage === "retry") ? (
         <div className="dev-row">
           {(stage !== "making" && stage !== "agree") || steps.some((step) => step.done) ? (
-            <TryOut project={project} item={item} runtime={runtime} primary={stage === "ready" || stage === "taken" || stage === "look"} onOpenTerminal={onOpenTerminal} />
+            <TryOut project={project} item={item} runtime={runtime} primary={stage === "ready" || stage === "look"} onOpenTerminal={onOpenTerminal} />
           ) : null}
           {stage === "look" ? (
             <button type="button" className="dev-button" disabled={busy} onClick={() => void send("next")}>
@@ -170,6 +176,8 @@ export function Making({
           ) : null}
         </div>
       ) : null}
+
+      {stage === "taken" ? <GoLive project={project} runtime={runtime} busy={busy} act={act} /> : null}
 
       {left.length > 0 && stage === "ready" ? (
         <div className="dev-making-wrong">

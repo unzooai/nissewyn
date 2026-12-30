@@ -457,7 +457,7 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
   const confirmed = (words: string) => window.prompt(words)?.trim() ?? "";
   const over = !release || release.state === "done";
 
-  if (!project.repo) return <p className="plugins-empty">{t("发版要项目在 GitHub 上。")}</p>;
+  if (!project.repo) return <p className="plugins-empty">{t("想在 GitHub 上发带版本号的正式版，先把项目放到 GitHub。给别人用不一定要这一步。")}</p>;
   return (
     <div className="dev-list">
       {over ? (

@@ -203,7 +203,7 @@ pub(super) fn save(id: &str, profile: &Profile) -> Result<()> {
 }
 
 pub(super) fn forget(id: &str) {
-    for end in ["json", "pulls.json", "health.json", "release.json", "growth.json"] {
+    for end in ["json", "pulls.json", "health.json", "release.json", "growth.json", "online.json"] {
         if let Ok(dir) = state("dev/projects") {
             let _ = std::fs::remove_file(dir.join(format!("{id}.{end}")));
         }

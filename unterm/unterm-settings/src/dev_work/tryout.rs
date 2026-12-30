@@ -127,7 +127,7 @@ type Sites = Mutex<HashMap<String, (u16, Arc<Mutex<PathBuf>>)>>;
 /// The port the project's pages are on. The same one every time where that
 /// can be had: what a page keeps in the browser belongs to its address, and
 /// would seem lost under another.
-fn site(project: &str, dir: &Path) -> Result<u16> {
+pub(super) fn site(project: &str, dir: &Path) -> Result<u16> {
     static OPEN: OnceLock<Sites> = OnceLock::new();
     let mut open = OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some((port, folder)) = open.get(project) {

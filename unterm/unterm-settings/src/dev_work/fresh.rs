@@ -12,7 +12,7 @@ pub(super) fn home() -> Option<PathBuf> {
 const IGNORE: &str = "node_modules/\n__pycache__/\n.venv/\ntarget/\ndist/\n*.log\n.env\n.env.*\n!.env.example\n.DS_Store\nThumbs.db\n";
 
 /// What tools and GitHub take without quoting: many break on anything else.
-fn plain_name(words: &str) -> String {
+pub(super) fn plain_name(words: &str) -> String {
     let mut out = String::new();
     for c in words.chars() {
         if c.is_ascii_alphanumeric() || c == '_' {

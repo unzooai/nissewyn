@@ -24,6 +24,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Decide, LiveWork, LogView } from "./dev-live";
 import { Making } from "./dev-making";
 import { DevFindings } from "./dev-findings";
+import { GoLive } from "./dev-online";
 import {
   AgentPicker,
   GoalForm,
@@ -453,7 +454,10 @@ export function DevView({
             ) : tab === "health" ? (
               <HealthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
             ) : tab === "release" ? (
-              <ReleaseTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+              <>
+                <GoLive key={`online-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
+                <ReleaseTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+              </>
             ) : tab === "growth" ? (
               <GrowthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} />
             ) : tab === "setup" ? (
