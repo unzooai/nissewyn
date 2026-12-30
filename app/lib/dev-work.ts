@@ -5,7 +5,7 @@
 
 import { t } from "../i18n";
 import { agentName } from "./dev-platform";
-import type { DevAgent, DevGoal, DevHealth, DevPullReview, DevRelease, DevReview, DevWorker } from "./dev-platform";
+import type { DevAgent, DevGoal, DevHealth, DevOnline, DevPullReview, DevRelease, DevReview, DevWorker } from "./dev-platform";
 import type { RuntimeActivity, RuntimeSchedule } from "./runtime-tasks";
 
 /** 出了什么事：运行时给原因码和原话，这里按界面语言说出来。 */
@@ -67,6 +67,8 @@ export type DevProject = {
   author?: string;
   serve?: string;
   release?: DevRelease;
+  /** 上线，或者做成安装包。 */
+  online?: DevOnline;
   health?: DevHealth;
   checking_health?: boolean;
   pull_reviews?: Record<string, DevPullReview>;
@@ -430,7 +432,7 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" |
   return { item, stage: stage() };
 }
 
-/** 四步里的第几步（从 0 数）：说想法、看步骤、它来做、打开看看；全走完是 4。还在列步骤时停下来问人或者卡住的，仍算在「看步骤」。 */
+/** 前四步里的第几步（从 0 数）：说想法、看步骤、它来做、打开看看；都走完是 4，后面是给别人用、听反馈。还在列步骤时停下来问人或者卡住的，仍算在「看步骤」。 */
 export function makingPart(stage: MakingStage, planning = false): number {
   if (planning) return 1;
   return { planning: 1, agree: 1, making: 2, retry: 2, look: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
@@ -652,6 +654,44 @@ export function devNoteText(note: DevNote): string {
       return t("别的项目可能要跟着改：{detail}", { detail });
     case "one_sided":
       return t("样式写死了左右，从右往左的语言会反：{detail}", { detail });
+    case "online_node":
+      return detail
+        ? t("这台电脑上的 Node.js 太旧（{version}），到 nodejs.org 装新版，再回来试一次。", { version: detail })
+        : t("还缺一个免费的工具 Node.js。到 nodejs.org 下载安装，再回来试一次。");
+    case "online_sign_in":
+      return t("还没登录 Cloudflare。");
+    case "online_account":
+      return t("你的 Cloudflare 里有几个账号，先选一个。");
+    case "online_other_account":
+      return t("现在登录的不是放这个网站的那个 Cloudflare 账号。换回原来的账号再试。");
+    case "online_build":
+      return t("没能打包：{detail}", { detail });
+    case "online_test":
+      return t("公开之前跑了一遍测试，没通过：{detail}", { detail });
+    case "online_missing":
+      return t("网页要用的文件不在里面，公开了会打不开：{detail}", { detail });
+    case "online_secret":
+      return t("这些文件里有像密钥的内容，公开后谁都看得到：{detail}", { detail });
+    case "online_too_big":
+      return t("放不上去，太大或者文件太多：{detail}", { detail });
+    case "online_name":
+      return t("网址只能用小写字母、数字和中间的短横线。");
+    case "online_name_taken":
+      return t("你的账号里已经有一个叫 {name} 的网站了，换个名字，免得盖掉它。", { name: detail });
+    case "online_gone":
+      return t("Cloudflare 上找不到 {name} 了，可能在那边被删掉了。", { name: detail });
+    case "online_went_back":
+      return t("新版本放上去后网站打不开，我已经换回上一版。");
+    case "online_cut_off":
+      return t("做到一半被中断了，不确定有没有完成。打开网站看一眼，再试一次。");
+    case "online_nothing":
+      return t("刚才准备的那一版不在了，重新准备一次。");
+    case "online_busy":
+      return t("正在忙，等它做完这一步。");
+    case "online_hosting":
+      return t("Cloudflare 那边没成功：{detail}", { detail });
+    case "online_other":
+      return t("中途出了点问题：{detail}", { detail });
     case "check":
       return t("没能检查：{why}", { why: detail });
     default:

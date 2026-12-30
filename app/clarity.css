@@ -29420,3 +29420,20 @@ body {
 .work-mode select { min-width: 0; max-width: 100%; padding: 6px 9px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; }
 .work-mode p { margin: 0; font-size: 12px; line-height: 1.6; }
 .dev-making .dev-live:has(> .conversation-question) { border: 0; overflow: visible; }
+
+/* ---- 做完以后：给别人用、听反馈 ------------------------------------------ */
+.dev-online { display: grid; min-width: 0; gap: 10px; padding-top: 14px; border-top: 1px solid var(--clarity-line); font-size: 14px; line-height: 1.6; }
+.dev-online > * { min-width: 0; margin: 0; }
+.dev-online h4 { font-size: 16px; line-height: 1.4; }
+.dev-online p { color: var(--clarity-soft); overflow-wrap: anywhere; }
+.dev-online p.is-bad { color: #b3392f; white-space: pre-wrap; }
+.dev-online-address { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.dev-online-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.dev-online-name input,
+.dev-online-name select,
+.dev-online textarea { min-width: 0; max-width: 100%; padding: 7px 10px; border: 1px solid var(--clarity-line); border-radius: 8px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; }
+.dev-online-name input { width: 16em; }
+.dev-online-name input:invalid { border-color: #b3392f; }
+.dev-online details > * { margin-top: 8px; }
+.dev-online label.dev-online-auto { display: flex; align-items: flex-start; gap: 8px; }
+.dev-online textarea { width: 100%; box-sizing: border-box; }

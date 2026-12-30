@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { hasNewer, onlineStage } from "../.test-build/dev-platform.mjs";
 import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
@@ -182,4 +183,19 @@ test("自己会接着做的不算停下，做过什么用它的口气说", () =>
   assert.doesNotMatch(say("handed", "agy>claude-code"), />|claude-code/);
   assert.notEqual(say("finished", "0"), say("finished", "2"));
   assert.equal(say("something_newer"), "", "不认识的不说");
+});
+
+test("给别人用：没点公开就不算上线，退回来的那一版不再催着更新", () => {
+  const at = (more) => onlineStage({ state: "", kind: "site", next: null, live: null, ...more });
+  const one = { commit: "a", at: "" };
+  assert.equal(onlineStage(null), "start");
+  assert.equal(at({}), "start");
+  assert.equal(at({ next: one }), "show");
+  assert.equal(at({ next: one, live: one }), "live");
+  assert.equal(at({ live: one, state: "building" }), "building");
+  assert.equal(at({ kind: "package", next: one }), "package");
+  assert.equal(at({ kind: "server" }), "server");
+  assert.ok(hasNewer({ live: one, newest: "b", passed_over: "" }));
+  assert.ok(!hasNewer({ live: one, newest: "b", passed_over: "b" }) && !hasNewer({ live: one, newest: "a", passed_over: "" }));
+  for (const code of ["online_node", "online_sign_in", "online_test", "online_secret", "online_went_back", "online_cut_off"]) assert.notEqual(devNoteText({ code, detail: "" }), code);
 });

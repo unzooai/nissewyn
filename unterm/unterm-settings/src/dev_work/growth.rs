@@ -77,7 +77,7 @@ fn client() -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops).build()?)
 }
 
-fn fetch(address: &str, most: u64) -> Result<String> {
+pub(super) fn fetch(address: &str, most: u64) -> Result<String> {
     use std::io::Read;
     if !outside(address) {
         bail!("not an address on the internet: {address}");

@@ -54,6 +54,7 @@ mod guides;
 mod ledger;
 mod live;
 mod mode;
+mod online;
 mod profile;
 mod release;
 mod removals;
@@ -1098,6 +1099,7 @@ fn remove_project(id: &str) -> Result<()> {
         trace::forget(&item.id);
     }
     profile::forget(id);
+    online::forget(id);
     change(|book| {
         book.items.retain(|i| i.project != id);
         book.talk.retain(|t| t.project != id);
@@ -2238,6 +2240,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             });
         }
         release::step(&book, project);
+        online::step(&book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
             log::warn!("dev work: answering for {}: {e:#}", project.name);
         }
@@ -2437,7 +2440,7 @@ pub fn start(handler: Arc<McpHandler>) {
 /// Whether something here needs the runtime with no window open.
 pub fn has_work() -> bool {
     read().is_ok_and(|b| {
-        b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || !p.reading.is_empty())
+        b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || !p.reading.is_empty() || online::under_way(&p.id))
             || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking") || !i.not_before.is_empty() && i.status == "failed" || alone::will_go_on(&b, i))
             || b.talk.iter().any(talk::Said::unanswered)
             || b.findings.iter().any(tidy::under_way)
@@ -2735,6 +2738,7 @@ fn view() -> Result<Value> {
             v["tidying"] = json!(is_busy(&format!("tidy:{}", p.id)));
             v["reading_task"] = json!(reading_task(&p.id));
             v["release"] = json!(release::load(&p.id));
+            v["online"] = json!(online::load(&p.id));
             v["health"] = checklist::last(&p.id);
             v["checking_health"] = json!(is_busy(&format!("health:{}", p.id)));
             v["pull_reviews"] = review::told(&p.id);
@@ -2946,6 +2950,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         })()
         .map(done),
         ("POST", "/api/dev/goal") => goal::create(body).map(|id| json!({"id": id})),
+        ("POST", "/api/dev/online") => online::act(body),
         ("POST", "/api/dev/release") => release::act(body).map(done),
         ("POST", "/api/dev/pull") => review::pull_now(Arc::clone(handler), id, body.get("number").and_then(Value::as_u64).unwrap_or(0)).map(|started| json!({"started": started})),
         ("POST", "/api/dev/pull/comment") => review::comment(id, body.get("number").and_then(Value::as_u64).unwrap_or(0), text("text")).map(done),

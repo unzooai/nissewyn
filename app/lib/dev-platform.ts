@@ -55,6 +55,47 @@ export type DevRelease = {
   error: DevNote | null;
 } | null;
 
+/** 让别人也能用：公开成网页，或者做成安装包。null：还没开始。 */
+export type DevOnline = {
+  state: "" | "building" | "work" | "putting" | "removing";
+  kind: "" | "site" | "package" | "server";
+  why: string;
+  /** 正在把它改成能给别人用的那一项。 */
+  item: string;
+  error: DevNote | null;
+  /** 准备好了，还没公开的。 */
+  next: { commit: string; at: string } | null;
+  live: { commit: string; at: string } | null;
+  before: { commit: string; at: string } | null;
+  name: string;
+  account: string;
+  url: string;
+  auto: boolean;
+  passed_over: string;
+  newest: string;
+  /** 能不能打开；null：还不确定。 */
+  up: boolean | null;
+  folder: string;
+} | null;
+
+/** 给别人用走到哪了。 */
+export type OnlineStage = "start" | "building" | "work" | "show" | "putting" | "removing" | "live" | "package" | "server";
+
+export function onlineStage(online: DevOnline | undefined): OnlineStage {
+  if (!online) return "start";
+  if (online.state) return online.state;
+  if (online.live) return "live";
+  if (online.kind === "server") return "server";
+  if (online.next) return online.kind === "package" ? "package" : "show";
+  return "start";
+}
+
+/** 文件夹里的比别人看到的新，而且不是刚退回来的那一版。 */
+export function hasNewer(online: NonNullable<DevOnline>): boolean {
+  const out = online.live ?? (online.kind === "package" ? online.next : null);
+  return Boolean(out && online.newest && online.newest !== out.commit && online.newest !== online.passed_over);
+}
+
 export type DevPullReview = { state: "running" | "done" | "failed"; at: string; error?: string; holds?: DevNote[]; verdict?: DevReview; files?: number; all_files?: number };
 
 export type DevAgent = { id: string; usable: boolean; resting: boolean; allowed: boolean };
