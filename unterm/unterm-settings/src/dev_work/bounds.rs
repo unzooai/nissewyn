@@ -159,6 +159,10 @@ fn cut_off(item: &Item, holds: Vec<Note>, say: &str, changed: Option<usize>, sto
 
 // ---- size, while it is at work ---------------------------------------------
 
+/// How large it was when it was sent out could not be told: this time it is
+/// not stopped in the middle, the check still counts.
+pub(super) const UNKNOWN: Size = Size { files: usize::MAX, lines: usize::MAX };
+
 /// Said to an agent that is sent on after its change had grown too large.
 const TOO_LARGE: &str = "You were stopped in the middle because your change had grown far larger than one piece of work may be. \
 Look at what is in your folder (`git status`, `git diff`), take out what the work does not need, and keep the rest small.";
@@ -179,10 +183,10 @@ fn far_too_large(project: &Project, item: &Item, now: Size) -> Vec<Note> {
         return vec![];
     }
     let (most, one) = (Size::so_far(project, item), Size::of(project));
-    let over = |now: usize, most: usize, one: usize, began: usize| {
-        let twice = most.saturating_mul(2);
-        now > if began > twice { began.saturating_add(one) } else { twice }
-    };
+    let twice = |most: usize| most.saturating_mul(2);
+    // Seen for one of the two is seen: it has its share of both.
+    let seen = item.began.files > twice(most.files) || most.lines > 0 && item.began.lines > twice(most.lines);
+    let over = |now: usize, most: usize, one: usize, began: usize| now > if seen { twice(most).max(began.saturating_add(one)) } else { twice(most) };
     let mut out = vec![];
     if over(now.files, most.files, one.files, item.began.files) {
         out.push(note("many_files", now.files.to_string()));
@@ -378,6 +382,12 @@ mod tests {
         let seen = Item { began: Size { files: 1, lines: 500 }, ..Item::default() };
         assert!(codes(&project, &seen, 1, 600).is_empty(), "not stopped again at once");
         assert_eq!(codes(&project, &seen, 1, 601), ["many_lines"]);
+        // Stopped for its files, with nearly all its lines used too.
+        let seen = Item { began: Size { files: 21, lines: 195 }, ..Item::default() };
+        assert!(codes(&project, &seen, 31, 295).is_empty(), "a share of both");
+        assert_eq!(codes(&project, &seen, 32, 296), ["many_files", "many_lines"]);
+        let unknown = Item { began: UNKNOWN, ..Item::default() };
+        assert!(codes(&project, &unknown, 9_999, 999_999).is_empty(), "left to the check");
     }
 
     #[test]

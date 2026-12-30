@@ -1783,6 +1783,7 @@ export default function HomePage() {
   /** 从新任务里开始的软件项目，“软件开发”页打开就看它。 */
   const [devFocus, setDevFocus] = useState<string | null>(null);
   const [devHealth, setDevHealth] = useState(false);
+  const healthShown = useCallback(() => setDevHealth(false), []);
   const [inspectedRunTaskId, setInspectedRunTaskId] =
     useState<string | null>(null);
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
@@ -13560,6 +13561,7 @@ export default function HomePage() {
             notify={setNotice}
             focus={devFocus}
             focusHealth={devHealth}
+            onHealthShown={healthShown}
             onDecide={decideInConversation}
             onOpenTask={(taskId) => {
               setConversationId(taskId);

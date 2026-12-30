@@ -1978,7 +1978,14 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         prompt
     };
     trace::begin(&item, &agent, &prompt);
-    let began = if fresh || item.talk { bounds::Size::default() } else { guard::size(Path::new(&item.worktree), &item.base_commit).unwrap_or_default() };
+    let began = if fresh || item.talk {
+        bounds::Size::default()
+    } else {
+        guard::size(Path::new(&item.worktree), &item.base_commit).unwrap_or_else(|e| {
+            log::warn!("dev work: the size of {id} is not known: {e:#}");
+            bounds::UNKNOWN
+        })
+    };
     update_item(id, |i| {
         i.began = began;
         i.by = agent.clone();

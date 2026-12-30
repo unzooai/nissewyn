@@ -252,7 +252,10 @@ fn look_now(project: &Project) -> bool {
     in_background(format!("grow:{}", project.id), move || {
         let done = (|| -> Result<()> {
             // Written before: one that fails or is cut off counts too.
-            update(&project.id, |k| (k.tried_at, k.came_out) = (now(), false))?;
+            // While a release is still putting its pages there, this look is
+            // not the one that follows it.
+            let releasing = is_busy(&format!("release:{}", project.id));
+            update(&project.id, |k| (k.tried_at, k.came_out) = (now(), k.came_out && releasing))?;
             let found = look(&project);
             update(&project.id, |k| (k.found, k.looked_at, k.error) = (found, now(), String::new()))
         })();
@@ -430,5 +433,17 @@ mod tests {
         assert!(go(), "a version came out");
         ended("grow");
         assert!(!go(), "once for each version");
+
+        // Asked for by the person while the pages are still being put there.
+        came_out(&id).unwrap();
+        let (end, wait) = std::sync::mpsc::channel::<()>();
+        assert!(in_background(format!("release:{id}"), move || {
+            let _ = wait.recv();
+        }));
+        assert!(look_now(read().unwrap().project(&id).unwrap()));
+        ended("grow");
+        assert!(load(&id).came_out, "it is looked at again when they are there");
+        drop(end);
+        ended("release");
     }
 }

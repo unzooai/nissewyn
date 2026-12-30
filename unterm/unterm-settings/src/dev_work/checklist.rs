@@ -131,7 +131,8 @@ pub(super) fn last(id: &str) -> Value {
 
 /// When it was last looked over, and how many musts failed that the person has
 /// not let go since. None when there is nothing to tell them, or when the
-/// looking itself went wrong.
+/// looking itself went wrong. One that could not be told holds a release up
+/// as well, and is said there: here it would nag about what may be fine.
 pub(super) fn failed_last(id: &str, p: &Profile) -> Option<(String, usize)> {
     let told = last(id);
     if told["error"].is_string() {

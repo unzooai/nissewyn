@@ -630,6 +630,13 @@ pub(super) fn publish(id: &str, body: &Value) -> Result<()> {
     )
     .map_err(api_error)?;
     update(id, |r| (r.state, r.url) = ("public".into(), text_of(&made, "html_url")))?;
+    // It is out, whatever becomes of the rest. The look waits for the steps
+    // that follow.
+    let look = || {
+        if let Err(e) = growth::came_out(&project.id) {
+            log::warn!("dev work: looking at the links after the release: {e:#}");
+        }
+    };
     let after: Vec<String> = release.parts.iter().filter(|x| x.kind == "after").map(|x| x.id.clone()).collect();
     if !after.is_empty() {
         let id = id.to_string();
@@ -640,13 +647,10 @@ pub(super) fn publish(id: &str, body: &Value) -> Result<()> {
                 }
             }
         });
+        look();
     } else {
+        look();
         ended(id)?;
-    }
-    // After the steps have begun: the look waits for them. It is out either
-    // way.
-    if let Err(e) = growth::came_out(&project.id) {
-        log::warn!("dev work: looking at the links after the release: {e:#}");
     }
     Ok(())
 }
