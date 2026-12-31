@@ -331,16 +331,20 @@ pub(super) fn clean(cache: bool) -> Result<usize> {
 
 // ---- what was done --------------------------------------------------------
 
-/// The last day in numbers, and what waits for the person.
+/// The last day in numbers, and what waits for the person: not what goes on
+/// by itself, at its time or in a moment.
 pub(super) fn digest(book: &Book) -> Value {
     let since = chrono::Utc::now() - chrono::Duration::hours(24);
     let lately = |i: &&Item| time(&i.updated_at).is_some_and(|t| t.to_utc() > since);
     let count = |states: &[&str]| book.items.iter().filter(lately).filter(|i| states.contains(&i.status.as_str())).count();
+    // One whose time has just come is being sent out: it does not wait either.
+    let rests = |i: &&Item| tries_again(book, i).is_none() && !alone::will_go_on(book, i);
     json!({
         "done": count(&["done"]),
         "pulls": count(&["pr", "branch"]),
-        "held": book.items.iter().filter(|i| i.status == "held").count(),
-        "failed": count(&["failed"]),
+        // However long ago: it waits until the person has looked.
+        "held": book.items.iter().filter(|i| i.status == "held").filter(rests).count(),
+        "failed": book.items.iter().filter(lately).filter(|i| i.status == "failed").filter(rests).count(),
         "tokens": ledger::view(None)["today"],
     })
 }
@@ -426,6 +430,53 @@ mod tests {
         assert!(set(&json!({"until": "8"})).is_err());
         set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
         assert_eq!(read().unwrap().worker.until, "07:30");
+    }
+
+    #[test]
+    fn the_digest_leaves_out_what_goes_on_by_itself() {
+        let (_env, _dir) = isolated();
+        who::pretend(&["claude-code", "agy"]);
+        let item = |status: &str, code: &str| Item {
+            project: "p".into(),
+            status: status.into(),
+            updated_at: now(),
+            by: "agy".into(),
+            holds: if status == "held" { vec![note(code, "")] } else { vec![] },
+            error: (status == "failed").then(|| note(code, "")),
+            goal: Some(goal::Goal { fresh: true, state: "going".into(), ..Default::default() }),
+            ..Item::default()
+        };
+        let mut book = Book { projects: vec![Project { id: "p".into(), mode: "go".into(), ..Project::default() }], ..Book::default() };
+        book.google_accepted = true;
+        let told = |book: &Book| {
+            let d = digest(book);
+            ["done", "pulls", "held", "failed"].map(|k| d[k].as_u64().unwrap())
+        };
+        book.items = vec![item("done", ""), item("pr", ""), item("branch", ""), item("held", "secret"), item("failed", "stopped")];
+        assert_eq!(told(&book), [1, 2, 1, 1], "these wait for the person");
+        // Another agent takes these over in a moment.
+        book.items.extend([item("held", "test"), item("failed", "agent")]);
+        assert!(book.items[5..].iter().all(|i| alone::will_go_on(&book, i)));
+        assert_eq!(told(&book), [1, 2, 1, 1]);
+        // Its time to try again is set, or has just come.
+        let at = |minutes: i64| (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+        book.items.extend([10, -1].map(|m| Item { not_before: at(m), ..item("failed", "stopped") }));
+        assert_eq!(told(&book), [1, 2, 1, 1]);
+        // Asked at each step, nothing is taken over; what has its time still is.
+        book.projects[0].mode = "step".into();
+        assert_eq!(told(&book), [1, 2, 2, 2]);
+        // In this mode nothing is sent out again, whatever time was set before,
+        // unless the schedule began it.
+        book.projects[0].mode = "usual".into();
+        assert_eq!(told(&book), [1, 2, 2, 4]);
+        book.items[7].auto = true;
+        assert_eq!(told(&book), [1, 2, 2, 3]);
+        book.items[7].failures = 4;
+        assert_eq!(told(&book), [1, 2, 2, 4], "not for ever");
+        // Days later, only what still waits for the person is told.
+        book.items.iter_mut().for_each(|i| i.updated_at = "2020-01-01T00:00:00Z".into());
+        assert_eq!(told(&book), [0, 0, 2, 0]);
+        who::pretend(&[]);
     }
 
     #[test]
