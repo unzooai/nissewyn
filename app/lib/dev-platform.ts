@@ -126,6 +126,31 @@ export type DevGrowth = {
   error: string;
 };
 
+/** 检查网页链接时，一条结果哪里不对；分享图的问题单独占一行：share_image|原因|地址。 */
+export function linkText(detail: string): string {
+  if (detail === "not_a_download") return t("应该是安装包或压缩包，打开却是一个网页");
+  return detail
+    .split("\n")
+    .map((line) => {
+      const [, why, address] = /^share_image\|([^|]*)\|(.*)$/.exec(line) ?? [];
+      switch (why) {
+        case undefined:
+          return line.startsWith("HTTP") ? line : t("缺：{what}", { what: line });
+        case "not_an_image":
+          return t("分享图打开了，但不是图片：{address}", { address });
+        case "not_outside":
+          return t("分享图的地址不是外网地址，没有去打开：{address}", { address });
+        case "bad_address":
+          return t("分享图的地址写错了，没法打开：{address}", { address });
+        case "no_answer":
+          return t("分享图打不开，连不上或者没有回应：{address}", { address });
+        default:
+          return t("分享图打不开，服务器没有给出图片，返回的是 {why}：{address}", { why, address });
+      }
+    })
+    .join(" · ");
+}
+
 const AGENT_NAMES: Record<string, string> = {
   "claude-code": "Claude Code",
   "codex-cli": "Codex",

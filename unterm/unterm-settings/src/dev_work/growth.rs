@@ -68,7 +68,8 @@ fn update(id: &str, f: impl FnOnce(&mut Kept)) -> Result<()> {
 fn outside(address: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(address) else { return false };
     let Some(host) = url.host_str() else { return false };
-    let host = host.trim_matches(['[', ']']);
+    // `localhost.` is `localhost`.
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
     let inner = match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
         Ok(std::net::IpAddr::V6(_)) => true,
@@ -77,13 +78,17 @@ fn outside(address: &str) -> bool {
     matches!(url.scheme(), "http" | "https") && !inner && url.username().is_empty()
 }
 
-fn client() -> Result<reqwest::blocking::Client> {
+/// Every address it is sent on to has to be `outside` as well, or it stops
+/// there without asking.
+fn client() -> reqwest::blocking::ClientBuilder {
     let hops = reqwest::redirect::Policy::custom(|a| if a.previous().len() > 5 || !outside(a.url().as_str()) { a.stop() } else { a.follow() });
-    Ok(reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops).build()?)
+    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops)
 }
 
 /// What an address answered with, as it came.
 struct Got {
+    /// Where it was in the end, after being sent on.
+    at: String,
     /// What the server says it is.
     kind: String,
     bytes: Vec<u8>,
@@ -98,14 +103,15 @@ fn fetch_raw(address: &str, most: u64) -> Result<Got> {
     if !outside(address) {
         bail!("not an address on the internet: {address}");
     }
-    let answer = client()?.get(address).header("User-Agent", "Mozilla/5.0 (compatible; link check)").send().map_err(|e| anyhow!("{}", e.without_url()))?;
+    let answer = client().build()?.get(address).header("User-Agent", "Mozilla/5.0 (compatible; link check)").send().map_err(|e| anyhow!("{}", e.without_url()))?;
     if !answer.status().is_success() {
         bail!("HTTP {}", answer.status().as_u16());
     }
     let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    let at = answer.url().to_string();
     let mut bytes = Vec::new();
     answer.take(most).read_to_end(&mut bytes)?;
-    Ok(Got { kind, bytes })
+    Ok(Got { at, kind, bytes })
 }
 
 /// The shops' limits, by what a text's file is called.
@@ -164,8 +170,54 @@ fn is_a_page(got: &Got) -> bool {
     text.starts_with("<!doctype html") || text.starts_with("<html") || got.kind.starts_with("text/html") && !start.contains(&0)
 }
 
-/// Is what an address answered with all right, and what is wrong if not.
-fn judge(address: &str, got: &Got) -> (bool, String) {
+/// The address of the picture a page is shared with, as the page writes it.
+fn share_image(page: &str) -> Option<String> {
+    let notes = regex::Regex::new(r"(?s)<!--.*?-->").expect("a fixed pattern");
+    let tags = regex::Regex::new(r#"(?i)<meta\s(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("a fixed pattern");
+    let parts = regex::Regex::new(r#"([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("a fixed pattern");
+    let page = notes.replace_all(page, "");
+    let found = tags.find_iter(&page).find_map(|tag| {
+        let (mut is, mut content) = (false, String::new());
+        for part in parts.captures_iter(tag.as_str()) {
+            let value = part.get(2).or(part.get(3)).or(part.get(4)).map_or("", |v| v.as_str().trim());
+            match part[1].to_ascii_lowercase().as_str() {
+                "property" | "name" => is |= value.eq_ignore_ascii_case("og:image"),
+                "content" => content = value.replace("&#38;", "&").replace("&amp;", "&"),
+                _ => {}
+            }
+        }
+        (is && !content.is_empty()).then_some(content)
+    });
+    found
+}
+
+/// Is this a picture? It begins like one, or the server says so and it is not
+/// a web page.
+fn is_an_image(got: &Got) -> bool {
+    let b = &got.bytes;
+    let known = [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff", b"GIF8"].iter().any(|m| b.starts_with(m)) || b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP");
+    known || got.kind.starts_with("image/") && !b.is_empty() && !is_a_page(got)
+}
+
+/// What is wrong with what a share image's address answered with, "" if
+/// nothing: `HTTP 404`, `not_an_image` or `no_answer`.
+fn image_fault(got: Result<Got>) -> String {
+    match got {
+        Ok(got) if is_an_image(&got) => String::new(),
+        Ok(_) => "not_an_image".into(),
+        Err(e) => Some(e.to_string()).filter(|e| e.starts_with("HTTP ")).unwrap_or_else(|| "no_answer".into()),
+    }
+}
+
+/// Open a share image. One that is not on the internet is not asked for.
+fn open_image(address: &str) -> String {
+    if outside(address) { image_fault(fetch_raw(address, 4_000)) } else { "not_outside".into() }
+}
+
+/// Is what an address answered with all right, and what is wrong if not: what
+/// the page lacks, and on a line of its own `share_image|why|address`.
+/// `open` says what is wrong with a picture, "" if nothing.
+fn judge(address: &str, got: &Got, open: impl FnOnce(&str) -> String) -> (bool, String) {
     if names_a_download(address) {
         let web = is_a_page(got);
         return (!web, if web { "not_a_download".into() } else { String::new() });
@@ -177,16 +229,31 @@ fn judge(address: &str, got: &Got) -> (bool, String) {
         .filter(|(mark, _)| html && !page.contains(mark))
         .map(|(_, name)| *name)
         .collect();
-    (lacks.is_empty(), lacks.join(", "))
+    let mut wrong = lacks.join(", ");
+    if let Some(image) = share_image(&page).filter(|_| html) {
+        // Written from the page's own address, it may be a relative one.
+        // One that makes no address is not opened.
+        let (image, why) = match reqwest::Url::parse(&got.at).and_then(|at| at.join(&image)) {
+            Ok(url) => (url.to_string(), open(url.as_str())),
+            Err(_) => (image, "bad_address".to_string()),
+        };
+        if !why.is_empty() {
+            let line = format!("share_image|{why}|{}", clip(&image.split_whitespace().collect::<Vec<_>>().join(" "), 300));
+            wrong = if wrong.is_empty() { line } else { format!("{wrong}\n{line}") };
+        }
+    }
+    (wrong.is_empty(), wrong)
 }
 
 /// Are the pages and downloads there? No agent.
 fn look(project: &Project) -> Vec<Finding> {
     let p = profile::load(&project.id);
     let mut out = Vec::new();
+    // Pages of one site mostly share one picture: it is opened once.
+    let mut images: std::collections::BTreeMap<String, String> = Default::default();
     for link in p.growth.links.iter().take(60) {
         let (ok, detail) = match fetch_raw(link, 200_000) {
-            Ok(got) => judge(link, &got),
+            Ok(got) => judge(link, &got, |image| images.entry(image.into()).or_insert_with(|| open_image(image)).clone()),
             Err(e) => (false, format!("{e:#}")),
         };
         out.push(Finding { kind: "link".into(), ok, what: link.clone(), detail });
@@ -384,14 +451,40 @@ mod tests {
         for fine in ["https://example.com/a", "http://93.184.216.34/"] {
             assert!(outside(fine), "{fine}");
         }
-        for wrong in ["http://localhost:1", "http://127.0.0.1/", "http://192.168.1.1", "http://[::1]/", "file:///etc/x", "http://box/", "http://169.254.169.254/", "https://a:b@example.com/", "x"] {
+        for wrong in ["http://localhost:1", "http://127.0.0.1/", "http://192.168.1.1", "http://[::1]/", "file:///etc/x", "http://box/", "http://169.254.169.254/", "https://a:b@example.com/", "x", "http://localhost./", "http://127.0.0.1./", "http://box.local./"] {
             assert!(!outside(wrong), "{wrong}");
         }
     }
 
     #[test]
+    fn being_sent_on_to_this_computer_is_not_followed() {
+        use std::io::{Read, Write};
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let inside = listen();
+        inside.set_nonblocking(true).unwrap();
+        let port = inside.local_addr().unwrap().port();
+        for host in ["127.0.0.1", "localhost", "localhost."] {
+            let first = listen();
+            let from = format!("http://{}/a.png", first.local_addr().unwrap());
+            let to = format!("http://{host}:{port}/a.png");
+            let sends_on = std::thread::spawn(move || {
+                let (mut asked, _) = first.accept().unwrap();
+                let _ = asked.read(&mut [0; 4_096]);
+                write!(asked, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            // The first address stands for one outside: only `fetch_raw` asks about it.
+            let answer = client().no_proxy().build().unwrap().get(from).send().unwrap();
+            sends_on.join().unwrap();
+            assert_eq!(answer.status().as_u16(), 302, "{host}");
+            assert_eq!(inside.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "{host} was asked");
+        }
+    }
+
+    #[test]
     fn a_download_that_opens_as_a_page_is_wrong() {
-        let judge = |address: &str, kind: &str, bytes: &[u8]| super::judge(address, &Got { kind: kind.into(), bytes: bytes.into() });
+        let judge = |address: &str, kind: &str, bytes: &[u8]| {
+            super::judge(address, &Got { at: address.into(), kind: kind.into(), bytes: bytes.into() }, |image| panic!("no picture is named, {image} is opened"))
+        };
         let whole = "<!DOCTYPE html><html><title>x</title><meta property=\"og:image\"><meta name=\"description\"></html>";
         let (wrong, fine) = ((false, "not_a_download".to_string()), (true, String::new()));
         let file = "application/octet-stream";
@@ -410,6 +503,63 @@ mod tests {
             assert_eq!(judge(address, "text/html", whole.as_bytes()), fine, "{address}");
             assert_eq!(judge(address, "text/html", b"<html><title>x</title></html>"), (false, "og:image, description".to_string()), "{address}");
             assert_eq!(judge(address, "text/plain", b"plain"), fine, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_share_image_that_does_not_open_is_wrong() {
+        let judge = |meta: &str, why: &str| {
+            let page = format!("<html><title>x</title><meta name=\"description\" content=\"x\">{meta}</html>");
+            let mut opened = String::new();
+            // The page was sent on: relative addresses start where it ended.
+            let got = Got { at: "https://www.example.com/zh/about".into(), kind: "text/html".into(), bytes: page.into() };
+            let (ok, detail) = super::judge("https://example.com/", &got, |image| {
+                opened = image.into();
+                why.into()
+            });
+            (ok, detail, opened)
+        };
+        for (meta, address) in [
+            ("<meta property=\"og:image\" content=\"https://cdn.example.com/a.png?x=1&amp;y=2\">", "https://cdn.example.com/a.png?x=1&y=2"),
+            ("<META content='/og.png' property='og:image' />", "https://www.example.com/og.png"),
+            ("<meta property=og:image content=og.png>", "https://www.example.com/zh/og.png"),
+            ("<meta\n  name=\"og:image\"\n  content=\"//cdn.example.com/a>b.png\">", "https://cdn.example.com/a%3Eb.png"),
+            ("<meta property=\"og:image:width\" content=\"9\"><!-- <meta property=\"og:image\" content=\"old.png\"> --><meta property=\"og:image\" content=\"../new.png\">", "https://www.example.com/new.png"),
+        ] {
+            assert_eq!(judge(meta, ""), (true, String::new(), address.to_string()), "{meta}");
+            assert_eq!(judge(meta, "HTTP 404"), (false, format!("share_image|HTTP 404|{address}"), address.to_string()), "{meta}");
+        }
+        // What makes no address is wrong, and nothing is opened.
+        for bad in ["https://", "//", "http://[::1/a.png", "https://example.com:port/a.png"] {
+            let (ok, detail, opened) = judge(&format!("<meta property=\"og:image\" content=\"{bad}\">"), "");
+            assert_eq!((ok, detail, opened), (false, format!("share_image|bad_address|{bad}"), String::new()));
+        }
+        // None is named: as before, and nothing is opened.
+        assert_eq!(judge("", "HTTP 404"), (false, "og:image".to_string(), String::new()));
+        // What else the page lacks is still said.
+        let got = Got { at: "https://example.com/".into(), kind: "text/html".into(), bytes: b"<html><meta property=\"og:image\" content=\"/a.png\"></html>".to_vec() };
+        assert_eq!(super::judge("https://example.com/", &got, |_| "no_answer".into()).1, "title, description\nshare_image|no_answer|https://example.com/a.png");
+    }
+
+    #[test]
+    fn a_share_image_has_to_be_a_picture_on_the_internet() {
+        let fault = |kind: &str, bytes: &[u8]| image_fault(Ok(Got { at: String::new(), kind: kind.into(), bytes: bytes.into() }));
+        for (kind, bytes) in [
+            ("image/png", &b"\x89PNG\r\n\x1a\n\0"[..]),
+            ("application/octet-stream", b"\xff\xd8\xff\xe0"),
+            ("", b"RIFF\0\0\0\0WEBPVP8 "),
+            ("image/svg+xml", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+            ("image/avif", b"\0\0\0\x20ftypavif"),
+        ] {
+            assert_eq!(fault(kind, bytes), "", "{kind}");
+        }
+        for (kind, bytes) in [("text/html", &b"<html>Not found"[..]), ("image/png", b"<!doctype html><html>"), ("image/png", b""), ("text/plain", b"x")] {
+            assert_eq!(fault(kind, bytes), "not_an_image", "{kind}");
+        }
+        assert_eq!(image_fault(Err(anyhow!("HTTP 404"))), "HTTP 404");
+        assert_eq!(image_fault(Err(anyhow!("error sending request"))), "no_answer");
+        for inside in ["http://localhost:1/a.png", "http://192.168.1.1/a.png", "file:///c:/a.png", "data:image/png;base64,AAAA"] {
+            assert_eq!(open_image(inside), "not_outside", "{inside}");
         }
     }
 
