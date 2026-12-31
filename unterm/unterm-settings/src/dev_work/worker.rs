@@ -1,8 +1,8 @@
 //! When work may begin by itself on this computer: not on battery, not while
 //! the person is busy at it (if they ask for that), not while they said to
 //! leave it. Only what starts by itself is held back; what the person starts
-//! starts. Also what keeps the machine fit for it: disk, old copies, proxies
-//! that are gone.
+//! starts. Also what keeps the machine fit for it: disk, memory, old copies,
+//! proxies that are gone.
 
 #[cfg(unix)]
 use std::process::Command;
@@ -117,6 +117,54 @@ fn free_gb() -> Option<u64> {
     })
 }
 
+/// Less memory to be had than this, in bytes, and nothing begins by itself:
+/// 2 GB, counted in 1024s as the disk is.
+const LEAST_MEMORY: u64 = 2 << 30;
+
+/// Memory programs can still have, in bytes, where that can be told.
+fn free_memory() -> Option<u64> {
+    static KEPT: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
+    remembered(&KEPT, 30, || {
+        #[cfg(windows)]
+        {
+            use winapi::um::sysinfoapi::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+            status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("vm_stat").output().ok()?;
+            from_vm_stat(&String::from_utf8_lossy(&out.stdout))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            from_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+        }
+    })
+}
+
+/// Bytes to be had, as macOS tells it: what is free and what it gives back
+/// when asked, which are cached files and what programs marked purgeable.
+/// Those two share no page: file-backed counts the pages of objects that are
+/// not `internal` (`vm_page_pageable_external_count` in XNU), and only
+/// anonymous memory, which is `internal`, is ever made purgeable.
+/// Not the inactive pages: they overlap with both, and would count twice.
+/// The speculative ones are cached files too.
+#[cfg(any(test, target_os = "macos"))]
+fn from_vm_stat(text: &str) -> Option<u64> {
+    let page: u64 = text.split_once("page size of ")?.1.split_whitespace().next()?.parse().ok()?;
+    let pages = |name: &str| text.lines().find_map(|l| l.trim_start().strip_prefix(name)?.trim().trim_end_matches('.').parse::<u64>().ok());
+    Some((pages("Pages free:")? + pages("File-backed pages:")? + pages("Pages purgeable:")?) * page)
+}
+
+/// Bytes to be had, as Linux tells it.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn from_meminfo(text: &str) -> Option<u64> {
+    let kb: u64 = text.lines().find_map(|l| l.trim_start().strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
+    Some(kb << 10)
+}
+
 pub(super) fn paused(rules: &Rules) -> bool {
     rules.paused_until.as_deref().and_then(time).is_some_and(|t| t.to_utc() > chrono::Utc::now())
 }
@@ -140,10 +188,16 @@ pub(super) fn keeps_back(why: &str, item: &Item) -> bool {
 
 /// Why nothing begins by itself just now.
 pub(super) fn waits(rules: &Rules) -> Option<&'static str> {
+    waits_with(rules, free_memory())
+}
+
+fn waits_with(rules: &Rules, memory: Option<u64>) -> Option<&'static str> {
     if paused(rules) {
         Some("paused")
     } else if rules.disk_gb > 0 && free_gb().is_some_and(|gb| gb < rules.disk_gb) {
         Some("disk")
+    } else if memory.is_some_and(|bytes| bytes < LEAST_MEMORY) {
+        Some("memory")
     } else if rules.power_only && on_battery() {
         Some("battery")
     } else if rules.idle_minutes > 0 && idle_seconds().is_some_and(|s| s < rules.idle_minutes * 60) {
@@ -356,6 +410,8 @@ mod tests {
     fn it_waits_while_told_to_and_goes_on_after() {
         let (_env, _dir) = isolated();
         let free = Rules { power_only: false, disk_gb: 0, ..Rules::default() };
+        // Not asked of this computer: it may be short of memory just now.
+        let waits = |rules: &Rules| waits_with(rules, None);
         assert_eq!(waits(&free), None);
         pause(&json!({"for": "2h"})).unwrap();
         let rules = Rules { paused_until: read().unwrap().worker.paused_until, ..free.clone() };
@@ -370,6 +426,42 @@ mod tests {
         assert!(set(&json!({"until": "8"})).is_err());
         set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
         assert_eq!(read().unwrap().worker.until, "07:30");
+    }
+
+    #[test]
+    fn it_waits_while_short_of_memory() {
+        let (_env, _dir) = isolated();
+        let free = Rules { power_only: false, disk_gb: 0, ..Rules::default() };
+        for short in [0, 1_999_999_999, 2_000_000_000, 2 * 1024 * 1024 * 1024 - 1] {
+            assert_eq!(waits_with(&free, Some(short)), Some("memory"), "{short} bytes");
+        }
+        assert_eq!(waits_with(&free, Some(2 * 1024 * 1024 * 1024)), None);
+        assert_eq!(waits_with(&free, None), None, "what cannot be told holds nothing back");
+        let begun = Item { worktree: "w".into(), ..Item::default() };
+        assert!(keeps_back("memory", &Item::default()) && keeps_back("memory", &begun));
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        assert!(free_memory().is_some());
+    }
+
+    #[test]
+    fn memory_is_read_from_what_each_system_says() {
+        let mac = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                            500000.\nPages inactive:                           20000.\nPages speculative:                         1000.\nPages purgeable:                           3000.\nFile-backed pages:                        40000.\nAnonymous pages:                         481000.\n";
+        assert_eq!(from_vm_stat(mac), Some(53_000 * 16_384), "free, cached files and purgeable, each once");
+        assert_eq!(from_vm_stat("nothing of use"), None);
+        let linux = "MemTotal:       16000000 kB\nMemFree:          500000 kB\nMemAvailable:    3000000 kB\n";
+        assert_eq!(from_meminfo(linux), Some(3_000_000 * 1024));
+        assert_eq!(from_meminfo("MemTotal: 16000000 kB\n"), None);
+        let indented = |text: &str| text.replace('\n', "\n   ");
+        assert_eq!(from_vm_stat(&indented(mac)), from_vm_stat(mac));
+        assert_eq!(from_meminfo(&indented(linux)), from_meminfo(linux));
+        // Lined up with spaces, as the kernel writes it, however long the number.
+        let (_env, _dir) = isolated();
+        let free = Rules { power_only: false, disk_gb: 0, ..Rules::default() };
+        for (line, why) in [("MemAvailable:     812344 kB", Some("memory")), ("MemAvailable:   12345678 kB", None)] {
+            let told = from_meminfo(&format!("MemTotal:       16303428 kB\nMemFree:          212340 kB\n{line}\nBuffers:           90112 kB\n"));
+            assert!(told.is_some(), "{line}");
+            assert_eq!(waits_with(&free, told), why, "{line}");
+        }
     }
 
     #[test]

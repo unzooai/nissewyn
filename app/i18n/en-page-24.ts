@@ -81,5 +81,6 @@ export const enPage24: Record<string, string> = {
   "正在忙，等它做完这一步。": "Busy. Wait until this step is done.",
   "Cloudflare 那边没成功：{detail}": "Cloudflare did not accept it: {detail}",
   "中途出了点问题：{detail}": "Something went wrong on the way: {detail}",
+  "测试通过了，但另一个智能体还有意见。没有再反复改，意见写在草稿 PR 里，合并前看一眼。": "The tests pass, but the reviewer still has remarks. Instead of changing it over and over, they are written in the draft PR: look at them before merging.",
   "体检有 {count} 项必过的没过": "Required health checks that failed: {count}",
 };

@@ -115,7 +115,7 @@ fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &st
         && !holds.is_empty()
         && holds.iter().all(|h| REPAIRABLE.contains(&h.code.as_str()));
     let again = mendable && item.trouble == mark;
-    let mend = mendable && (!again || mode::steady(project, item)) && item.repairs < mode::repairs(project, item);
+    let mend = mendable && (!again || mode::steady(project, item)) && item.repairs < mode::tries(project, item, &holds);
     trace::event(&item.id, "held", json!({"ok": false, "holds": holds, "goes_back": mend, "text": tail(said, 3_000)}));
     let mut outcome = "held";
     update_item(&item.id, |i| {
@@ -298,6 +298,15 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
             trace::event(id, "put_off", json!({"ok": true, "holds": holds}));
             holds.clear();
         }
+        if mode::may_show(&project, &item, &holds, verdict == "passed") {
+            update_item(id, |i| {
+                alone::tell(i, "let_go", "");
+                i.warns.push(note("review_left", ""));
+            })
+            .map_err(trouble("check"))?;
+            trace::event(id, "let_go", json!({"ok": true, "holds": holds}));
+            holds.clear();
+        }
         if !holds.is_empty() {
             return hold(&item, &project, holds, &said, &print).map_err(trouble("check"));
         }
@@ -366,6 +375,16 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     goal::step_passed(id).map_err(trouble("check"))
 }
 
+/// What the reviewer still minds, for whoever decides about merging.
+fn left_open(item: &Item) -> String {
+    let told: review::Verdict = serde_json::from_value(item.review.clone()).unwrap_or_default();
+    if told.fine || told.problems.is_empty() {
+        return String::new();
+    }
+    let one = |p: &review::Problem| format!("- [{}] {} {}", p.level, p.at, p.what.split_whitespace().collect::<Vec<_>>().join(" "));
+    format!("\n\nNot settled, look at this before merging:\n{}", told.problems.iter().map(one).collect::<Vec<_>>().join("\n"))
+}
+
 /// Send `head` out as a draft.
 fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(), Note> {
     let item = read().and_then(|b| b.item(id).cloned()).map_err(trouble("push"))?;
@@ -414,6 +433,7 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     if let Some(note) = item.review["summary"].as_str().filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nReview: {note}"));
     }
+    body.push_str(&left_open(&item));
     let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
     match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
         Ok(made) => update_item(id, |i| {
@@ -559,6 +579,15 @@ mod tests {
         std::env::set_var("CARGO_TARGET_DIR", "theirs");
         assert_eq!(told(run_in(&below, dir.path(), words)), "[theirs]");
         assert_eq!(told(make_in(&below, dir.path(), words)), "[theirs]");
+    }
+
+    #[test]
+    fn what_the_reviewer_still_minds_is_in_the_draft() {
+        let told = |level: &str| review::verdict(&format!(r#"{{"summary":"s","problems":[{{"level":"{level}","where":"a.rs:3","what":"waits\ntoo long"}}]}}"#), "r").unwrap();
+        let item = |told: review::Verdict| Item { review: json!(told), ..Item::default() };
+        assert!(left_open(&item(told("must"))).ends_with("\n- [must] a.rs:3 waits too long"));
+        assert_eq!(left_open(&item(told("should"))), "", "it was content");
+        assert_eq!(left_open(&Item::default()), "");
     }
 
     #[test]

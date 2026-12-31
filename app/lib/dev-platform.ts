@@ -153,6 +153,8 @@ export function waitsText(why: string | null | undefined): string {
       return t("你让它歇一会儿，到点自己接着做");
     case "disk":
       return t("磁盘快满了，先不自动开工");
+    case "memory":
+      return t("可用内存不到 2 GB，先不自动开工");
     case "battery":
       return t("在用电池，插上电再自动开工");
     case "in_use":

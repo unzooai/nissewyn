@@ -262,14 +262,33 @@ They say:\n{words}",
     )
 }
 
+/// A short name for it, out of the person's words: without "put this on the
+/// list:" before it, and only the first sentence. It becomes the title of a
+/// pull request. Cut by plain code, so that nobody else's words get in.
+fn title_of(words: &str) -> String {
+    static LEAD: OnceLock<regex::Regex> = OnceLock::new();
+    let lead = LEAD.get_or_init(|| {
+        regex::Regex::new(r"(?i)^(?:第.{1,3}[段件条个]|[^：:。，,]{0,12}(?:清单|后台|排一件|加一件|做一件)[^：:。]{0,16}|(?:please )?(?:add|queue|put)\b[^:.]{0,40}\b(?:list|background|queue|one|item|task))\s*[：:]\s*").expect("a valid pattern")
+    });
+    let mut left = words.lines().map(|l| {
+        let mut l = l.trim();
+        while let Some(found) = lead.find(l) {
+            l = &l[found.end()..];
+        }
+        l
+    });
+    let line = left.find(|l| !l.is_empty()).unwrap_or(words.trim());
+    let ends = line.char_indices().find(|(at, c)| matches!(c, '。' | '！' | '？' | '；') || matches!(c, '.' | '!' | '?' | ';') && line[at + 1..].starts_with(' '));
+    clip(ends.map_or(line, |(at, _)| &line[..at]), 60).trim_end_matches(['。', '.', '；', ';', '，', ',']).to_string()
+}
+
 /// A piece of work in the person's words, first in line to be started.
 fn add(book: &mut Book, project: &str, words: &str) -> Item {
-    let first = words.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(words);
     let mut item = Item {
         id: short_id(),
         project: project.into(),
         kind: "request".into(),
-        title: clip(first, 80).trim_end_matches(['。', '.', '；', ';', '，', ',']).to_string(),
+        title: title_of(words),
         brief: words.into(),
         mine: true,
         at: now(),
@@ -582,6 +601,23 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_the_thing_itself_and_short() {
+        for (words, title) in [
+            ("另外排一件后台单独做的事：内存不够时先不自动开工。做法照现有的", "内存不够时先不自动开工"),
+            ("往清单里加一件，后台单独做：移除项目时，程序也关掉。要有测试。", "移除项目时，程序也关掉"),
+            ("第一段：\n另外排一件后台单独做的事：导出 CSV", "导出 CSV"),
+            ("Add this to the list: export to v1.2 files. With a test.", "export to v1.2 files"),
+            ("登录页点不动：按钮没反应", "登录页点不动：按钮没反应"),
+            ("Fix: the login page", "Fix: the login page"),
+            ("导出要支持 CSV，", "导出要支持 CSV"),
+        ] {
+            assert_eq!(title_of(words), title, "{words}");
+        }
+        assert!(title_of(&"长".repeat(200)).chars().count() <= 61);
+        assert!(!title_of("另外排一件后台单独做的事：").is_empty(), "never without a name");
+    }
+
+    #[test]
     fn what_strangers_wrote_is_asked_about_first() {
         let (_env, root) = isolated();
         let (_, mine) = repositories(root.path());
@@ -627,7 +663,7 @@ mod tests {
         decide(&json!({"id": id, "yes": true})).unwrap();
         assert!(decide(&json!({"id": id, "yes": true})).is_err(), "once");
         assert_eq!(read().unwrap().items.len(), 1);
-        remove_project(&p).unwrap();
+        remove_project(None, &p).unwrap();
         assert!(read().unwrap().talk.is_empty());
     }
 
