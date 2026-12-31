@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devNeedText, hasNewer, onlineStage, waitsText } from "../.test-build/dev-platform.mjs";
+import { devNeedText, hasNewer, linkText, onlineStage, waitsText } from "../.test-build/dev-platform.mjs";
 import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
@@ -193,6 +193,18 @@ test("体检里必过的没过，待确认里说清是几项", () => {
 
 test("内存不够先不自动开工，页面上说明原因", () => {
   assert.equal(waitsText("memory"), "Less than 2 GB of memory is free. Nothing starts by itself for now");
+});
+
+test("分享图打不开，说明原因和地址；其余照旧", () => {
+  const image = "https://example.com/a.png?x=1|2";
+  const said = ["HTTP 404", "not_an_image", "not_outside", "no_answer", "bad_address"].map((why) => linkText(`share_image|${why}|${image}`));
+  assert.equal(said[0], `The share image does not open, the server answered HTTP 404 instead of an image: ${image}`);
+  assert.equal(new Set(said).size, 5, "各说各的");
+  assert.ok(said.every((s) => s.endsWith(image) && !s.includes("share_image")));
+  assert.equal(linkText(`title\nshare_image|HTTP 404|${image}`), `Missing: title · ${said[0]}`);
+  assert.equal(linkText("og:image, description"), "Missing: og:image, description");
+  assert.equal(linkText("HTTP 500"), "HTTP 500");
+  assert.equal(linkText("not_a_download"), "should be an installer or archive, but opens as a web page");
 });
 
 test("给别人用：没点公开就不算上线，退回来的那一版不再催着更新", () => {
