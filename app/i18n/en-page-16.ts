@@ -133,6 +133,7 @@ export const enPage16: Record<string, string> = {
   "这个项目已经加过了": "This project was already added",
   "那里已经有同名的文件夹：{path}": "There's already a folder with that name: {path}",
   "这不是 GitHub 仓库地址": "That isn't a GitHub repository address",
+  "它的终端没关成，过一会儿会自动再试。": "Its terminal didn't close. It will be tried again shortly.",
   "没有这个文件夹": "There's no such folder",
   "有智能体正在做它，先停下来": "An agent is working on it; stop that first",
   "太长了，一次最多 {max} 个字，分几次粘贴": "Too long: up to {max} characters at a time. Paste it in parts",

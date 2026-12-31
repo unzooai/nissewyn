@@ -719,6 +719,7 @@ export function devErrorText(failure: unknown): string {
   if (/not a GitHub repository/.test(raw)) return t("这不是 GitHub 仓库地址");
   if (/\bno_versions\b/.test(raw)) return t("没认出版本号写在哪，在设置的「看全部」里填 versions");
   if (/\bnothing_to_open\b/.test(raw)) return t("还没有能打开看的东西。如果它不是网页，用法写在文件夹里的 README 里。");
+  if (/\bstill_open\b/.test(raw)) return t("它的终端没关成，过一会儿会自动再试。");
   if (/not a folder/.test(raw)) return t("没有这个文件夹");
   if (/agent is working on it/.test(raw)) return t("有智能体正在做它，先停下来");
   const long = /too_long:(\d+)/.exec(raw);

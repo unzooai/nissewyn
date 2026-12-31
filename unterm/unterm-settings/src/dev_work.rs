@@ -60,6 +60,7 @@ mod release;
 mod removals;
 mod review;
 mod talk;
+mod terminals;
 mod tidy;
 mod trace;
 mod tryout;
@@ -2243,6 +2244,9 @@ fn turn_down_first_deletions(book: &Book) {
 }
 
 fn tick(handler: &Arc<McpHandler>) -> Result<()> {
+    // Before anything that ends this early: their project may be gone.
+    tryout::close_again(handler);
+    worker::close_again(handler);
     let book = read()?;
     turn_down_first_deletions(&book);
     removals::point_to_the_list(&book);
@@ -2781,7 +2785,7 @@ fn difference(id: &str) -> Result<Value> {
 }
 
 /// Everything the console shows.
-fn view() -> Result<Value> {
+fn view(handler: &McpHandler) -> Result<Value> {
     let book = read()?;
     let projects: Vec<Value> = book
         .projects
@@ -2797,7 +2801,7 @@ fn view() -> Result<Value> {
             v["health"] = checklist::last(&p.id);
             v["checking_health"] = json!(is_busy(&format!("health:{}", p.id)));
             v["pull_reviews"] = review::told(&p.id);
-            v["bench"] = json!(worker::bench_of(&p.id));
+            v["bench"] = json!(worker::bench_of(handler, &p.id));
             v["folder_missing"] = json!(!p.preparing && !Path::new(&p.path).is_dir());
             v
         })
@@ -2933,7 +2937,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let done = |_: ()| json!({"ok": true});
     let result = match (method, path) {
-        ("GET", "/api/dev") => view(),
+        ("GET", "/api/dev") => view(handler),
         ("POST", "/api/dev/look") => look_at(body.get("path").and_then(Value::as_str).unwrap_or(""))
             .map(|f| json!({"path": f.root, "repo": f.repo, "has_remote": f.has_remote, "base": f.base})),
         ("POST", "/api/dev/project/add") => add_project(body).map(|id| json!({"id": id})),
@@ -3384,11 +3388,11 @@ mod tests {
         let session = worker::serve(&handler, &project, true).unwrap()["session"].clone();
         let item = with_copy(&project);
         assert_eq!(remove(&project), 400, "still being checked");
-        assert!(runs(&session) && worker::bench_of(&project).is_some() && own.join("target").join("made").exists(), "it stays, and so do both");
+        assert!(runs(&session) && worker::bench_of(&handler, &project).is_some() && own.join("target").join("made").exists(), "it stays, and so do both");
 
         update_item(&item.id, |i| i.status = "held".into()).unwrap();
         assert_eq!(remove(&project), 200);
-        assert!(!runs(&session) && worker::bench_of(&project).is_none());
+        assert!(!runs(&session) && worker::bench_of(&handler, &project).is_none());
         assert!(!own.exists());
         assert!(other.join("target").join("made").exists(), "another project's are not touched");
 
@@ -3408,6 +3412,67 @@ mod tests {
         assert_eq!(own.exists(), cfg!(windows));
         #[cfg(windows)]
         drop(held);
+    }
+
+    #[test]
+    fn a_development_server_is_on_while_its_terminal_is_there_and_forgotten_once_it_is_closed() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        unterm_engine::install_next_core_provider();
+        let handler = Arc::new(McpHandler::new());
+        let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        change(|b| {
+            b.project_mut(&project)?.serve = "echo up".into();
+            Ok(())
+        })
+        .unwrap();
+        let runs = |session: &str| console_tasks::terminal_is_open(&handler, session).unwrap();
+        let shown = || view(&handler).unwrap()["projects"][0]["bench"].as_str().map(str::to_string);
+        let post = |path: &str, body: Value| api(&handler, "POST", path, &body).status;
+        let serve = |on: bool| post("/api/dev/serve", json!({"id": project, "on": on}));
+        let look = || text_of(&tryout::open(&handler, &json!({"id": project})).unwrap(), "session");
+
+        // The person closed its terminal: it is off, and starts again at once.
+        assert_eq!(serve(true), 200);
+        let first = shown().unwrap();
+        let listed = |session: &str| console_tasks::terminals(&handler).unwrap()["sessions"].as_array().unwrap().iter().any(|s| s["session_id"] == session);
+        assert!(runs(&first) && listed(&first), "there by either list");
+        console_tasks::terminal_close(&handler, &first).unwrap();
+        assert!(!runs(&first) && !listed(&first));
+        assert_eq!(shown(), None);
+        assert_eq!(serve(true), 200);
+        let second = shown().unwrap();
+        assert!(second != first && runs(&second));
+        // Told to stop with its terminal gone already: that is stopped.
+        console_tasks::terminal_close(&handler, &second).unwrap();
+        terminals::pretend_stuck(true);
+        assert_eq!(serve(false), 200);
+
+        // It does not close: it is still on, no second one starts beside it,
+        // and it is tried again by itself.
+        assert_eq!(serve(true), 200);
+        let third = shown().unwrap();
+        assert_eq!((serve(false), serve(true)), (400, 400));
+        tick(&handler).unwrap();
+        assert_eq!(shown().as_ref(), Some(&third));
+        terminals::pretend_stuck(false);
+        tick(&handler).unwrap();
+        assert!(!runs(&third) && shown().is_none());
+
+        // The same when the project goes meanwhile, also for what was
+        // started to look at it, the one before included.
+        assert_eq!(serve(true), 200);
+        let server = shown().unwrap();
+        let before = look();
+        terminals::pretend_stuck(true);
+        let after = look();
+        assert_eq!(post("/api/dev/project/remove", json!({"id": project})), 200);
+        assert!(read().unwrap().projects.is_empty());
+        let all = [server, before, after];
+        assert!(all.iter().all(|s| runs(s)));
+        terminals::pretend_stuck(false);
+        tick(&handler).unwrap();
+        assert!(!all.iter().any(|s| runs(s)));
     }
 
     #[test]
@@ -3825,7 +3890,7 @@ mod tests {
         assert_eq!((book.findings.len(), book.findings[0].state.as_str(), book.projects[0].tidy_after), (1, "waiting", false));
         let book = next();
         assert_eq!((book.item(&id).unwrap().status.as_str(), book.projects[0].start_after), ("listed", true), "not started before it is judged");
-        assert_eq!(view().unwrap()["items"][0]["check"]["state"], "waiting");
+        assert_eq!(view(&McpHandler::new()).unwrap()["items"][0]["check"]["state"], "waiting");
         let mut f = book.findings[0].clone();
         tidy::weigh(&book.projects[0], &mut f, tidy::answered(r#"{"verdict":"done","points":[{"what":"csv","met":true,"file":"b.rs","quote":"fn export_as_csv() {}"}]}"#).unwrap());
         let (finding, seen) = (f.id.clone(), f.seen.clone());
@@ -3836,7 +3901,7 @@ mod tests {
         .unwrap();
         let book = next();
         assert_eq!((book.item(&id).unwrap().status.as_str(), book.projects[0].start_after), ("listed", false), "done already: not started");
-        assert_eq!(view().unwrap()["items"][0]["check"]["verdict"], "done");
+        assert_eq!(view(&McpHandler::new()).unwrap()["items"][0]["check"]["verdict"], "done");
 
         // Nothing moved: not judged again. Other words: judged again.
         tidy::survey(&p, true).unwrap();
