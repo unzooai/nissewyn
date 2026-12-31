@@ -71,18 +71,101 @@ fn outside(address: &str) -> bool {
     // `localhost.` is `localhost`.
     let host = host.trim_matches(['[', ']']).trim_end_matches('.');
     let inner = match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Ok(ip @ std::net::IpAddr::V4(_)) => is_inner(ip),
+        // Written out as IPv6, none is asked, wherever it leads: all count as
+        // inner here, so the answer is no.
         Ok(std::net::IpAddr::V6(_)) => true,
         Err(_) => host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") || !host.contains('.'),
     };
     matches!(url.scheme(), "http" | "https") && !inner && url.username().is_empty()
 }
 
-/// Every address it is sent on to has to be `outside` as well, or it stops
-/// there without asking.
-fn client() -> reqwest::blocking::ClientBuilder {
-    let hops = reqwest::redirect::Policy::custom(|a| if a.previous().len() > 5 || !outside(a.url().as_str()) { a.stop() } else { a.follow() });
-    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops)
+/// This computer, or a network around it. 198.18.0.0/15 is not one: proxy
+/// software answers with it for names that are outside.
+fn is_inner(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local() || a == 100 && b & 0xc0 == 64
+        }
+        IpAddr::V6(ip) => match ip.segments() {
+            // An IPv4 address written as IPv6 (`::` and `::1` among them), by
+            // way of NAT64, and of 6to4.
+            [0, 0, 0, 0, 0, 0 | 0xffff, a, b] | [0x64, 0xff9b, 0, 0, 0, 0, a, b] | [0x2002, a, b, ..] => {
+                is_inner(Ipv4Addr::from(u32::from(a) << 16 | u32::from(b)).into())
+            }
+            [a, ..] => a & 0xfe00 == 0xfc00 || a & 0xffc0 == 0xfe80 || a & 0xffc0 == 0xfec0,
+        },
+    }
+}
+
+/// How a name is turned into addresses; tests have their own.
+type LookUp = fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>>;
+
+fn look_up(host: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    Ok(std::net::ToSocketAddrs::to_socket_addrs(&(host, 0))?.collect())
+}
+
+/// A name that leads to an inner address, if only as one of several.
+#[derive(Debug)]
+struct LeadsInside;
+
+impl std::fmt::Display for LeadsInside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the name leads to an address that is not on the internet")
+    }
+}
+
+impl std::error::Error for LeadsInside {}
+
+/// Looks names up for the connection itself, so that what was checked is what
+/// is connected to.
+struct Names {
+    /// The hosts that were asked for. Any other name is the proxy's own: it
+    /// may well be on this computer, and it looks up the rest itself.
+    asked: Arc<parking_lot::Mutex<HashSet<String>>>,
+    look_up: LookUp,
+}
+
+impl reqwest::dns::Resolve for Names {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let (host, look_up) = (name.as_str().to_string(), self.look_up);
+        // After being sent on, the name comes as the other side wrote it
+        // (`Example.COM`): it is brought to the form the kept ones have.
+        let asked = reqwest::Url::parse(&format!("http://{host}/")).map_or(true, |url| self.asked.lock().contains(url.host_str().unwrap_or_default()));
+        Box::pin(async move {
+            let found = tokio::task::spawn_blocking(move || look_up(&host)).await??;
+            if asked && found.iter().any(|a| is_inner(a.ip())) {
+                return Err(LeadsInside.into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// For asking `address`. Every address it is sent on to has to be `outside` as
+/// well, or it stops there without asking; and no name may lead inside.
+fn client(address: &str, look_up: LookUp) -> reqwest::blocking::ClientBuilder {
+    let host = |url: &reqwest::Url| url.host_str().unwrap_or_default().to_string();
+    let asked = Arc::new(parking_lot::Mutex::new(reqwest::Url::parse(address).iter().map(host).collect::<HashSet<_>>()));
+    let names = Names { asked: asked.clone(), look_up };
+    let hops = reqwest::redirect::Policy::custom(move |a| {
+        if a.previous().len() > 5 || !outside(a.url().as_str()) {
+            return a.stop();
+        }
+        asked.lock().insert(host(a.url()));
+        a.follow()
+    });
+    reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops).dns_resolver(Arc::new(names))
+}
+
+const NOT_OUTSIDE: &str = "not an address on the internet";
+
+/// Why there was no answer, in the words `fetch_raw` has for it.
+fn no_answer(address: &str, e: reqwest::Error) -> anyhow::Error {
+    let e = anyhow::Error::new(e.without_url());
+    if e.chain().any(|c| c.is::<LeadsInside>()) { anyhow!("{NOT_OUTSIDE}: {address}") } else { anyhow!("{e}") }
 }
 
 /// What an address answered with, as it came.
@@ -101,9 +184,9 @@ pub(super) fn fetch(address: &str, most: u64) -> Result<String> {
 fn fetch_raw(address: &str, most: u64) -> Result<Got> {
     use std::io::Read;
     if !outside(address) {
-        bail!("not an address on the internet: {address}");
+        bail!("{NOT_OUTSIDE}: {address}");
     }
-    let answer = client().build()?.get(address).header("User-Agent", "Mozilla/5.0 (compatible; link check)").send().map_err(|e| anyhow!("{}", e.without_url()))?;
+    let answer = client(address, look_up).build()?.get(address).header("User-Agent", "Mozilla/5.0 (compatible; link check)").send().map_err(|e| no_answer(address, e))?;
     if !answer.status().is_success() {
         bail!("HTTP {}", answer.status().as_u16());
     }
@@ -205,18 +288,19 @@ fn is_an_image(got: &Got) -> bool {
 }
 
 /// What is wrong with what a share image's address answered with, "" if
-/// nothing: `HTTP 404`, `not_an_image` or `no_answer`.
+/// nothing: `HTTP 404`, `not_an_image`, `not_outside` or `no_answer`.
 fn image_fault(got: Result<Got>) -> String {
     match got {
         Ok(got) if is_an_image(&got) => String::new(),
         Ok(_) => "not_an_image".into(),
+        Err(e) if e.to_string().starts_with(NOT_OUTSIDE) => "not_outside".into(),
         Err(e) => Some(e.to_string()).filter(|e| e.starts_with("HTTP ")).unwrap_or_else(|| "no_answer".into()),
     }
 }
 
 /// Open a share image. One that is not on the internet is not asked for.
 fn open_image(address: &str) -> String {
-    if outside(address) { image_fault(fetch_raw(address, 4_000)) } else { "not_outside".into() }
+    image_fault(fetch_raw(address, 4_000))
 }
 
 /// Is what an address answered with all right, and what is wrong if not: what
@@ -533,9 +617,96 @@ mod tests {
         for fine in ["https://example.com/a", "http://93.184.216.34/"] {
             assert!(outside(fine), "{fine}");
         }
-        for wrong in ["http://localhost:1", "http://127.0.0.1/", "http://192.168.1.1", "http://[::1]/", "file:///etc/x", "http://box/", "http://169.254.169.254/", "https://a:b@example.com/", "x", "http://localhost./", "http://127.0.0.1./", "http://box.local./"] {
+        for wrong in ["http://localhost:1", "http://127.0.0.1/", "http://192.168.1.1", "http://[::1]/", "file:///etc/x", "http://box/", "http://169.254.169.254/", "https://a:b@example.com/", "x", "http://localhost./", "http://127.0.0.1./", "http://box.local./", "http://100.64.0.1/"] {
             assert!(!outside(wrong), "{wrong}");
         }
+        // An address needs no looking up: it has to be refused before that.
+        for wrong in ["[::1]", "[::]", "[::ffff:127.0.0.1]", "[::ffff:c0a8:101]", "[fc00::1]", "[fe80::1]", "[64:ff9b::a00:1]", "[2606:4700::1111]"] {
+            let wrong = format!("http://{wrong}:1/");
+            assert!(!outside(&wrong), "{wrong}");
+            assert_eq!(fetch(&wrong, 10).unwrap_err().to_string(), format!("not an address on the internet: {wrong}"));
+        }
+    }
+
+    #[test]
+    fn inner_addresses_are_told_from_outer_ones() {
+        for inner in [
+            "127.0.0.1", "127.9.9.9", "0.0.0.0", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.0", "100.127.255.255", "::", "::1",
+            "fc00::1", "fdff::1", "fe80::1", "febf::1", "fec0::1", "::ffff:127.0.0.1", "::ffff:100.64.0.1", "::192.168.1.1", "64:ff9b::10.0.0.1", "2002:c0a8:101::1",
+        ] {
+            assert!(is_inner(inner.parse().unwrap()), "{inner}");
+        }
+        for outer in [
+            "93.184.216.34", "172.15.0.1", "172.32.0.1", "100.63.255.255", "100.128.0.0", "198.18.0.1", "198.19.255.255", "2606:4700::1111", "::ffff:198.18.0.1",
+            "::ffff:93.184.216.34", "64:ff9b::93.184.216.34", "2002:5db8:d822::1",
+        ] {
+            assert!(!is_inner(outer.parse().unwrap()), "{outer}");
+        }
+    }
+
+    /// Answers one request with `head`; what was asked comes back.
+    fn answers_once(head: String) -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = at.local_addr().unwrap().port();
+        let asked = std::thread::spawn(move || {
+            let (mut to, _) = at.accept().unwrap();
+            let mut said = [0; 4_096];
+            let n = to.read(&mut said).unwrap();
+            write!(to, "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&said[..n]).into_owned()
+        });
+        (port, asked)
+    }
+
+    #[test]
+    fn a_name_that_leads_to_this_computer_is_not_asked() {
+        let to_here: LookUp = |_| Ok(vec![([127, 0, 0, 1], 0).into(), ([192, 168, 1, 1], 0).into()]);
+        let inside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        inside.set_nonblocking(true).unwrap();
+        let named = format!("http://Inside.example.com:{}/a.png", inside.local_addr().unwrap().port());
+        assert!(outside(&named));
+        // Asked for itself, and sent on to from elsewhere.
+        let (port, sends_on) = answers_once(format!("302 Found\r\nLocation: {named}"));
+        for from in [named, format!("http://127.0.0.1:{port}/")] {
+            let e = client(&from, to_here).no_proxy().build().unwrap().get(&from).send().unwrap_err();
+            let e = no_answer(&from, e);
+            assert_eq!(e.to_string(), format!("not an address on the internet: {from}"));
+            assert_eq!(image_fault(Err(e)), "not_outside");
+            assert_eq!(inside.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "{from}");
+        }
+        sends_on.join().unwrap();
+    }
+
+    #[test]
+    fn one_inner_address_among_others_is_enough_to_refuse_a_name() {
+        let found = |look_up: LookUp| {
+            let names = Names { asked: Arc::new(parking_lot::Mutex::new(HashSet::from(["example.com".to_string()]))), look_up };
+            let found = reqwest::dns::Resolve::resolve(&names, "example.com".parse().unwrap());
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(found).map(|all| all.collect::<Vec<_>>())
+        };
+        let outer = [([93, 184, 216, 34], 0).into(), ([198, 18, 0, 7], 0).into()];
+        assert_eq!(found(|_| Ok(vec![([93, 184, 216, 34], 0).into(), ([198, 18, 0, 7], 0).into()])).unwrap(), outer);
+        for mixed in [
+            (|_| Ok(vec![([10, 0, 0, 1], 0).into(), ([93, 184, 216, 34], 0).into()])) as LookUp,
+            |_| Ok(vec![([93, 184, 216, 34], 0).into(), (std::net::Ipv6Addr::LOCALHOST, 0).into()]),
+        ] {
+            assert!(found(mixed).unwrap_err().is::<LeadsInside>());
+        }
+    }
+
+    #[test]
+    fn a_proxy_may_be_inside_and_looks_names_up_itself() {
+        let only_the_proxy: LookUp = |host| {
+            assert_eq!(host, "proxy.example.com", "left to the proxy");
+            Ok(vec![([127, 0, 0, 1], 0).into()])
+        };
+        let (port, asked) = answers_once("200 OK".into());
+        let proxy = reqwest::Proxy::all(format!("http://proxy.example.com:{port}")).unwrap();
+        let address = "http://example.com/a";
+        let answer = client(address, only_the_proxy).proxy(proxy).build().unwrap().get(address).send().unwrap();
+        assert_eq!(answer.status().as_u16(), 200);
+        assert!(asked.join().unwrap().starts_with("GET http://example.com/a "));
     }
 
     #[test]
@@ -545,7 +716,7 @@ mod tests {
         let inside = listen();
         inside.set_nonblocking(true).unwrap();
         let port = inside.local_addr().unwrap().port();
-        for host in ["127.0.0.1", "localhost", "localhost."] {
+        for host in ["127.0.0.1", "localhost", "localhost.", "[::1]", "[::ffff:127.0.0.1]"] {
             let first = listen();
             let from = format!("http://{}/a.png", first.local_addr().unwrap());
             let to = format!("http://{host}:{port}/a.png");
@@ -555,7 +726,7 @@ mod tests {
                 write!(asked, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             });
             // The first address stands for one outside: only `fetch_raw` asks about it.
-            let answer = client().no_proxy().build().unwrap().get(from).send().unwrap();
+            let answer = client(&from, look_up).no_proxy().build().unwrap().get(from).send().unwrap();
             sends_on.join().unwrap();
             assert_eq!(answer.status().as_u16(), 302, "{host}");
             assert_eq!(inside.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "{host} was asked");
