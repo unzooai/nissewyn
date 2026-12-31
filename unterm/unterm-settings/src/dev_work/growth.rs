@@ -264,51 +264,123 @@ fn look(project: &Project) -> Vec<Finding> {
     out
 }
 
-/// What others wrote since the last time, from GitHub and from feeds.
-/// Pages that need a browser are left out and said.
+/// One thing somebody wrote: the mark that says it was read, and its words.
+type Said = (String, String);
+
+/// Where page `n` of the issues since a mark is asked for. From a second
+/// before it: GitHub speaks of what came after a time, and others of the
+/// mark's own second may not be read yet. `new_issues` leaves out the rest.
+fn issues_page(repo: &str, since: &str, n: usize) -> String {
+    let at = since.split('#').next().unwrap_or_default();
+    let from = time(at).map_or_else(|| at.to_string(), |t| (t.to_utc() - chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    format!("/repos/{repo}/issues?state=all&sort=created&direction=desc&per_page=100&page={n}&since={from}")
+}
+
+/// The issues opened after `since`, the oldest first. `page` gets one page of
+/// a hundred, the newest first; pages are asked for until what was read before.
+fn new_issues(repo: &str, since: &str, mut page: impl FnMut(usize) -> Result<Value, Note>) -> Result<Vec<Said>, Note> {
+    // Several can be opened in one second: the number tells them apart. A
+    // mark without one stands for all of its second.
+    let (from, last) = since.split_once('#').map_or((since, u64::MAX), |(t, n)| (t, n.parse().unwrap_or(u64::MAX)));
+    // Sorted, and one that moved to the next page meanwhile is there once.
+    let mut found = std::collections::BTreeMap::new();
+    for n in 1.. {
+        let got = page(n)?;
+        let all = got.as_array().ok_or_else(|| note("github_error", "not a list"))?;
+        for i in all.iter().filter(|i| i["pull_request"].is_null()) {
+            let (at, number) = (text_of(i, "created_at"), i["number"].as_u64().unwrap_or_default());
+            if (at.as_str(), number) > (from, last) {
+                let words = format!("[{repo}#{number}] {}\n{}\n\n", text_of(i, "title"), clip(&text_of(i, "body"), 500));
+                found.insert((at, number), words);
+            }
+        }
+        // Only at one from an earlier second: others of the same second, not
+        // read yet, may be on the next page.
+        if all.len() < 100 || all.last().is_some_and(|i| text_of(i, "created_at").as_str() < from) {
+            break;
+        }
+    }
+    Ok(found.into_iter().map(|((at, number), words)| (format!("{at}#{number}"), words)).collect())
+}
+
+/// What a feed has above the entry `since` stands for, the oldest first.
+fn new_entries(source: &str, text: &str, since: &str) -> Vec<Said> {
+    let tags = regex::Regex::new(r"(?s)<(?:item|entry)\b.*?</(?:item|entry)>").expect("a fixed pattern");
+    let words = regex::Regex::new(r"(?s)<!\[CDATA\[|\]\]>|<[^>]+>").expect("a fixed pattern");
+    let name = regex::Regex::new(r"(?s)<(?:guid|id)\b[^>]*>(.*?)</(?:guid|id)>").expect("a fixed pattern");
+    let mark = |t: &str| hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(t.as_bytes())[..8]);
+    let mut out = Vec::new();
+    for entry in tags.find_iter(text).map(|e| e.as_str()) {
+        // By its id where it has one: an entry that is edited, or counts its
+        // comments, is still found again. Older marks are of the whole entry.
+        let whole = mark(entry);
+        let own = name.captures(entry).map_or_else(|| whole.clone(), |c| mark(c[1].trim()));
+        if own == since || whole == since {
+            break;
+        }
+        let plain = words.replace_all(entry, " ");
+        out.push((own, format!("[{source}] {}\n\n", clip(&plain.split_whitespace().collect::<Vec<_>>().join(" "), 500))));
+    }
+    out.reverse();
+    out
+}
+
+/// As much as goes into `most` characters, one from each source in turn so
+/// that a busy one does not keep the others out, and how far each was read
+/// with that. What does not go in is not marked: it comes the next time.
+fn fit(waiting: Vec<(String, Vec<Said>)>, most: usize) -> (String, Vec<(String, String)>) {
+    let (mut said, mut room, mut upto) = (String::new(), most, std::collections::BTreeMap::new());
+    let mut waiting: Vec<_> = waiting.into_iter().map(|(source, all)| (source, all.into_iter())).collect();
+    while !waiting.is_empty() {
+        waiting.retain_mut(|(source, all)| {
+            let Some((mark, words)) = all.next() else { return false };
+            let long = words.chars().count();
+            if long > room {
+                return false;
+            }
+            room -= long;
+            said.push_str(&words);
+            upto.insert(source.clone(), mark);
+            true
+        });
+    }
+    (said, upto.into_iter().collect())
+}
+
+/// What others wrote since the last time, from GitHub and from feeds, and how
+/// far each source was read with it. Pages that need a browser are left out
+/// and said.
 fn heard(project: &Project, watch: &[String], read_to: &std::collections::BTreeMap<String, String>) -> (String, Vec<(String, String)>, Vec<String>) {
-    let (mut said, mut upto, mut left) = (String::new(), Vec::new(), Vec::new());
+    let (mut waiting, mut upto, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for source in watch.iter().take(20) {
         let since = read_to.get(source).cloned().unwrap_or_default();
         if let Some(repo) = typed_repo(source) {
-            let from = if since.is_empty() { (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true) } else { since };
-            let path = format!("/repos/{repo}/issues?state=all&sort=created&direction=desc&per_page=50&since={from}");
-            match github(project.account.as_deref(), reqwest::Method::GET, &path, None) {
+            let first = since.is_empty();
+            let from = if first { (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true) } else { since };
+            let found = new_issues(&repo, &from, |n| github(project.account.as_deref(), reqwest::Method::GET, &issues_page(&repo, &from, n), None));
+            match found {
                 Ok(all) => {
-                    for i in all.as_array().into_iter().flatten().filter(|i| i["pull_request"].is_null() && text_of(i, "created_at") > from) {
-                        said.push_str(&format!("[{repo}#{}] {}\n{}\n\n", i["number"], text_of(i, "title"), clip(&text_of(i, "body"), 500)));
+                    // Where it began is kept, or the thirty days would move
+                    // on past what is still waiting.
+                    if first {
+                        upto.push((source.clone(), from));
                     }
-                    upto.push((source.clone(), chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+                    waiting.push((source.clone(), all));
                 }
                 Err(e) => left.push(format!("{source}: {}", e.code)),
             }
             continue;
         }
-        match fetch(source, 600_000) {
-            Ok(text) if text.contains("<rss") || text.contains("<feed") => {
-                let tags = regex::Regex::new(r"(?s)<(?:item|entry)\b.*?</(?:item|entry)>").expect("a fixed pattern");
-                let words = regex::Regex::new(r"(?s)<!\[CDATA\[|\]\]>|<[^>]+>").expect("a fixed pattern");
-                let mut newest = String::new();
-                for entry in tags.find_iter(&text).take(40) {
-                    let mark = hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(entry.as_str().as_bytes())[..8]);
-                    if mark == since {
-                        break;
-                    }
-                    if newest.is_empty() {
-                        newest = mark;
-                    }
-                    let plain = words.replace_all(entry.as_str(), " ");
-                    said.push_str(&format!("[{source}] {}\n\n", clip(&plain.split_whitespace().collect::<Vec<_>>().join(" "), 500)));
-                }
-                if !newest.is_empty() {
-                    upto.push((source.clone(), newest));
-                }
-            }
+        match fetch(source, 5_000_000) {
+            Ok(text) if text.contains("<rss") || text.contains("<feed") => waiting.push((source.clone(), new_entries(source, &text, &since))),
             Ok(_) => left.push(format!("{source}: not_a_feed")),
             Err(e) => left.push(format!("{source}: {e:#}")),
         }
     }
-    (clip(&said, 60_000), upto, left)
+    let (said, read) = fit(waiting, 60_000);
+    // After where each began: the later one counts.
+    upto.extend(read);
+    (said, upto, left)
 }
 
 fn prompt(project: &Project, kind: &str, about: &str, material: &str) -> String {
@@ -416,7 +488,10 @@ pub(super) fn run(handler: Arc<McpHandler>, id: &str, kind: &str) -> Result<bool
                 (said, upto, left) = heard(&project, &p.growth.watch, &load(&project.id).read_to);
                 if said.trim().is_empty() {
                     // Nothing new: no agent is asked.
-                    return update(&project.id, |k| k.error = if left.is_empty() { "nothing_new".into() } else { left.join("\n") });
+                    return update(&project.id, |k| {
+                        k.read_to.extend(upto);
+                        k.error = if left.is_empty() { "nothing_new".into() } else { left.join("\n") };
+                    });
                 }
                 given.push_str(&format!("\n\nWhat people wrote\n{said}"));
             }
@@ -561,6 +636,125 @@ mod tests {
         for inside in ["http://localhost:1/a.png", "http://192.168.1.1/a.png", "file:///c:/a.png", "data:image/png;base64,AAAA"] {
             assert_eq!(open_image(inside), "not_outside", "{inside}");
         }
+    }
+
+    #[test]
+    fn what_does_not_go_in_is_read_the_next_time() {
+        let of = |name: &str, n: usize| (name.to_string(), (1..=n).map(|i| (i.to_string(), format!("{name}{i:03}字"))).collect::<Vec<_>>());
+        let all = [of("a", 30), of("b", 3)];
+        let (mut read_to, mut said, mut rounds) = (std::collections::BTreeMap::<String, String>::new(), String::new(), 0);
+        loop {
+            let waiting = all
+                .iter()
+                .map(|(name, list)| {
+                    let done = read_to.get(name).map_or(0, |m| m.parse::<usize>().unwrap());
+                    (name.clone(), list[done..].to_vec())
+                })
+                .collect();
+            // Room for ten, counted in characters.
+            let (now, upto) = fit(waiting, 54);
+            if now.is_empty() {
+                break;
+            }
+            assert!(now.chars().count() <= 54);
+            if rounds == 0 {
+                assert_eq!(upto, [("a".to_string(), "7".to_string()), ("b".to_string(), "3".to_string())], "a busy source leaves room for the other");
+            }
+            (said, rounds) = (said + &now, rounds + 1);
+            read_to.extend(upto);
+        }
+        for (_, words) in all.iter().flat_map(|(_, list)| list) {
+            assert_eq!(said.matches(words.as_str()).count(), 1, "{words}");
+        }
+        assert_eq!(rounds, 4);
+        // A source nothing of which went in is not marked.
+        assert_eq!(fit(vec![of("a", 1)], 4), (String::new(), Vec::new()));
+    }
+
+    #[test]
+    fn issues_beyond_the_first_page_are_heard() {
+        // Three to a second, every tenth a pull request; the newest first.
+        let issue = |n: u64| {
+            let mut i = json!({"number": n, "title": format!("t{n}"), "body": "x".repeat(900), "created_at": format!("2026-12-01T00:{:02}:{:02}Z", n / 180, n / 3 % 60)});
+            if n % 10 == 0 {
+                i["pull_request"] = json!({});
+            }
+            i
+        };
+        let every: Vec<Value> = (1..=350).rev().map(issue).collect();
+        let ask = |since: &str| {
+            let mut pages = 0;
+            let got = new_issues("o/r", since, |n| {
+                pages = n;
+                // One that was on the page before is there again.
+                let start = ((n - 1) * 100).saturating_sub(n - 1);
+                Ok(json!(every.iter().skip(start).take(100).collect::<Vec<_>>()))
+            });
+            (got.unwrap(), pages)
+        };
+        let numbers = |got: &[Said]| got.iter().map(|(mark, _)| mark.split_once('#').unwrap().1.parse::<u64>().unwrap()).collect::<Vec<_>>();
+        let wanted = |after: u64| (after + 1..=350).filter(|n| n % 10 != 0).collect::<Vec<_>>();
+
+        let (all, pages) = ask("2026-11-30T00:00:00Z");
+        assert_eq!((numbers(&all), pages), (wanted(0), 4));
+        assert!(all[0].1.starts_with("[o/r#1] t1\nxxx") && all[0].1.chars().count() < 530, "a long one is cut short");
+        // On from any of them, also in the middle of a second.
+        for (n, (mark, _)) in numbers(&all).into_iter().zip(&all) {
+            assert_eq!(numbers(&ask(mark).0), wanted(n), "{mark}");
+        }
+        assert_eq!(ask(&all.last().unwrap().0), (Vec::new(), 1), "no more pages than it takes");
+        // A mark from before there were numbers: all of its second was read.
+        assert_eq!(numbers(&ask("2026-12-01T00:01:00Z").0), wanted(182));
+
+        // A full page that ends in the very second it was read to is not the
+        // last one, in whatever order that second is listed.
+        let second = |n: u64| json!({"number": n, "title": "t", "body": "", "created_at": "2026-12-01T00:00:07Z"});
+        let down: Vec<Value> = (1..=250).rev().map(second).collect();
+        let up: Vec<Value> = (1..=250).map(second).collect();
+        for listed in [down, up] {
+            let mut pages = 0;
+            let since = "2026-12-01T00:00:07Z#120";
+            let got = new_issues("o/r", since, |n| {
+                pages = n;
+                // A server that leaves out the very second it is asked from.
+                let path = issues_page("o/r", since, n);
+                let from = path.split("&since=").nth(1).unwrap();
+                Ok(json!(listed.iter().filter(|i| text_of(i, "created_at").as_str() > from).skip((n - 1) * 100).take(100).collect::<Vec<_>>()))
+            });
+            assert_eq!((numbers(&got.unwrap()), pages), ((121..=250).collect::<Vec<_>>(), 3));
+        }
+
+        for since in ["2026-12-01T00:00:00Z#5", "2026-12-01T00:00:00Z"] {
+            assert!(issues_page("o/r", since, 2).ends_with("&page=2&since=2026-11-30T23:59:59Z"), "{since}");
+        }
+
+        // A page that fails, or is no list: nothing counts as read.
+        for bad in [Err(note("github_error", "")), Ok(Value::Null)] {
+            let mut bad = Some(bad);
+            assert!(new_issues("o/r", "2026-11-30T00:00:00Z", |n| if n == 1 { Ok(json!(every[..100])) } else { bad.take().unwrap() }).is_err());
+        }
+    }
+
+    #[test]
+    fn a_feed_is_read_on_from_where_it_was_left() {
+        let feed = |to: usize, note: &str| {
+            let entries: String = (1..=to).rev().map(|n| format!("<item><guid isPermaLink=\"false\">id-{n}</guid><title>t{n}.</title><b>{note}</b></item>\n")).collect();
+            format!("<rss>{entries}</rss>")
+        };
+        let all = new_entries("s", &feed(100, ""), "");
+        assert_eq!(all.len(), 100);
+        assert!(all[0].1.contains("t1.") && all[99].1.contains("t100."), "the oldest first");
+        // Left at the 60th; more came and the entries were edited since.
+        let next = new_entries("s", &feed(120, "edited"), &all[59].0);
+        assert!(next.len() == 60 && next[0].1.contains("t61.") && next[59].1.contains("t120."), "{next:?}");
+        // A mark of the whole entry, as it was kept before.
+        let entry = "<item><guid isPermaLink=\"false\">id-90</guid><title>t90.</title><b></b></item>";
+        let old = hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(entry.as_bytes())[..8]);
+        assert_eq!(new_entries("s", &feed(100, ""), &old).len(), 10);
+        // Without an id the whole entry stands for it.
+        let plain = "<feed><entry>b</entry><entry>a</entry></feed>";
+        let both = new_entries("s", plain, "");
+        assert_eq!(new_entries("s", plain, &both[0].0), both[1..]);
     }
 
     #[test]
