@@ -170,8 +170,10 @@ fn is_a_page(got: &Got) -> bool {
     text.starts_with("<!doctype html") || text.starts_with("<html") || got.kind.starts_with("text/html") && !start.contains(&0)
 }
 
-/// The address of the picture a page is shared with, as the page writes it.
-fn share_image(page: &str) -> Option<String> {
+/// What a page says of itself under this name in a `<meta>`, however the tag is
+/// written. `by` is the attributes the name may stand in. One in a comment or
+/// with nothing in it does not count.
+fn meta(page: &str, by: &[&str], name: &str) -> Option<String> {
     let notes = regex::Regex::new(r"(?s)<!--.*?-->").expect("a fixed pattern");
     let tags = regex::Regex::new(r#"(?i)<meta\s(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("a fixed pattern");
     let parts = regex::Regex::new(r#"([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("a fixed pattern");
@@ -179,9 +181,12 @@ fn share_image(page: &str) -> Option<String> {
     let found = tags.find_iter(&page).find_map(|tag| {
         let (mut is, mut content) = (false, String::new());
         for part in parts.captures_iter(tag.as_str()) {
-            let value = part.get(2).or(part.get(3)).or(part.get(4)).map_or("", |v| v.as_str().trim());
+            // Without quotes a `/` belongs to the value, as browsers read it:
+            // `content=a.png/>` is `a.png/`. Alone it only ends the tag.
+            let bare = part.get(4).filter(|v| v.as_str() != "/");
+            let value = part.get(2).or(part.get(3)).or(bare).map_or("", |v| v.as_str().trim());
             match part[1].to_ascii_lowercase().as_str() {
-                "property" | "name" => is |= value.eq_ignore_ascii_case("og:image"),
+                key if by.contains(&key) => is |= value.eq_ignore_ascii_case(name),
                 "content" => content = value.replace("&#38;", "&").replace("&amp;", "&"),
                 _ => {}
             }
@@ -224,13 +229,15 @@ fn judge(address: &str, got: &Got, open: impl FnOnce(&str) -> String) -> (bool, 
     }
     let page = String::from_utf8_lossy(&got.bytes);
     let html = page.contains("<html") || page.contains("<HTML");
-    let lacks: Vec<&str> = [("<title", "title"), ("og:image", "og:image"), ("name=\"description\"", "description")]
+    // The address of the picture it is shared with, as the page writes it.
+    let image = meta(&page, &["property", "name"], "og:image");
+    let lacks: Vec<&str> = [("title", page.contains("<title")), ("og:image", image.is_some()), ("description", meta(&page, &["name"], "description").is_some())]
         .iter()
-        .filter(|(mark, _)| html && !page.contains(mark))
-        .map(|(_, name)| *name)
+        .filter(|(_, there)| html && !there)
+        .map(|(name, _)| *name)
         .collect();
     let mut wrong = lacks.join(", ");
-    if let Some(image) = share_image(&page).filter(|_| html) {
+    if let Some(image) = image.filter(|_| html) {
         // Written from the page's own address, it may be a relative one.
         // One that makes no address is not opened.
         let (image, why) = match reqwest::Url::parse(&got.at).and_then(|at| at.join(&image)) {
@@ -483,9 +490,12 @@ mod tests {
     #[test]
     fn a_download_that_opens_as_a_page_is_wrong() {
         let judge = |address: &str, kind: &str, bytes: &[u8]| {
-            super::judge(address, &Got { at: address.into(), kind: kind.into(), bytes: bytes.into() }, |image| panic!("no picture is named, {image} is opened"))
+            super::judge(address, &Got { at: address.into(), kind: kind.into(), bytes: bytes.into() }, |image| {
+                assert!(!names_a_download(address), "{address} is no page, {image} is opened");
+                String::new()
+            })
         };
-        let whole = "<!DOCTYPE html><html><title>x</title><meta property=\"og:image\"><meta name=\"description\"></html>";
+        let whole = "<!DOCTYPE html><html><title>x</title><meta property=\"og:image\" content=\"/a.png\"><meta name=\"description\" content=\"x\"></html>";
         let (wrong, fine) = ((false, "not_a_download".to_string()), (true, String::new()));
         let file = "application/octet-stream";
         for end in ["msi", "exe", "dmg", "zip", "AppImage", "deb", "tar.gz", "EXE", "msi?from=site#top"] {
@@ -507,6 +517,53 @@ mod tests {
     }
 
     #[test]
+    fn what_a_page_lacks_does_not_hang_on_how_it_is_written() {
+        let lacks = |metas: &str| {
+            let page = format!("<html><title>x</title>{metas}</html>");
+            super::judge("https://example.com/", &Got { at: "https://example.com/".into(), kind: "text/html".into(), bytes: page.into() }, |_| String::new()).1
+        };
+        let image = "<meta property=\"og:image\" content=\"/a.png\">";
+        for there in [
+            "<meta name=\"description\" content=\"It's x\">",
+            "<meta name='description' content='x > y'>",
+            "<meta name=description content=x>",
+            "<meta name=description content=x/>",
+            "<meta name=description content=x />",
+            "<META NAME=\"Description\" CONTENT=\"x\">",
+            "<meta\n  content=\"x\"\n  name = \"description\"\n/>",
+            "<meta name=\"description\" content=\"\"><meta name=\"description\" content=\"x\">",
+        ] {
+            assert_eq!(lacks(&format!("{image}{there}")), "", "{there}");
+        }
+        for not in [
+            "",
+            "<meta name=\"description\">",
+            "<meta name=\"description\" content=\"\">",
+            "<meta name='description' content=' \n '>",
+            "<meta name=description content=>",
+            "<meta name=description content=/>",
+            "<meta name=description content= />",
+            "<!-- <meta name=\"description\" content=\"x\"> -->",
+            "<meta property=\"og:description\" content=\"x\">",
+            "<meta property=\"description\" content=\"x\">",
+            "<meta name=\"keywords\" content='name=\"description\"'>",
+            "<p>name=\"description\"</p>",
+        ] {
+            assert_eq!(lacks(&format!("{image}{not}")), "description", "{not}");
+        }
+        let description = "<meta name=\"description\" content=\"x\">";
+        for not in [
+            "<meta property=\"og:image\" content=\"\">",
+            "<meta property=og:image content=/>",
+            "<!-- <meta property=\"og:image\" content=\"/a.png\"> -->",
+            "<meta property=\"og:image:width\" content=\"9\">",
+            "<p>og:image</p>",
+        ] {
+            assert_eq!(lacks(&format!("{description}{not}")), "og:image", "{not}");
+        }
+    }
+
+    #[test]
     fn a_share_image_that_does_not_open_is_wrong() {
         let judge = |meta: &str, why: &str| {
             let page = format!("<html><title>x</title><meta name=\"description\" content=\"x\">{meta}</html>");
@@ -523,6 +580,8 @@ mod tests {
             ("<meta property=\"og:image\" content=\"https://cdn.example.com/a.png?x=1&amp;y=2\">", "https://cdn.example.com/a.png?x=1&y=2"),
             ("<META content='/og.png' property='og:image' />", "https://www.example.com/og.png"),
             ("<meta property=og:image content=og.png>", "https://www.example.com/zh/og.png"),
+            // Who shares the page asks for this address too.
+            ("<meta property=og:image content=og.png/>", "https://www.example.com/zh/og.png/"),
             ("<meta\n  name=\"og:image\"\n  content=\"//cdn.example.com/a>b.png\">", "https://cdn.example.com/a%3Eb.png"),
             ("<meta property=\"og:image:width\" content=\"9\"><!-- <meta property=\"og:image\" content=\"old.png\"> --><meta property=\"og:image\" content=\"../new.png\">", "https://www.example.com/new.png"),
         ] {
