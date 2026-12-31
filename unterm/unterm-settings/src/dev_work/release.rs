@@ -501,7 +501,7 @@ fn make(id: &str) -> Result<()> {
         for x in mine {
             set_part(id, "package", &x.id, "running", "")?;
             let done = (|| -> Result<String> {
-                let (ok, said) = check::make_in(&project, &copy.dir, &x.build)?;
+                let (ok, said) = check::run_in(&project, &copy.dir, &x.build)?;
                 if !ok {
                     bail!("{}", tail(&said, 1_200));
                 }
@@ -689,7 +689,7 @@ fn part(id: &str, kind: &str, name: &str) -> Result<()> {
                 return Ok((false, format!("still being reviewed: {}", tail(&said, 500))));
             }
         }
-        check::make_in(&project, &copy.dir, &command.replace("{version}", &release.version).replace("{tag}", &tag_of(&p, &release.version)))
+        check::run_in(&project, &copy.dir, &command.replace("{version}", &release.version).replace("{tag}", &tag_of(&p, &release.version)))
     })();
     match done {
         Ok((ok, said)) => set_part(id, kind, name, if ok { "ok" } else { "failed" }, &tail(&said, 1_200))?,

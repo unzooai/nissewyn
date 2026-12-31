@@ -68,7 +68,6 @@ fn commit(dir: &Path, project: &Project, files: &[String], message: &str) -> Res
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(["-c", "core.longpaths=true"]).args(&args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     tidy_env(&mut command, project);
-    share_builds(&mut command, project);
     let ran = exec(command, TEST_LIMIT).map_err(trouble("commit"))?;
     if ran.ok {
         return Ok(());
@@ -452,16 +451,6 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
 
 /// A command of the project's, in a copy of it.
 pub(super) fn run_in(project: &Project, dir: &Path, words: &str) -> Result<(bool, String)> {
-    run(project, dir, words, true)
-}
-
-/// One whose files are wanted afterwards: they are looked for in `dir`, so
-/// it does not build into the store shared by all copies.
-pub(super) fn make_in(project: &Project, dir: &Path, words: &str) -> Result<(bool, String)> {
-    run(project, dir, words, false)
-}
-
-fn run(project: &Project, dir: &Path, words: &str, shared: bool) -> Result<(bool, String)> {
     if words.trim().is_empty() {
         bail!("there is no command to run");
     }
@@ -469,9 +458,6 @@ fn run(project: &Project, dir: &Path, words: &str, shared: bool) -> Result<(bool
     // Unbuffered: Python keeps what it prints to itself until the end otherwise.
     command.current_dir(dir).env("CI", "1").env("PYTHONUNBUFFERED", "1");
     tidy_env(&mut command, project);
-    if shared {
-        share_builds(&mut command, project);
-    }
     let ran = exec(command, TEST_LIMIT)?;
     let mut said = format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim().to_string();
     if ran.timed_out {
@@ -480,30 +466,10 @@ fn run(project: &Project, dir: &Path, words: &str, shared: bool) -> Result<(bool
     Ok((ran.ok, tail(&said, 6_000)))
 }
 
-/// Where the project's Rust is: its own folder or, with no Cargo.toml there,
-/// those right under it that have one.
-pub(super) fn rust_roots(project: &Project) -> Vec<PathBuf> {
-    let root = PathBuf::from(&project.path);
-    if root.join("Cargo.toml").is_file() {
-        return vec![root];
-    }
-    std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("Cargo.toml").is_file()).collect()
-}
-
-/// One build store for all copies of a project: each building its own fills
-/// a disk in a day. Not with several Rust projects side by side: what they
-/// build may have the same name, and one would run the other's.
-fn share_builds(command: &mut Command, project: &Project) {
-    if std::env::var_os("CARGO_TARGET_DIR").is_some() || rust_roots(project).len() != 1 {
-        return;
-    }
-    if let Ok(dir) = state("dev/cache") {
-        command.env("CARGO_TARGET_DIR", dir.join(&project.id).join("target"));
-    }
-}
-
 /// What our own commands start with: no proxy that is not there any more,
-/// and a state folder apart: the project may be this very program, whose
+/// each copy's builds in the copy itself (two of one project in one build
+/// folder have the same names, and cargo then runs the other's tests and
+/// says they passed), and a state folder apart: the project may be this very program, whose
 /// tests would else write into the data of the one that runs them
 /// (terminals: [`unterm_protocol::apart_from`]).
 fn tidy_env(command: &mut Command, project: &Project) {
@@ -513,6 +479,7 @@ fn tidy_env(command: &mut Command, project: &Project) {
             command.env_remove(ours);
         }
     }
+    command.env_remove("CARGO_TARGET_DIR");
     for name in worker::dead_proxies() {
         command.env_remove(name);
     }
@@ -551,34 +518,23 @@ mod tests {
     }
 
     #[test]
-    fn copies_share_one_build_store_when_there_is_one_rust_project() {
+    fn a_copy_is_tested_with_its_own_builds() {
         let (_env, dir) = super::super::tests::isolated();
+        // Even where the person builds everything into one place.
+        std::env::set_var("CARGO_TARGET_DIR", dir.path().join("all"));
+        let project = Project { id: "p1".into(), path: dir.path().display().to_string(), ..Project::default() };
+        for who in ["first", "second"] {
+            let copy = dir.path().join(who);
+            std::fs::create_dir_all(copy.join("src")).unwrap();
+            std::fs::write(copy.join("Cargo.toml"), "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n").unwrap();
+            std::fs::write(copy.join("src").join("lib.rs"), format!("#[test] fn t() {{ println!(\"this is the {who}\") }}")).unwrap();
+        }
+        // Written before the other's was built: by its times it looks done.
+        for who in ["first", "second"] {
+            let (ok, said) = run_in(&project, &dir.path().join(who), "cargo test --offline -- --nocapture").unwrap();
+            assert!(ok && said.contains(&format!("this is the {who}")), "{said}");
+        }
         std::env::remove_var("CARGO_TARGET_DIR");
-        let make = |id: &str, manifests: &[&str]| {
-            let root = dir.path().join(id);
-            std::fs::create_dir_all(root.join("docs")).unwrap();
-            for m in manifests {
-                std::fs::create_dir_all(root.join(m)).unwrap();
-                std::fs::write(root.join(m).join("Cargo.toml"), "").unwrap();
-            }
-            Project { id: id.into(), path: root.display().to_string(), ..Project::default() }
-        };
-        // In brackets, or nothing (cmd leaves the name of one that is not set).
-        let words = if cfg!(windows) { "echo [%CARGO_TARGET_DIR%]" } else { "echo [$CARGO_TARGET_DIR]" };
-        let none = if cfg!(windows) { "[%CARGO_TARGET_DIR%]" } else { "[]" };
-        let told = |ran: Result<(bool, String)>| ran.unwrap().1;
-        let store = |id: &str| format!("[{}]", state("dev/cache").unwrap().join(id).join("target").display());
-
-        let below = make("below", &["app"]);
-        assert_eq!(told(run_in(&below, dir.path(), words)), store("below"));
-        assert_eq!(told(make_in(&below, dir.path(), words)), none, "a package is looked for in the copy");
-        assert_eq!(told(run_in(&make("top", &["", "a", "b"]), dir.path(), words)), store("top"));
-        assert_eq!(told(run_in(&make("several", &["a", "b"]), dir.path(), words)), none, "they do not mix");
-        assert_eq!(told(run_in(&make("no_rust", &[]), dir.path(), words)), none);
-
-        std::env::set_var("CARGO_TARGET_DIR", "theirs");
-        assert_eq!(told(run_in(&below, dir.path(), words)), "[theirs]");
-        assert_eq!(told(make_in(&below, dir.path(), words)), "[theirs]");
     }
 
     #[test]

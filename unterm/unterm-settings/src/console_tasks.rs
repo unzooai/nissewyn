@@ -64,6 +64,9 @@ const POLL: Duration = Duration::from_millis(700);
 const MAX_ACTIVITY: usize = 300;
 /// Tools a CLI calls to manage itself rather than to do the work.
 const HOUSEKEEPING_TOOLS: &[&str] = &["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"];
+/// From this many characters on, what an agent says is a report and not a
+/// word on the way.
+const REPORT: usize = 160;
 /// The most of a reply one turn keeps (bytes).
 const MAX_REPLY: usize = 64 * 1024;
 
@@ -1226,7 +1229,7 @@ fn run_view(run: &Run, step: Option<&Step>) -> Value {
 fn turn_view(run: &Run, step: Option<&Step>) -> Value {
     let mut view = run_view(run, step);
     let detail = step.map(|s| &s.detail);
-    for key in ["prompt", "reply", "fold", "activity", "continued", "terminals", "tabs", "purpose", "saved_skills", "skill_error", "helpers", "handovers", "attached", "memories", "proposed", "taken_over"] {
+    for key in ["prompt", "reply", "closing", "fold", "activity", "continued", "terminals", "tabs", "purpose", "saved_skills", "skill_error", "helpers", "handovers", "attached", "memories", "proposed", "taken_over"] {
         view[key] = detail.and_then(|d| d.get(key)).cloned().unwrap_or(Value::Null);
     }
     for key in ["activity", "terminals", "tabs", "helpers"] {
@@ -2310,6 +2313,9 @@ struct Turn {
     /// Something other than the answer came since its last words -- a tool
     /// call, a question -- so the next words are a new paragraph.
     paragraph: bool,
+    /// Where in the text it spoke again after using a tool.
+    spoke: Vec<usize>,
+    called: bool,
     /// What the agent did, one entry per tool call, in order.
     activity: Vec<Value>,
     /// Where it works, for judging its edits.
@@ -2344,6 +2350,9 @@ impl Turn {
                     }
                     if !text.trim().is_empty() {
                         self.paragraph = false;
+                        if std::mem::take(&mut self.called) {
+                            self.spoke.push(self.text.len());
+                        }
                     }
                     self.text.push_str(text);
                 }
@@ -2356,7 +2365,10 @@ impl Turn {
                     .map(str::to_string)
                     .or(self.error.take());
             }
-            "tool_call.requested" => self.tool_requested(event),
+            "tool_call.requested" => {
+                self.called = true;
+                self.tool_requested(event);
+            }
             "tool_call.result" => {
                 let id = event.get("external_call_id").and_then(Value::as_str);
                 let mut tool = None;
@@ -2554,7 +2566,26 @@ impl Turn {
     /// Everything the agent said this turn, as its reply. A very long reply
     /// keeps its beginning and its end.
     fn reply(&self) -> String {
-        let text = self.text.trim();
+        Self::shortened(self.text.trim())
+    }
+
+    /// What it said when it was through, without what it said to itself on
+    /// the way ("still building, I wait"). Its report may be followed by a
+    /// last small step and a word on it: from the last part that is one.
+    fn closing(&self) -> String {
+        let mut end = self.text.len();
+        for &from in self.spoke.iter().rev() {
+            if self.text[from..end].trim().chars().count() >= REPORT {
+                return Self::shortened(self.text[from..].trim());
+            }
+            end = from;
+        }
+        let last = self.spoke.last().map_or("", |&from| self.text[from..].trim());
+        let whole = self.text[..end].trim().chars().count() >= REPORT || last.chars().count() < 20;
+        if whole { self.reply() } else { last.to_string() }
+    }
+
+    fn shortened(text: &str) -> String {
         if text.len() <= MAX_REPLY {
             return text.to_string();
         }
@@ -2605,6 +2636,7 @@ fn follow_helpers(hub: &str, followed: &mut Vec<Followed>, cwd: Option<&str>) ->
                     known.prompt = helper.prompt;
                     known.turn.ended = None;
                     known.turn.text.clear();
+                    known.turn.spoke.clear();
                     known.changed = true;
                 }
             }
@@ -2874,6 +2906,9 @@ fn follow(task: TaskId, run: RunId, step: StepId, session: String, mut detail: V
     detail["summary"] = json!(turn.summary());
     let (reply, said_waiting) = super::browser::take_waiting_mark(&turn.reply());
     detail["reply"] = json!(reply);
+    if detail["trigger"] == "dev" {
+        detail["closing"] = json!(super::browser::take_waiting_mark(&turn.closing()).0);
+    }
     // Its helpers' browser is the same one. Asked itself, not taken from the
     // agent's word: a page that failed is not a browser that is gone.
     let needs_browser = said_waiting || turn.browser_failed || helpers.iter().any(|h| h.turn.browser_failed);
@@ -4892,6 +4927,33 @@ mod tests {
         // Before the start: all of it; past the end: nothing more.
         assert_eq!(kept_from(kept.clone(), Some(0))["text"], "a\nb\nc");
         assert_eq!(kept_from(kept, Some(40))["row_count"], 0);
+    }
+
+    #[test]
+    fn the_closing_words_leave_out_what_was_said_on_the_way() {
+        let report = "Removing a project closes its server. ".repeat(8);
+        let told = |parts: &[&str]| {
+            let mut turn = Turn::default();
+            for part in parts {
+                turn.read(&json!({"event": "tool_call.requested", "tool_call": {"tool": "Bash", "arguments": {}}}));
+                for piece in part.split_inclusive(' ') {
+                    turn.read(&json!({"event": "output.delta", "stream": "assistant", "text": piece}));
+                }
+            }
+            turn.closing()
+        };
+        assert_eq!(told(&["Still building.", &report]), report.trim());
+        assert_eq!(told(&[&report, "Look at the screen.", &report]), report.trim());
+        // A last small step after the report.
+        assert_eq!(told(&["Still building.", &report, "Cleaned up."]), format!("{}\n\nCleaned up.", report.trim()));
+        assert_eq!(told(&["Still building.", "It is done, and the tests pass."]), "It is done, and the tests pass.");
+        assert_eq!(told(&["Mended the test.", "Done."]), "Mended the test.\n\nDone.", "too little by itself");
+        assert_eq!(told(&[]), "");
+        let mut turn = Turn::default();
+        turn.read(&json!({"event": "output.delta", "stream": "assistant", "text": report}));
+        turn.read(&json!({"event": "tool_call.requested", "tool_call": {"tool": "Bash", "arguments": {}}}));
+        turn.read(&json!({"event": "output.delta", "stream": "assistant", "text": "The folder is clean again now."}));
+        assert_eq!(turn.closing(), format!("{}\n\nThe folder is clean again now.", report.trim()), "said before any tool");
     }
 
     #[test]

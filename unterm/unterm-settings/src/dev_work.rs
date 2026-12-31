@@ -2078,7 +2078,12 @@ fn follow_work(id: &str) -> Result<()> {
     if ended == "succeeded" && item.status == "working" && item.goal.as_ref().is_some_and(|g| g.state == "planning") {
         return goal::take_plan(id, &reply);
     }
-    turn_over(&item, &ended, &reply, error)
+    // What it said to itself on the way is in its conversation. Why it
+    // stopped may have been said before its last words.
+    let closing = text_of(&turn, "closing");
+    let stopped = |words: &str| bounds::why_it_stopped(words).1 != bounds::Stuck::default();
+    let said = if closing.is_empty() || stopped(&reply) && !stopped(&closing) { reply } else { closing };
+    turn_over(&item, &ended, &said, error)
 }
 
 /// When what failed is sent out again by itself, if it is. A time alone is not
@@ -2340,6 +2345,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             _ => {}
         }
     }
+    worker::tidy_up(&book);
     if let Err(e) = worker::tell_digest(&book) {
         log::warn!("dev work: the day's summary: {e:#}");
     }
@@ -3145,7 +3151,7 @@ mod tests {
     }
 
     /// The copy an agent would be given, without the agent.
-    fn with_copy(project: &str) -> Item {
+    pub(super) fn with_copy(project: &str) -> Item {
         let id = listed(project);
         let book = read().unwrap();
         let (dir, branch, commit) = make_worktree(book.project(project).unwrap(), book.item(&id).unwrap()).unwrap();

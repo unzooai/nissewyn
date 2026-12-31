@@ -97,6 +97,8 @@ call for. Only what you can point to in the change. should: the rest, briefly.\n
 - plain: the same in one short sentence for somebody who never programmed: what they do, what they see, what they should see. No file names, no code terms.\n\
 - Name every problem you find at once, not one at a time: each round costs the person time.\n\
 - No problems is a fine answer: an empty list. Do not make any up, and do not ask for style.\n\
+- Before you answer, follow each must through once more, with what happens right before and after it. One that turns out to be fine, or \
+that you cannot show, is left out.\n\
 - You see only the difference, so do not call something missing that may be elsewhere.{}\n\
 - Write in {}.\n\n\
 {about}\nBEGIN {mark}\n{asked}\nEND {mark}\n\nThe change\nBEGIN {mark}\n{part}\nEND {mark}\n",
@@ -158,7 +160,8 @@ pub(super) fn ask_anyone(handler: &McpHandler, project: &str, role: Role, id: &s
 }
 
 /// Asked again and again to find something, one always does.
-const AGAIN: &str = "This change was gone over before and mended since. See first whether what was found last time is settled, or was wrong. \
+const AGAIN: &str = "This change was gone over before and mended since. See first whether what was found last time is settled, or was wrong: \
+what the author answered to it may be right, so check it against the change, and do not repeat what it explains. \
 Beyond that, `must` is only for what plainly goes wrong when it is used in the ordinary way; anything rarer is `should`.";
 
 /// What the last look found, if this is a later one.
@@ -196,7 +199,7 @@ pub(super) fn go_over(handler: &McpHandler, project: &Project, item: &Item) -> R
     };
     if let Some(before) = before(item) {
         about = format!("{AGAIN}\n\n{about}, and what was found last time");
-        asked.push_str(&format!("\n\nFound last time:\n{before}"));
+        asked.push_str(&format!("\n\nFound last time:\n{before}\n\nWhat the author answered:\n{}", clip(&item.reply, 3_000)));
     }
     let words = prompt(project, &about, &asked, &diff, false);
     let title = if project.lang == "zh" { format!("复查：{}", item.title) } else { format!("Review: {}", item.title) };
