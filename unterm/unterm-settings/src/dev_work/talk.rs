@@ -627,7 +627,7 @@ mod tests {
         decide(&json!({"id": id, "yes": true})).unwrap();
         assert!(decide(&json!({"id": id, "yes": true})).is_err(), "once");
         assert_eq!(read().unwrap().items.len(), 1);
-        remove_project(&p).unwrap();
+        remove_project(None, &p).unwrap();
         assert!(read().unwrap().talk.is_empty());
     }
 
