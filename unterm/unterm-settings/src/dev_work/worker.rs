@@ -397,6 +397,16 @@ pub(super) fn serve(handler: &McpHandler, id: &str, on: bool) -> Result<Value> {
     Ok(json!({"session": session}))
 }
 
+/// The project goes, and its development server with it.
+pub(super) fn close(handler: &McpHandler, id: &str) {
+    let gone = benches().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    if let Some(session) = gone {
+        if let Err(e) = console_tasks::terminal_close(handler, &session) {
+            log::warn!("dev work: the development server of {id} was not closed: {e:#}");
+        }
+    }
+}
+
 pub(super) fn bench_of(id: &str) -> Option<String> {
     benches().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
 }

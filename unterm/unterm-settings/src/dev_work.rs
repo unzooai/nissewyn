@@ -1101,6 +1101,7 @@ fn remove_project(handler: Option<&McpHandler>, id: &str) -> Result<()> {
     // to look at it runs in one of them.
     if let Some(handler) = handler {
         tryout::close(handler, id);
+        worker::close(handler, id);
     }
     for item in &items {
         clear_worktree(None, item);
@@ -1109,6 +1110,7 @@ fn remove_project(handler: Option<&McpHandler>, id: &str) -> Result<()> {
     profile::forget(id);
     online::forget(id);
     clear_apart(id);
+    clear_kept("dev/cache", id);
     change(|book| {
         book.items.retain(|i| i.project != id);
         book.talk.retain(|t| t.project != id);
@@ -1836,10 +1838,15 @@ fn make_worktree(project: &Project, item: &Item) -> Result<(String, String, Stri
 
 /// Remove what programs under development kept while they were tried out.
 fn clear_apart(id: &str) {
+    clear_kept("dev/apart", id);
+}
+
+/// Remove what `folder` of ours keeps under `id`, and nothing beside it.
+fn clear_kept(folder: &str, id: &str) {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return;
     }
-    if let Ok(dir) = state("dev/apart").map(|root| root.join(id)).and_then(|d| if d.is_dir() { Ok(d) } else { bail!("not there") }) {
+    if let Ok(dir) = state(folder).map(|root| root.join(id)).and_then(|d| if d.is_dir() { Ok(d) } else { bail!("not there") }) {
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             log::warn!("dev work: {} was not removed: {e:#}", dir.display());
         }
@@ -3331,6 +3338,64 @@ mod tests {
         assert_eq!(remove(), 200);
         assert!(!runs());
         assert!(read().unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn a_project_that_goes_takes_its_builds_and_its_development_server_along() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        unterm_engine::install_next_core_provider();
+        let handler = Arc::new(McpHandler::new());
+        let add = || {
+            let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+            change(|b| {
+                b.project_mut(&project)?.serve = "echo up".into();
+                Ok(())
+            })
+            .unwrap();
+            project
+        };
+        let builds = |id: &str| {
+            let dir = state("dev/cache").unwrap().join(id);
+            std::fs::create_dir_all(dir.join("target")).unwrap();
+            std::fs::write(dir.join("target").join("made"), "x").unwrap();
+            dir
+        };
+        let runs = |session: &Value| {
+            let all = console_tasks::terminals(&handler).unwrap();
+            all["sessions"].as_array().unwrap().iter().any(|s| s["session_id"] == *session)
+        };
+        let remove = |id: &str| api(&handler, "POST", "/api/dev/project/remove", &json!({"id": id})).status;
+
+        let project = add();
+        let (own, other) = (builds(&project), builds("another"));
+        let session = worker::serve(&handler, &project, true).unwrap()["session"].clone();
+        let item = with_copy(&project);
+        assert_eq!(remove(&project), 400, "still being checked");
+        assert!(runs(&session) && worker::bench_of(&project).is_some() && own.join("target").join("made").exists(), "it stays, and so do both");
+
+        update_item(&item.id, |i| i.status = "held".into()).unwrap();
+        assert_eq!(remove(&project), 200);
+        assert!(!runs(&session) && worker::bench_of(&project).is_none());
+        assert!(!own.exists());
+        assert!(other.join("target").join("made").exists(), "another project's are not touched");
+
+        // Neither can be cleared: the terminal is gone already, and a file is
+        // held open (which only Windows minds).
+        let project = add();
+        let own = builds(&project);
+        let session = worker::serve(&handler, &project, true).unwrap()["session"].clone();
+        console_tasks::terminal_close(&handler, session.as_str().unwrap()).unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(own.join("target").join("made")).unwrap()
+        };
+        assert_eq!(remove(&project), 200, "it goes all the same");
+        assert!(read().unwrap().projects.is_empty());
+        assert_eq!(own.exists(), cfg!(windows));
+        #[cfg(windows)]
+        drop(held);
     }
 
     #[test]
