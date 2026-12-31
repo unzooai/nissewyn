@@ -1085,7 +1085,7 @@ fn download(id: String, repo: String, dir: PathBuf, account: Option<String>) {
     });
 }
 
-fn remove_project(id: &str) -> Result<()> {
+fn remove_project(handler: Option<&McpHandler>, id: &str) -> Result<()> {
     let items: Vec<Item> = change(|book| {
         book.project(id)?;
         if book.items.iter().any(|i| i.project == id && matches!(i.status.as_str(), "working" | "checking")) {
@@ -1097,6 +1097,11 @@ fn remove_project(id: &str) -> Result<()> {
         // The items stay until their working copies are gone, below.
         Ok(items)
     })?;
+    // Only now that it does go, and before its copies do: what was started
+    // to look at it runs in one of them.
+    if let Some(handler) = handler {
+        tryout::close(handler, id);
+    }
     for item in &items {
         clear_worktree(None, item);
         trace::forget(&item.id);
@@ -2919,7 +2924,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
             access_changed();
             done(())
         }),
-        ("POST", "/api/dev/project/remove") => remove_project(id).map(done),
+        ("POST", "/api/dev/project/remove") => remove_project(Some(handler), id).map(done),
         ("POST", "/api/dev/collect") => change(|b| {
             let project = b.project_mut(id)?;
             project.reading_failed = false;
@@ -3292,10 +3297,40 @@ mod tests {
         act(&json!({"id": first.id, "action": "dismiss"})).unwrap();
         assert!(!Path::new(&first.worktree).exists());
         assert!(!sh(&mine, &["branch", "--list"]).contains(&first.branch));
-        remove_project(&project).unwrap();
+        remove_project(None, &project).unwrap();
         assert!(!Path::new(&second.worktree).exists());
         assert!(mine.join("a.txt").exists());
         assert!(read().unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn what_was_started_to_look_at_a_project_ends_when_the_project_goes() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        unterm_engine::install_next_core_provider();
+        let handler = Arc::new(McpHandler::new());
+        let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        change(|b| {
+            b.project_mut(&project)?.serve = "echo up".into();
+            Ok(())
+        })
+        .unwrap();
+        let item = with_copy(&project);
+        let opened = tryout::open(&handler, &json!({"id": project, "item": item.id})).unwrap();
+        let runs = || {
+            let all = console_tasks::terminals(&handler).unwrap();
+            all["sessions"].as_array().unwrap().iter().any(|s| s["session_id"] == opened["session"])
+        };
+        assert!(runs());
+
+        let remove = || api(&handler, "POST", "/api/dev/project/remove", &json!({"id": project})).status;
+        assert_eq!(remove(), 400, "still being checked");
+        assert!(runs(), "it stays, and so does what was opened");
+
+        update_item(&item.id, |i| i.status = "held".into()).unwrap();
+        assert_eq!(remove(), 200);
+        assert!(!runs());
+        assert!(read().unwrap().projects.is_empty());
     }
 
     #[test]
@@ -3317,6 +3352,51 @@ mod tests {
         let pushed = after(&item.id);
         assert_eq!((pushed.status.as_str(), pushed.push_anyway), ("branch", false));
         assert!(sh(&origin, &["branch", "--list"]).contains(&item.branch));
+    }
+
+    #[test]
+    fn a_reviewer_who_is_never_content_ends_in_a_draft_and_not_in_a_circle() {
+        let (_env, root) = isolated();
+        let (origin, mine) = repositories(root.path());
+        unterm_engine::install_next_core_provider();
+        let handler = McpHandler::new();
+        let project = add_project(&json!({"path": mine.display().to_string(), "test": "git --version", "review": "on", "mode": "go"})).unwrap();
+        let goes = |own: bool, test: &str| {
+            change(|b| {
+                b.project_mut(&project)?.test = test.into();
+                Ok(())
+            })
+            .unwrap();
+            let id = with_copy(&project).id;
+            if own {
+                update_item(&id, |i| (i.mine, i.sources) = (true, vec![])).unwrap();
+            }
+            let mut went = vec![];
+            for round in 0..9 {
+                let item = read().unwrap().item(&id).unwrap().clone();
+                std::fs::write(Path::new(&item.worktree).join("a.txt"), format!("{round}\n")).unwrap();
+                *review::ANSWERS.lock().unwrap() = Some(format!(r#"{{"problems":[{{"level":"must","what":"another {}"}}]}}"#, "x".repeat(round + 1)));
+                update_item(&id, |i| i.status = "checking".into()).unwrap();
+                let done = check::check_and_push(Some(&handler), &id);
+                *review::ANSWERS.lock().unwrap() = None;
+                done.unwrap();
+                went.push(read().unwrap().item(&id).unwrap().status.clone());
+                if went.last().unwrap() != "queued" {
+                    break;
+                }
+            }
+            (went.join(" "), read().unwrap().item(&id).unwrap().clone())
+        };
+        let (went, item) = goes(true, "git --version");
+        assert_eq!(went, "queued queued branch");
+        assert!(sh(&origin, &["branch", "--list"]).contains(&item.branch));
+        assert!(item.holds.is_empty() && item.warns.iter().any(|w| w.code == "review_left") && item.review["fine"] == false);
+        // What strangers asked for waits for the person, and so does what fails its test.
+        let (went, item) = goes(false, "git --version");
+        assert_eq!((went.as_str(), item.holds[0].code.as_str()), ("queued queued held", "review"));
+        assert!(!sh(&origin, &["branch", "--list"]).contains(&item.branch), "not pushed");
+        let (went, item) = goes(true, "git no-such-command");
+        assert_eq!((went.as_str(), item.holds[0].code.as_str()), ("queued queued queued queued queued held", "test"));
     }
 
     #[test]

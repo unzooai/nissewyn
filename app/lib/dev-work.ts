@@ -636,6 +636,8 @@ export function devNoteText(note: DevNote): string {
       return t("这一步还没算做完：{detail}", { detail });
     case "review":
       return t("另一个智能体看出了问题：{detail}", { detail });
+    case "review_left":
+      return t("测试通过了，但另一个智能体还有意见。没有再反复改，意见写在草稿 PR 里，合并前看一眼。");
     case "no_review":
       return t("没能让另一个智能体看：{detail}", { detail });
     case "verify":

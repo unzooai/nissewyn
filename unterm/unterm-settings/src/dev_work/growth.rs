@@ -82,7 +82,18 @@ fn client() -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(40)).redirect(hops).build()?)
 }
 
+/// What an address answered with, as it came.
+struct Got {
+    /// What the server says it is.
+    kind: String,
+    bytes: Vec<u8>,
+}
+
 pub(super) fn fetch(address: &str, most: u64) -> Result<String> {
+    Ok(String::from_utf8_lossy(&fetch_raw(address, most)?.bytes).into_owned())
+}
+
+fn fetch_raw(address: &str, most: u64) -> Result<Got> {
     use std::io::Read;
     if !outside(address) {
         bail!("not an address on the internet: {address}");
@@ -91,9 +102,10 @@ pub(super) fn fetch(address: &str, most: u64) -> Result<String> {
     if !answer.status().is_success() {
         bail!("HTTP {}", answer.status().as_u16());
     }
-    let mut out = Vec::new();
-    answer.take(most).read_to_end(&mut out)?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    let kind = answer.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    let mut bytes = Vec::new();
+    answer.take(most).read_to_end(&mut bytes)?;
+    Ok(Got { kind, bytes })
 }
 
 /// The shops' limits, by what a text's file is called.
@@ -132,21 +144,49 @@ fn store_texts(dir: &Path, folder: &str) -> Vec<Finding> {
     out
 }
 
+/// Does the address name an installer or an archive? Told by its last ending:
+/// `.tar.gz` is known by `gz`.
+fn names_a_download(address: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "msi", "msix", "msixbundle", "appx", "exe", "dmg", "pkg", "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "zst", "appimage", "deb", "rpm", "snap", "flatpak",
+        "apk", "ipa",
+    ];
+    let Ok(url) = reqwest::Url::parse(address) else { return false };
+    Path::new(url.path()).extension().is_some_and(|e| ENDS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+}
+
+/// Is this a web page? It begins like one, or the server says so and it is
+/// text: a file has NULs near its beginning, whatever the server calls it.
+fn is_a_page(got: &Got) -> bool {
+    let start = &got.bytes[..got.bytes.len().min(4_000)];
+    let text = String::from_utf8_lossy(start).to_ascii_lowercase();
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<!doctype html") || text.starts_with("<html") || got.kind.starts_with("text/html") && !start.contains(&0)
+}
+
+/// Is what an address answered with all right, and what is wrong if not.
+fn judge(address: &str, got: &Got) -> (bool, String) {
+    if names_a_download(address) {
+        let web = is_a_page(got);
+        return (!web, if web { "not_a_download".into() } else { String::new() });
+    }
+    let page = String::from_utf8_lossy(&got.bytes);
+    let html = page.contains("<html") || page.contains("<HTML");
+    let lacks: Vec<&str> = [("<title", "title"), ("og:image", "og:image"), ("name=\"description\"", "description")]
+        .iter()
+        .filter(|(mark, _)| html && !page.contains(mark))
+        .map(|(_, name)| *name)
+        .collect();
+    (lacks.is_empty(), lacks.join(", "))
+}
+
 /// Are the pages and downloads there? No agent.
 fn look(project: &Project) -> Vec<Finding> {
     let p = profile::load(&project.id);
     let mut out = Vec::new();
     for link in p.growth.links.iter().take(60) {
-        let (ok, detail) = match fetch(link, 200_000) {
-            Ok(page) => {
-                let html = page.contains("<html") || page.contains("<HTML");
-                let lacks: Vec<&str> = [("<title", "title"), ("og:image", "og:image"), ("name=\"description\"", "description")]
-                    .iter()
-                    .filter(|(mark, _)| html && !page.contains(mark))
-                    .map(|(_, name)| *name)
-                    .collect();
-                (lacks.is_empty(), lacks.join(", "))
-            }
+        let (ok, detail) = match fetch_raw(link, 200_000) {
+            Ok(got) => judge(link, &got),
             Err(e) => (false, format!("{e:#}")),
         };
         out.push(Finding { kind: "link".into(), ok, what: link.clone(), detail });
@@ -346,6 +386,30 @@ mod tests {
         }
         for wrong in ["http://localhost:1", "http://127.0.0.1/", "http://192.168.1.1", "http://[::1]/", "file:///etc/x", "http://box/", "http://169.254.169.254/", "https://a:b@example.com/", "x"] {
             assert!(!outside(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_download_that_opens_as_a_page_is_wrong() {
+        let judge = |address: &str, kind: &str, bytes: &[u8]| super::judge(address, &Got { kind: kind.into(), bytes: bytes.into() });
+        let whole = "<!DOCTYPE html><html><title>x</title><meta property=\"og:image\"><meta name=\"description\"></html>";
+        let (wrong, fine) = ((false, "not_a_download".to_string()), (true, String::new()));
+        let file = "application/octet-stream";
+        for end in ["msi", "exe", "dmg", "zip", "AppImage", "deb", "tar.gz", "EXE", "msi?from=site#top"] {
+            let address = format!("https://example.com/get/App-1.2.{end}");
+            for page in [whole, "\u{feff}\n<HTML><BODY>Not found"] {
+                assert_eq!(judge(&address, file, page.as_bytes()), wrong, "{address}: {page}");
+            }
+            assert_eq!(judge(&address, "text/html; charset=utf-8", b"Sign in first"), wrong, "{address}");
+            // Real ones: with a page packed inside, and called a page by the server.
+            assert_eq!(judge(&address, file, b"PK\x03\x04\x14\0a.html<!doctype html>"), fine, "{address}");
+            assert_eq!(judge(&address, "text/html", b"MZ\x90\0\x03\0<html>help</html>"), fine, "{address}");
+        }
+        // Pages are judged as before, whatever else the address has in it.
+        for address in ["https://example.com/", "https://example.zip/", "https://example.com/app.exe/about", "https://example.com/v1.2", "https://example.com/thanks?file=app.msi"] {
+            assert_eq!(judge(address, "text/html", whole.as_bytes()), fine, "{address}");
+            assert_eq!(judge(address, "text/html", b"<html><title>x</title></html>"), (false, "og:image, description".to_string()), "{address}");
+            assert_eq!(judge(address, "text/plain", b"plain"), fine, "{address}");
         }
     }
 

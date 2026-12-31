@@ -31,6 +31,9 @@ in the runtime's state folder.
    other computers verify it, if there are any. What fails goes back to the agent (twice by
    default) and is held for the person when the same problem comes back. Then it is committed,
    pushed and opened as a draft PR. After review the person merges it on GitHub.
+   Where the project is set to keep going, and the person asked for it in their own words, a
+   change whose tests pass goes back twice at most for what only the reviewer minds; after that
+   the draft PR says what is not settled. What fails a test or looks like a key is held as before.
 
 ## Starting from nothing
 
@@ -129,9 +132,9 @@ made here. What people say is pasted in, sorted, and picked by the person as alw
 
 ## When work begins by itself
 
-Not while paused, on battery, with little free disk, or (if chosen) while the computer is in
-use. New work can be kept to certain hours, over midnight too; what is already begun is then
-finished. Limits on tokens exist for an item, a project and all projects, per day. None of this
+Not while paused, on battery, with little free disk, with less than 2 GB of memory to be had, or
+(if chosen) while the computer is in use. New work can be kept to certain hours, over midnight too;
+what is already begun is then finished. Limits on tokens exist for an item, a project and all projects, per day. None of this
 holds back what the person starts. A phone can pause automatic work and agree to a plan; held changes
 are looked at on the computer.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devNeedText, hasNewer, onlineStage } from "../.test-build/dev-platform.mjs";
+import { devNeedText, hasNewer, onlineStage, waitsText } from "../.test-build/dev-platform.mjs";
 import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
@@ -189,6 +189,10 @@ test("体检里必过的没过，待确认里说清是几项", () => {
   assert.equal(devNeedText("health", 3), "Required health checks that failed: 3");
   const others = ["plan", "release_ready", "release_blocked", "release_draft", "expiry", "held"].map((what) => devNeedText(what));
   assert.equal(new Set([...others, devNeedText("health", 3)]).size, 7, "各说各的");
+});
+
+test("内存不够先不自动开工，页面上说明原因", () => {
+  assert.equal(waitsText("memory"), "Less than 2 GB of memory is free. Nothing starts by itself for now");
 });
 
 test("给别人用：没点公开就不算上线，退回来的那一版不再催着更新", () => {

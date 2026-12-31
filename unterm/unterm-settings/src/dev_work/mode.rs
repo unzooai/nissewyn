@@ -50,8 +50,34 @@ pub(super) fn may_wait(project: &Project, item: &Item, holds: &[Note]) -> bool {
         && !item.talk
         && item.repairs >= repairs(project, item).min(FOR_REVIEW)
         && item.goal.as_ref().is_some_and(|g| g.fresh && g.state == "going" && !g.sweeping)
-        && !holds.is_empty()
-        && holds.iter().all(|h| h.code == "review")
+        && only_review(holds)
+}
+
+/// Tested, and all that is left is what the reviewer thinks: one more round
+/// finds one more thing, so it is shown as a draft with that written in it.
+/// A draft is where the person looks anyway. Only what they asked for in
+/// their own words: with a stranger's the reviewer may be the one who sees
+/// what is wrong with it.
+pub(super) fn may_show(project: &Project, item: &Item, holds: &[Note], tested: bool) -> bool {
+    of(project, item) == Mode::Go
+        && tested
+        && project.has_remote
+        && item.mine
+        && item.sources.is_empty()
+        && !item.talk
+        && item.goal.is_none()
+        && item.repairs >= repairs(project, item).min(FOR_REVIEW)
+        && only_review(holds)
+}
+
+fn only_review(holds: &[Note]) -> bool {
+    !holds.is_empty() && holds.iter().all(|h| h.code == "review")
+}
+
+/// How often this goes back: a failing test more often than an opinion.
+pub(super) fn tries(project: &Project, item: &Item, holds: &[Note]) -> u32 {
+    let most = repairs(project, item);
+    if item.goal.is_none() && only_review(holds) { most.min(FOR_REVIEW) } else { most }
 }
 
 /// The size of software that is new and on this computer alone is no reason
@@ -166,6 +192,32 @@ mod tests {
         last.goal.as_mut().unwrap().sweeping = true;
         assert!(!may_wait(&project, &last, &[note("review", "")]), "nothing comes after the last step");
         assert!(apply_choices(&mut project.clone(), &json!({"mode": "yolo"})).is_err());
+    }
+
+    #[test]
+    fn what_only_the_reviewer_minds_is_shown_after_two_tries() {
+        let project = Project { mode: "go".into(), has_remote: true, ..Project::default() };
+        let item = Item { mine: true, repairs: 2, ..Item::default() };
+        let minds = [note("review", "")];
+        assert!(may_show(&project, &item, &minds, true));
+        assert!(!may_show(&project, &item, &minds, false), "nothing says that it works");
+        for holds in [vec![], vec![note("test", "")], vec![note("review", ""), note("secret", "")]] {
+            assert!(!may_show(&project, &item, &holds, true), "{holds:?}");
+        }
+        for other in [
+            Item { repairs: 1, ..item.clone() },
+            Item { mine: false, ..item.clone() },
+            Item { sources: vec!["issue-1".into()], ..item.clone() },
+            Item { talk: true, ..item.clone() },
+        ] {
+            assert!(!may_show(&project, &other, &minds, true));
+        }
+        for mode in ["", "step", "usual"] {
+            assert!(!may_show(&Project { mode: mode.into(), ..project.clone() }, &item, &minds, true), "{mode}: the person is asked");
+        }
+        assert!(!may_show(&Project { has_remote: false, ..project.clone() }, &item, &minds, true), "there is no draft to write it in");
+        assert_eq!((tries(&project, &item, &minds), tries(&project, &item, &[note("test", "")])), (2, 5));
+        assert_eq!(tries(&Project { repairs: Some(0), ..project.clone() }, &item, &minds), 0, "the person's own number stays");
     }
 
     #[test]
