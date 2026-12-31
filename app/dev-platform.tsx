@@ -9,6 +9,7 @@ import {
   checkName,
   eventText,
   linesOf,
+  linkText,
   pairsOf,
   partName,
   partState,
@@ -662,7 +663,7 @@ export function GrowthTab({ project, runtime, busy, act }: Common & { project: D
               {growth.found.map((f) => (
                 <li key={`${f.kind}${f.what}`} className={f.ok ? "is-met" : ""}>
                   <span>{f.what}</span>
-                  {f.detail ? <span className="plugins-hint">{f.kind === "link" && f.detail === "not_a_download" ? t("应该是安装包或压缩包，打开却是一个网页") : f.kind === "link" && !f.detail.startsWith("HTTP") ? t("缺：{what}", { what: f.detail }) : f.detail}</span> : null}
+                  {f.detail ? <span className="plugins-hint">{f.kind === "link" ? linkText(f.detail) : f.detail}</span> : null}
                 </li>
               ))}
             </ul>

@@ -185,6 +185,12 @@ remembers what was said. Ask about the code, discuss an approach, have it change
   PR made of them, with a title and description they see first. The checks before a
   push are the same as for any item.
 - While nothing is changed in the copy, it follows the newest code.
+- Each copy builds in itself, and its tests run what was built there. Two copies of one Rust
+  project must not share a build folder: the files have the same names, and cargo then runs
+  the other copy's tests and says they passed.
+- What cargo built in a copy (gigabytes) is removed when its work is over: at once for a draft
+  PR or a finished item, after two quiet hours for one that waits for the person. A finished
+  item's copy goes after three days if nothing in it is unrecorded.
 - "New topic" starts another conversation. One with changes stays in the list.
 
 A small agent without tools reads each message first, to tell what is for the developer

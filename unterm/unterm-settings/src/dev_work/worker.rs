@@ -293,18 +293,116 @@ fn unneeded(item: &Item) -> bool {
     !item.worktree.is_empty() && old && matches!(item.status.as_str(), "done" | "dismissed") && Path::new(&item.worktree).is_dir()
 }
 
+/// What cargo built in a copy: a folder git ignores, with cargo's own mark
+/// in it. Gigabytes each, and made again when needed.
+fn built(copy: &Path) -> Vec<PathBuf> {
+    let listed = git(copy, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).unwrap_or_default();
+    listed
+        .split('\0')
+        .filter_map(|f| f.strip_suffix('/'))
+        .map(|f| copy.join(f))
+        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.is_symlink()))
+        .filter(|dir| guard::made_by_cargo(dir))
+        .collect()
+}
+
+/// Is the item's copy one of ours? The file may say anything.
+fn our_copy(item: &Item) -> Option<&Path> {
+    let dir = Path::new(&item.worktree);
+    (!item.worktree.is_empty() && dir.is_dir() && state("dev/w").is_ok_and(|root| dir.parent() == Some(root.as_path()))).then_some(dir)
+}
+
+/// Nobody works on it, and it does not go on in a moment.
+fn rests(book: &Book, item: &Item) -> bool {
+    let quiet = time(&item.updated_at).is_none_or(|t| chrono::Utc::now() - t.to_utc() > chrono::Duration::hours(2));
+    match item.status.as_str() {
+        "pr" | "done" | "dismissed" => true,
+        // The person may be about to say something to it.
+        "held" | "failed" | "branch" | "talking" => quiet && tries_again(book, item).is_none() && !alone::will_go_on(book, item),
+        _ => false,
+    }
+}
+
+/// Take away what was built in a copy. Moved aside first, in one go: one
+/// that is in use stays whole, and work that begins meanwhile finds nothing
+/// half gone.
+fn drop_builds(item: &Item) -> Result<()> {
+    let Some(copy) = our_copy(item) else { return Ok(()) };
+    let aside = state("dev/cache")?;
+    std::fs::create_dir_all(&aside)?;
+    for dir in built(copy) {
+        if let Err(e) = std::fs::rename(&dir, aside.join(uuid::Uuid::new_v4().simple().to_string())) {
+            log::info!("dev work: {} is in use and stays: {e}", dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// Give back the room of what rests: what was built there, and the whole
+/// copy once it is unneeded and holds nothing that is not on record. Each
+/// one is looked at once, until it changes.
+pub(super) fn tidy_up(book: &Book) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    let due: Vec<Item> = {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let first = seen.is_none();
+        let seen = seen.get_or_insert_with(Default::default);
+        let due: Vec<Item> = book
+            .items
+            .iter()
+            .filter(|i| !i.worktree.is_empty() && rests(book, i) && seen.insert(format!("{} {} {}", i.id, i.updated_at, unneeded(i))))
+            .cloned()
+            .collect();
+        if due.is_empty() && !first {
+            return;
+        }
+        due
+    };
+    in_background("room".into(), move || {
+        for item in &due {
+            if let Err(e) = tidy_one(&item.id) {
+                log::warn!("dev work: giving back the room of {}: {e:#}", item.id);
+            }
+        }
+        // What was moved there, and the store all copies built into before 0.1.31.
+        if let Some(dir) = state("dev/cache").ok().filter(|d| d.exists()) {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                log::warn!("dev work: {} was not cleared: {e}", dir.display());
+            }
+        }
+    });
+}
+
+fn tidy_one(id: &str) -> Result<()> {
+    // It may have been taken up again since.
+    let book = read()?;
+    let item = book.item(id)?;
+    if !rests(&book, item) {
+        return Ok(());
+    }
+    drop_builds(item)?;
+    let kept = our_copy(item).is_some_and(|dir| git(dir, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty()));
+    if item.status == "done" && unneeded(item) && kept {
+        clear_worktree(book.project(&item.project).ok(), item);
+        update_item(id, |i| i.worktree.clear())?;
+    }
+    Ok(())
+}
+
 /// What the work takes up. Counting takes a while: asked for, not shown by
 /// itself.
 pub(super) fn room() -> Result<Value> {
     let book = read()?;
     let root = state("dev")?;
-    let copies: Vec<Value> = book
-        .items
-        .iter()
-        .filter(|i| !i.worktree.is_empty() && Path::new(&i.worktree).is_dir())
-        .map(|i| json!({"item": i.id, "title": i.title, "status": i.status, "bytes": size(Path::new(&i.worktree)), "unneeded": unneeded(i)}))
-        .collect();
-    Ok(json!({"free_gb": free_gb(), "copies": copies, "cache_bytes": size(&root.join("cache")), "records_bytes": size(&root.join("runs"))}))
+    let mut builds = size(&root.join("cache"));
+    let mut copies = Vec::new();
+    for i in book.items.iter().filter(|i| !i.worktree.is_empty() && Path::new(&i.worktree).is_dir()) {
+        let copy = Path::new(&i.worktree);
+        let made: u64 = built(copy).iter().map(|d| size(d)).sum();
+        builds += made;
+        copies.push(json!({"item": i.id, "title": i.title, "status": i.status, "bytes": size(copy).saturating_sub(made), "unneeded": unneeded(i)}));
+    }
+    Ok(json!({"free_gb": free_gb(), "copies": copies, "cache_bytes": builds, "records_bytes": size(&root.join("runs"))}))
 }
 
 /// Remove the copies nobody needs and, when asked, what builds can make
@@ -321,6 +419,9 @@ pub(super) fn clean(cache: bool) -> Result<usize> {
         if book.items.iter().any(|i| matches!(i.status.as_str(), "working" | "checking")) {
             bail!("wait until nothing is being worked on");
         }
+        for item in &book.items {
+            drop_builds(item)?;
+        }
         let dir = state("dev/cache")?;
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
@@ -331,16 +432,20 @@ pub(super) fn clean(cache: bool) -> Result<usize> {
 
 // ---- what was done --------------------------------------------------------
 
-/// The last day in numbers, and what waits for the person.
+/// The last day in numbers, and what waits for the person: not what goes on
+/// by itself, at its time or in a moment.
 pub(super) fn digest(book: &Book) -> Value {
     let since = chrono::Utc::now() - chrono::Duration::hours(24);
     let lately = |i: &&Item| time(&i.updated_at).is_some_and(|t| t.to_utc() > since);
     let count = |states: &[&str]| book.items.iter().filter(lately).filter(|i| states.contains(&i.status.as_str())).count();
+    // One whose time has just come is being sent out: it does not wait either.
+    let waits = |i: &&Item| tries_again(book, i).is_none() && !alone::will_go_on(book, i);
     json!({
         "done": count(&["done"]),
         "pulls": count(&["pr", "branch"]),
-        "held": book.items.iter().filter(|i| i.status == "held").count(),
-        "failed": count(&["failed"]),
+        // However long ago: it waits until the person has looked.
+        "held": book.items.iter().filter(|i| i.status == "held").filter(waits).count(),
+        "failed": book.items.iter().filter(lately).filter(|i| i.status == "failed").filter(waits).count(),
         "tokens": ledger::view(None)["today"],
     })
 }
@@ -397,6 +502,16 @@ pub(super) fn serve(handler: &McpHandler, id: &str, on: bool) -> Result<Value> {
     Ok(json!({"session": session}))
 }
 
+/// The project goes, and its development server with it.
+pub(super) fn close(handler: &McpHandler, id: &str) {
+    let gone = benches().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    if let Some(session) = gone {
+        if let Err(e) = console_tasks::terminal_close(handler, &session) {
+            log::warn!("dev work: the development server of {id} was not closed: {e:#}");
+        }
+    }
+}
+
 pub(super) fn bench_of(id: &str) -> Option<String> {
     benches().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
 }
@@ -426,6 +541,98 @@ mod tests {
         assert!(set(&json!({"until": "8"})).is_err());
         set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
         assert_eq!(read().unwrap().worker.until, "07:30");
+    }
+
+    #[test]
+    fn what_was_built_goes_when_the_work_rests_and_nothing_else_does() {
+        use super::super::tests::{repositories, with_copy};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let item = with_copy(&project);
+        let copy = PathBuf::from(&item.worktree);
+        std::fs::write(copy.join(".gitignore"), "target/\nout/\nnode_modules/\n").unwrap();
+        for (dir, tag) in [("app/target", "Signature: x\n# This file is a cache directory tag created by cargo.\n"), ("out", ""), ("node_modules", ""), ("kept", "created by cargo")] {
+            std::fs::create_dir_all(copy.join(dir)).unwrap();
+            std::fs::write(copy.join(dir).join("made"), "x").unwrap();
+            std::fs::write(copy.join(dir).join("CACHEDIR.TAG"), tag).unwrap();
+        }
+        let there = || ["app/target", "out", "node_modules", "kept"].map(|d| copy.join(d).join("made").exists());
+        let set = |status: &str, hours: i64| {
+            update_item(&item.id, |i| i.status = status.into()).unwrap();
+            // After: saving sets the time.
+            change(|b| {
+                b.item_mut(&item.id)?.updated_at = (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+                Ok(())
+            })
+            .unwrap();
+            tidy_one(&item.id).unwrap();
+        };
+        for (status, hours) in [("working", 90), ("checking", 90), ("queued", 90), ("held", 1), ("talking", 1)] {
+            set(status, hours);
+            assert_eq!(there(), [true; 4], "{status}");
+        }
+        set("pr", 0);
+        assert_eq!(there(), [false, true, true, true], "only what cargo made and git ignores");
+        // Done days ago, but something in it is written down nowhere else.
+        set("done", 90);
+        assert!(copy.join("kept").exists());
+        std::fs::remove_dir_all(copy.join("kept")).unwrap();
+        std::fs::remove_file(copy.join(".gitignore")).unwrap();
+        for dir in ["app", "out", "node_modules"] {
+            std::fs::remove_dir_all(copy.join(dir)).unwrap();
+        }
+        set("done", 1);
+        assert!(copy.is_dir(), "not yet");
+        set("done", 90);
+        assert!(!copy.exists() && read().unwrap().item(&item.id).unwrap().worktree.is_empty());
+    }
+
+    #[test]
+    fn the_digest_leaves_out_what_goes_on_by_itself() {
+        let (_env, _dir) = isolated();
+        who::pretend(&["claude-code", "agy"]);
+        let item = |status: &str, code: &str| Item {
+            project: "p".into(),
+            status: status.into(),
+            updated_at: now(),
+            by: "agy".into(),
+            holds: if status == "held" { vec![note(code, "")] } else { vec![] },
+            error: (status == "failed").then(|| note(code, "")),
+            goal: Some(goal::Goal { fresh: true, state: "going".into(), ..Default::default() }),
+            ..Item::default()
+        };
+        let mut book = Book { projects: vec![Project { id: "p".into(), mode: "go".into(), ..Project::default() }], ..Book::default() };
+        book.google_accepted = true;
+        let told = |book: &Book| {
+            let d = digest(book);
+            ["done", "pulls", "held", "failed"].map(|k| d[k].as_u64().unwrap())
+        };
+        book.items = vec![item("done", ""), item("pr", ""), item("branch", ""), item("held", "secret"), item("failed", "stopped")];
+        assert_eq!(told(&book), [1, 2, 1, 1], "these wait for the person");
+        // Another agent takes these over in a moment.
+        book.items.extend([item("held", "test"), item("failed", "agent")]);
+        assert!(book.items[5..].iter().all(|i| alone::will_go_on(&book, i)));
+        assert_eq!(told(&book), [1, 2, 1, 1]);
+        // Its time to try again is set, or has just come.
+        let at = |minutes: i64| (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+        book.items.extend([10, -1].map(|m| Item { not_before: at(m), ..item("failed", "stopped") }));
+        assert_eq!(told(&book), [1, 2, 1, 1]);
+        // Asked at each step, nothing is taken over; what has its time still is.
+        book.projects[0].mode = "step".into();
+        assert_eq!(told(&book), [1, 2, 2, 2]);
+        // In this mode nothing is sent out again, whatever time was set before,
+        // unless the schedule began it.
+        book.projects[0].mode = "usual".into();
+        assert_eq!(told(&book), [1, 2, 2, 4]);
+        book.items[7].auto = true;
+        assert_eq!(told(&book), [1, 2, 2, 3]);
+        book.items[7].failures = 4;
+        assert_eq!(told(&book), [1, 2, 2, 4], "not for ever");
+        // Days later, only what still waits for the person is told.
+        book.items.iter_mut().for_each(|i| i.updated_at = "2020-01-01T00:00:00Z".into());
+        assert_eq!(told(&book), [0, 0, 2, 0]);
+        who::pretend(&[]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::profile::Profile;
 use super::*;
 
 const RULES: &[(&str, &str)] = &[
-    ("rust", "Rust: `cargo clippy` and `cargo fmt --check` are clean for what you touched. No unwrap on what comes from outside. Tests that change the environment or the working directory do not run beside others."),
+    ("rust", "Rust: `cargo clippy` and `cargo fmt --check` are clean for what you touched. No unwrap on what comes from outside. Tests that change the environment or the working directory do not run beside others. Build in your own folder: with a build folder shared by several copies, cargo runs the tests of another copy and says they passed."),
     ("tauri", "Tauri: a command reachable from the page checks its own arguments. A change to what is installed is tried by installing over the version before, and by removing it."),
     ("node", "Node: use the package manager whose lock file is there, and commit the lock file with a dependency."),
     ("web", "Web page: it works with the keyboard, at 360 pixels and in a dark theme. Use logical sides (margin-inline-start), not left and right. No new dependency for what the platform does."),
@@ -51,12 +51,6 @@ pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
     let most = bounds::Size::of(project);
     let lines = if most.lines > 0 { format!(" and {} lines, added and removed together", most.lines) } else { String::new() };
     out.push(format!("- Change no more than {} files{lines}. If it takes more, stop and say what the parts would be.", most.files));
-    // Several side by side would mix in it: as in the checks.
-    if profile.kinds.iter().any(|k| k == "rust") && check::rust_roots(project).len() < 2 {
-        if let Ok(dir) = state("dev/cache") {
-            out.push(format!("- Build into the folder shared by all copies: set CARGO_TARGET_DIR to {}.", dir.join(&project.id).join("target").display()));
-        }
-    }
     for c in &profile.companions {
         out.push(format!("- {} depends on some of this ({}): say in your last reply what has to change there.", c.name, c.paths.join(", ")));
     }
@@ -67,18 +61,6 @@ pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn several_rust_projects_are_not_told_to_build_into_one_folder() {
-        let (_env, dir) = super::super::tests::isolated();
-        let rust = Profile { kinds: vec!["rust".into()], ..Profile::default() };
-        let project = Project { id: "p1".into(), path: dir.path().display().to_string(), ..Project::default() };
-        for (name, told) in [("a", true), ("b", false)] {
-            std::fs::create_dir_all(dir.path().join(name)).unwrap();
-            std::fs::write(dir.path().join(name).join("Cargo.toml"), "").unwrap();
-            assert_eq!(for_project(&project, &rust).contains("CARGO_TARGET_DIR"), told, "{name}");
-        }
-    }
 
     #[test]
     fn a_project_gets_the_rules_of_its_kind_only() {

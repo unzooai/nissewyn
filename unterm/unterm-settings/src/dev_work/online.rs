@@ -286,7 +286,7 @@ fn make(project: &Project, open: &str, anyway: bool) -> Result<Made> {
     let package: Value = std::fs::read_to_string(dir.join("package.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let needs = ["dependencies", "devDependencies"].iter().any(|k| package[*k].as_object().is_some_and(|d| !d.is_empty()));
     let run = |code: &str, words: &str| -> Result<()> {
-        let (ok, said) = check::make_in(project, dir, words)?;
+        let (ok, said) = check::run_in(project, dir, words)?;
         if !ok {
             bail!("note:{code}:{}", tail(&format!("{words}\n{said}"), 3_000));
         }

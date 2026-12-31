@@ -133,9 +133,23 @@ fn names(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
     Ok(git(dir, args)?.split('\0').filter(|n| !n.is_empty()).map(str::to_string).collect())
 }
 
-/// Files git has not been told of and is not told to ignore.
+/// A folder cargo builds into, by the mark it leaves there.
+pub(super) fn made_by_cargo(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|t| t.contains("created by cargo"))
+}
+
+/// Files git has not been told of and is not told to ignore. What cargo
+/// built is none of the change, even where the project forgot to say so.
 fn unknown(dir: &Path) -> Result<Vec<String>> {
-    names(dir, &["ls-files", "--others", "--exclude-standard", "-z"])
+    let mut files = names(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let builds: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.strip_suffix("CACHEDIR.TAG"))
+        .filter(|at| at.ends_with('/') && made_by_cargo(&dir.join(at)))
+        .map(str::to_string)
+        .collect();
+    files.retain(|f| !builds.iter().any(|b| f.starts_with(b.as_str())));
+    Ok(files)
 }
 
 /// What is not committed yet.
@@ -298,6 +312,20 @@ pub(super) fn one_sided_styles(added: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_cargo_built_is_not_part_of_the_change() {
+        use super::super::tests::{isolated, repositories};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        for (dir, tag) in [("target", "# created by cargo.\n"), ("cache", "# by another\n")] {
+            std::fs::create_dir_all(mine.join(dir)).unwrap();
+            std::fs::write(mine.join(dir).join("CACHEDIR.TAG"), tag).unwrap();
+            std::fs::write(mine.join(dir).join("a.rs"), "x").unwrap();
+        }
+        std::fs::write(mine.join("target.rs"), "x").unwrap();
+        assert_eq!(super::pending(&mine).unwrap(), ["cache/CACHEDIR.TAG", "cache/a.rs", "target.rs"]);
+    }
+
     use super::*;
 
     #[test]
