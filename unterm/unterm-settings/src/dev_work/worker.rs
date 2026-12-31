@@ -210,13 +210,20 @@ fn waits_with(rules: &Rules, memory: Option<u64>) -> Option<&'static str> {
     }
 }
 
-/// `2h`, `tomorrow`, or nothing to go on.
+/// The next eight in the morning: after midnight that is the same day's.
+fn next_morning(now: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
+    let eight = chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("a time of day");
+    let day = if now.time() < eight { now.date() } else { now.date() + chrono::Duration::days(1) };
+    day.and_time(eight)
+}
+
+/// `2h`, `tomorrow` (the next morning), or nothing to go on.
 pub(super) fn pause(body: &Value) -> Result<()> {
     let until = match body.get("for").and_then(Value::as_str).unwrap_or("") {
         "" => None,
         "2h" => Some(chrono::Utc::now() + chrono::Duration::hours(2)),
         "tomorrow" => {
-            let morning = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).and_hms_opt(8, 0, 0).context("no such time")?;
+            let morning = next_morning(chrono::Local::now().naive_local());
             Some(morning.and_local_timezone(chrono::Local).earliest().context("no such time")?.to_utc())
         }
         other => bail!("for how long? {other}"),
@@ -541,6 +548,21 @@ mod tests {
         assert!(set(&json!({"until": "8"})).is_err());
         set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
         assert_eq!(read().unwrap().worker.until, "07:30");
+    }
+
+    #[test]
+    fn until_morning_is_the_next_eight_o_clock() {
+        let at = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap();
+        for (now, until) in [
+            ("2026-12-30 00:00:00", "2026-12-30 08:00:00"),
+            ("2026-12-30 00:30:00", "2026-12-30 08:00:00"),
+            ("2026-12-30 07:59:59", "2026-12-30 08:00:00"),
+            ("2026-12-30 08:00:00", "2026-12-31 08:00:00"),
+            ("2026-12-30 14:00:00", "2026-12-31 08:00:00"),
+            ("2026-12-31 23:59:59", "2027-01-01 08:00:00"),
+        ] {
+            assert_eq!(next_morning(at(now)), at(until), "asked at {now}");
+        }
     }
 
     #[test]
