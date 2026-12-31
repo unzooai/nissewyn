@@ -2081,6 +2081,13 @@ fn follow_work(id: &str) -> Result<()> {
     turn_over(&item, &ended, &reply, error)
 }
 
+/// When what failed is sent out again by itself, if it is. A time alone is not
+/// enough: the person may have changed how the project works since.
+fn tries_again(book: &Book, item: &Item) -> Option<chrono::DateTime<chrono::Utc>> {
+    let may = item.auto || book.project(&item.project).is_ok_and(|p| mode::steady(p, item));
+    time(&item.not_before).filter(|_| item.status == "failed" && may && item.failures < 4).map(|t| t.to_utc())
+}
+
 /// An agent's turn has ended, one way or another.
 fn turn_over(item: &Item, ended: &str, reply: &str, error: String) -> Result<()> {
     let (reply, stuck) = if item.talk { (reply.to_string(), bounds::Stuck::default()) } else { bounds::why_it_stopped(reply) };
@@ -2309,11 +2316,10 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             })?;
             continue;
         }
-        let steady = book.project(&item.project).is_ok_and(|p| mode::steady(p, item));
         match item.status.as_str() {
             "working" if !is_busy(&format!("start:{id}")) => follow_work(&id)?,
             // Failed on its own earlier, and its time has come.
-            "failed" if (item.auto || steady) && item.failures < 4 && time(&item.not_before).is_some_and(|t| t.to_utc() <= chrono::Utc::now()) => update_item(&id, |i| {
+            "failed" if tries_again(&book, item).is_some_and(|t| t <= chrono::Utc::now()) => update_item(&id, |i| {
                 queue(i);
                 i.not_before.clear();
             })?,
