@@ -616,7 +616,7 @@ pub fn terminals(handler: &McpHandler) -> Result<Value> {
         .flatten()
         .filter(|s| !s.get("is_dead").and_then(Value::as_bool).unwrap_or(false))
         .map(|s| {
-            let id = s.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
+            let id = listed_id(s);
             json!({
                 "session_id": id,
                 "title": s.get("title").cloned().unwrap_or(Value::Null),
@@ -653,9 +653,21 @@ fn used_by_a_running_agent(id: &str) -> Result<bool> {
 }
 
 fn is_live(handler: &McpHandler, session: &str) -> bool {
-    terminals(handler).is_ok_and(|all| {
-        all["sessions"].as_array().is_some_and(|list| list.iter().any(|s| s["session_id"] == session))
-    })
+    terminal_is_open(handler, session).unwrap_or(false)
+}
+
+/// Whether `session` is there and its shell runs; an error when that cannot
+/// be told, which is not the same as gone.
+pub fn terminal_is_open(handler: &McpHandler, session: &str) -> Result<bool> {
+    let listed = handler.handle(&internal(), "session.list", &json!({})).map_err(|e| anyhow!("{e}"))?;
+    let all = listed.get("sessions").and_then(Value::as_array).context("no list of terminals")?;
+    Ok(all.iter().any(|s| s["is_dead"] != true && listed_id(s) == session))
+}
+
+/// The id of an entry of `session.list`, which calls it `id` and gives a
+/// number; [`terminals`] and everything after it say `session_id`, as text.
+fn listed_id(entry: &Value) -> String {
+    entry.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default()
 }
 
 /// A new terminal for the person, in `cwd` (their home by default).
