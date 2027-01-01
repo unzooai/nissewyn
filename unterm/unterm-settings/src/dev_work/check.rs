@@ -384,6 +384,21 @@ fn left_open(item: &Item) -> String {
     format!("\n\nNot settled, look at this before merging:\n{}", told.problems.iter().map(one).collect::<Vec<_>>().join("\n"))
 }
 
+/// Ask for a pull request, again after each of `pauses` while GitHub is the
+/// one in trouble. It may have been made all the same: `find` is asked first.
+fn open_pull(make: impl Fn() -> Result<Value, Note>, find: impl Fn() -> Option<Value>, pauses: &[Duration]) -> Result<Value, Note> {
+    let mut made = make();
+    for pause in pauses {
+        match &made {
+            Err(e) if e.code == "github_unreachable" || e.detail.starts_with("HTTP 5") => log::info!("dev work: no pull request yet, to be tried again: {}", e.detail),
+            _ => break,
+        }
+        std::thread::sleep(*pause);
+        made = find().map_or_else(&make, Ok);
+    }
+    made
+}
+
 /// Send `head` out as a draft.
 fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(), Note> {
     let item = read().and_then(|b| b.item(id).cloned()).map_err(trouble("push"))?;
@@ -434,7 +449,13 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     }
     body.push_str(&left_open(&item));
     let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
-    match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
+    let make = || github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask.clone()));
+    let find = || {
+        let owner = repo.split('/').next().unwrap_or_default();
+        let open = github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls?state=open&head={owner}:{}", item.branch), None).ok()?;
+        open.as_array()?.iter().find(|p| p["head"]["ref"] == item.branch.as_str() && p["base"]["ref"] == project.base.as_str()).cloned()
+    };
+    match open_pull(make, find, &[5, 20, 60].map(Duration::from_secs)) {
         Ok(made) => update_item(id, |i| {
             i.status = "pr".into();
             i.push_anyway = false;
@@ -487,6 +508,29 @@ fn tidy_env(command: &mut Command, project: &Project) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pull_request_is_asked_for_again_while_github_is_in_trouble() {
+        let now = [Duration::ZERO; 3];
+        // How it ends, and how often it was asked for.
+        let ask = |answers: &[Result<u64, Note>], there: Option<u64>| {
+            let asked = std::cell::Cell::new(0);
+            let make = || {
+                asked.set(asked.get() + 1);
+                answers[(asked.get() - 1).min(answers.len() - 1)].clone().map(|n| json!({"number": n}))
+            };
+            let made = open_pull(make, || there.map(|n| json!({"number": n})), &now);
+            (made.map(|m| m["number"].as_u64().unwrap()).map_err(|e| e.detail), asked.get())
+        };
+        let broken = || Err(note("github_error", "HTTP 500 "));
+        let refused = || Err(note("github_error", "HTTP 422 Validation Failed"));
+        assert_eq!(ask(&[Ok(7)], None), (Ok(7), 1));
+        assert_eq!(ask(&[broken(), Err(note("github_unreachable", "no route")), Ok(7)], None), (Ok(7), 3));
+        assert_eq!(ask(&[broken(), Ok(8)], Some(7)), (Ok(7), 1), "made although it said 500: not a second one");
+        assert_eq!(ask(&[broken()], None), (Err("HTTP 500 ".into()), 4), "not for ever");
+        assert_eq!(ask(&[refused(), Ok(7)], None), (Err("HTTP 422 Validation Failed".into()), 1), "asking again changes nothing");
+        assert_eq!(ask(&[Err(note("github_refused", "HTTP 403 no")), Ok(7)], None), (Err("HTTP 403 no".into()), 1));
+    }
+
     #[test]
     fn a_command_that_is_not_there_is_not_the_agents_to_mend() {
         use super::cannot_run;
