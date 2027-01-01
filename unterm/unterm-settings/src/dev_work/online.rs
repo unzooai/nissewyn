@@ -110,6 +110,127 @@ struct Ship {
     build: String,
     out: String,
     why: String,
+    deploy: Option<Deploy>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct Deploy {
+    /// cloudflare-pages | server
+    provider: String,
+    /// Optional custom domain (e.g. `solomd.app`).
+    domain: String,
+    /// Whether future builds may deploy without another manual click.
+    auto: bool,
+    cloudflare: Option<CloudflareDeploy>,
+    server: Option<ServerDeploy>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct CloudflareDeploy {
+    /// Cloudflare Pages project name (e.g. `solomd-web`).
+    project: String,
+    /// Relative path to `wrangler.toml` / `wrangler.jsonc`.
+    wrangler_config: String,
+    /// Keep `functions/` / D1 / KV bindings via `wrangler pages deploy`.
+    include_functions: bool,
+    /// Explicitly allow deploying to an existing Pages project.
+    allow_existing: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct ServerDeploy {
+    /// SSH target (`user@host`).
+    ssh: String,
+    /// Absolute remote target directory (e.g. `/var/www/solomd.app`).
+    remote_dir: String,
+    /// Optional reload command run after sync.
+    post_cmd: String,
+    /// Optional URL probed after deploy.
+    health_url: String,
+}
+
+fn plain_rel_path(path: &str) -> bool {
+    path == "."
+        || (!path.is_empty()
+            && !path.starts_with(['/', '\\', '-'])
+            && !path.contains(':')
+            && !path.split(['/', '\\']).any(|p| p.is_empty() || p == ".." || p == "."))
+}
+
+fn domain_ok(domain: &str) -> bool {
+    !domain.is_empty()
+        && !domain.contains(['/', ':', '?', '#', ' '])
+        && domain.contains('.')
+        && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn validate_ship(s: &Ship) -> Result<()> {
+    let raw = serde_json::json!({
+        "kind": s.kind,
+        "build": s.build,
+        "out": s.out,
+        "why": s.why,
+        "domain": s.deploy.as_ref().map(|d| d.domain.as_str()).unwrap_or(""),
+        "project": s.deploy.as_ref().and_then(|d| d.cloudflare.as_ref()).map(|c| c.project.as_str()).unwrap_or(""),
+        "ssh": s.deploy.as_ref().and_then(|d| d.server.as_ref()).map(|v| v.ssh.as_str()).unwrap_or(""),
+        "post_cmd": s.deploy.as_ref().and_then(|d| d.server.as_ref()).map(|v| v.post_cmd.as_str()).unwrap_or(""),
+    })
+    .to_string();
+    if raw.split(['"', ' ']).any(super::guard::looks_like_key) {
+        bail!("{SHIP}: contains something that looks like a key; keep secrets outside {SHIP}");
+    }
+    let Some(deploy) = &s.deploy else {
+        return Ok(());
+    };
+    if !deploy.domain.is_empty() && !domain_ok(&deploy.domain) {
+        bail!("{SHIP}: invalid domain: {}", deploy.domain);
+    }
+    match deploy.provider.as_str() {
+        "" => Ok(()),
+        "cloudflare-pages" => {
+            if let Some(cf) = &deploy.cloudflare {
+                if !cf.project.is_empty() && !name_ok(&cf.project) {
+                    bail!("{SHIP}: invalid Cloudflare Pages project name: {}", cf.project);
+                }
+                if !cf.wrangler_config.is_empty() && !plain_rel_path(&cf.wrangler_config) {
+                    bail!("{SHIP}: invalid wrangler_config path: {}", cf.wrangler_config);
+                }
+            }
+            Ok(())
+        }
+        "server" => {
+            let srv = deploy.server.as_ref().context("{SHIP}: server config is required when provider is 'server'")?;
+            if !verify::address_ok(&srv.ssh) {
+                bail!("{SHIP}: invalid SSH target: {}", srv.ssh);
+            }
+            if !srv.remote_dir.starts_with('/') || srv.remote_dir.contains("..") || srv.remote_dir.contains(['\n', '\r', ';', '&', '|', '$', '`']) {
+                bail!("{SHIP}: invalid remote_dir: {}", srv.remote_dir);
+            }
+            if !srv.health_url.is_empty() && !srv.health_url.starts_with("https://") && !srv.health_url.starts_with("http://") {
+                bail!("{SHIP}: health_url must start with http:// or https://");
+            }
+            Ok(())
+        }
+        other => bail!("{SHIP}: unsupported deploy provider: {other}"),
+    }
+}
+
+#[allow(dead_code)]
+fn live_url_of(s: &Ship, fallback: &str) -> String {
+    if let Some(deploy) = &s.deploy {
+        if let Some(srv) = &deploy.server {
+            if !srv.health_url.is_empty() {
+                return srv.health_url.clone();
+            }
+        }
+        if !deploy.domain.is_empty() {
+            return format!("https://{}/", deploy.domain.trim_end_matches('/'));
+        }
+    }
+    fallback.to_string()
 }
 
 fn tracked(dir: &Path) -> Vec<String> {
@@ -122,6 +243,7 @@ fn ship(dir: &Path, open: &str) -> Result<Option<Ship>> {
     if let Ok(text) = std::fs::read_to_string(dir.join(SHIP)) {
         let s: Ship = serde_json::from_str(&text).with_context(|| SHIP.to_string())?;
         let plain = s.out == "." || !s.out.is_empty() && !s.out.starts_with(['/', '\\', '-']) && !s.out.contains(':') && !s.out.split(['/', '\\']).any(|p| p.is_empty() || p.starts_with('.'));
+        validate_ship(&s)?;
         match s.kind.as_str() {
             "server" => return Ok(Some(s)),
             "site" | "package" if plain => return Ok(Some(s)),
@@ -561,10 +683,18 @@ fn sites(account: &str) -> Result<Vec<(String, String)>> {
 }
 
 /// Its place at Cloudflare, made the first time. A site that is there under
-/// that name already is somebody's: it is never written over.
+/// that name already is somebody's: it is never written over unless the
+/// project's `.nissewyn/ship.json` explicitly sets `allow_existing: true`.
+#[allow(dead_code)]
 fn ensure_site(id: &str, wanted: &str) -> Result<Online> {
+    ensure_site_for(id, wanted, None)
+}
+
+fn ensure_site_for(id: &str, wanted: &str, cfg: Option<&Ship>) -> Result<Online> {
     let kept = load(id).unwrap_or_default();
     let there = sites(&kept.account)?;
+    let cf = cfg.and_then(|s| s.deploy.as_ref()).and_then(|d| d.cloudflare.as_ref());
+    let allow_existing = cf.is_some_and(|c| c.allow_existing);
     if !kept.name.is_empty() {
         if !there.iter().any(|(n, _)| *n == kept.name) {
             bail!("note:online_gone:{}", kept.name);
@@ -574,15 +704,26 @@ fn ensure_site(id: &str, wanted: &str) -> Result<Online> {
     if !name_ok(wanted) {
         bail!("note:online_name:{wanted}");
     }
-    if there.iter().any(|(n, _)| n == wanted) {
-        bail!("note:online_name_taken:{wanted}");
+    if let Some((_, existing_addr)) = there.iter().find(|(n, _)| n == wanted) {
+        if !allow_existing {
+            bail!("note:online_name_taken:{wanted}");
+        }
+        let fallback = if !existing_addr.is_empty() { format!("https://{existing_addr}/") } else { format!("https://{wanted}.pages.dev/") };
+        let url = cfg.map_or_else(|| fallback.clone(), |s| live_url_of(s, &fallback));
+        return update(id, |o| {
+            o.name = wanted.to_string();
+            o.url = url;
+            o.clone()
+        });
     }
     ask(&format!("pages project create {wanted} --production-branch main"), &kept.account, ANSWER)?;
     // Written down before anything else can fail: it is ours now.
     update(id, |o| o.name = wanted.to_string())?;
     let address = sites(&kept.account)?.into_iter().find(|(n, _)| n == wanted).map(|(_, a)| a).filter(|a| !a.is_empty()).unwrap_or_else(|| format!("{wanted}.pages.dev"));
+    let fallback = format!("https://{address}/");
+    let url = cfg.map_or_else(|| fallback.clone(), |s| live_url_of(s, &fallback));
     update(id, |o| {
-        o.url = format!("https://{address}/");
+        o.url = url;
         o.clone()
     })
 }
@@ -592,6 +733,65 @@ fn upload(o: &Online, id: &str, what: &str, commit: &str) -> Result<()> {
         bail!("note:online_name:{}", o.name);
     }
     ask(&format!("pages deploy {id}/{what} --project-name {} --branch main --commit-hash {commit} --commit-message update --commit-dirty=true", o.name), &o.account, UPLOAD).map(|_| ())
+}
+
+fn upload_with_ship(o: &Online, id: &str, what: &str, commit: &str, cfg: Option<&Ship>, project_dir: &Path) -> Result<()> {
+    let cf = cfg
+        .and_then(|s| s.deploy.as_ref())
+        .filter(|d| d.provider == "cloudflare-pages")
+        .and_then(|d| d.cloudflare.as_ref());
+    if let (Some(s), Some(cf)) = (cfg, cf) {
+        if cf.include_functions && !cf.wrangler_config.is_empty() {
+            if !name_ok(&o.name) || !commit.chars().all(|c| c.is_ascii_hexdigit()) || !plain_id(id) {
+                bail!("note:online_name:{}", o.name);
+            }
+            let cfg_path = project_dir.join(&cf.wrangler_config);
+            let workdir = cfg_path.parent().filter(|p| p.is_dir()).unwrap_or(project_dir);
+            let out_abs = project_dir.join(&s.out);
+            let mut command = tool(
+                &format!(
+                    "pages deploy {} --project-name {} --branch main --commit-hash {commit} --commit-message update --commit-dirty=true",
+                    out_abs.display(),
+                    o.name
+                ),
+                &o.account,
+            )?;
+            command.current_dir(workdir);
+            let ran = exec(command, UPLOAD)?;
+            if !ran.ok {
+                bail!("note:online_hosting:{}", told(&ran));
+            }
+            return Ok(());
+        }
+    }
+    upload(o, id, what, commit)
+}
+
+fn deploy_server(built_dir: &Path, cfg: &Ship) -> Result<String> {
+    validate_ship(cfg)?;
+    let srv = cfg
+        .deploy
+        .as_ref()
+        .and_then(|d| d.server.as_ref())
+        .context("note:online_hosting:missing server config")?;
+    let mut rsync = Command::new("rsync");
+    rsync
+        .args(["-az", "--delete"])
+        .arg(format!("{}/", built_dir.display()))
+        .arg(format!("{}:{}/", srv.ssh, srv.remote_dir.trim_end_matches('/')));
+    let ran = exec(rsync, UPLOAD)?;
+    if !ran.ok {
+        bail!("note:online_hosting:{}", told(&ran));
+    }
+    if !srv.post_cmd.trim().is_empty() {
+        let mut ssh = Command::new("ssh");
+        ssh.args(["-o", "BatchMode=yes", &srv.ssh, srv.post_cmd.trim()]);
+        let ran = exec(ssh, ANSWER)?;
+        if !ran.ok {
+            bail!("note:online_hosting:{}", told(&ran));
+        }
+    }
+    Ok(live_url_of(cfg, ""))
 }
 
 fn swap(id: &str, from: &str, to: &str) -> Result<()> {
@@ -791,6 +991,40 @@ fn put_out(id: &str, name: &str) -> Result<()> {
         o.clone()
     })?;
     let next = kept.next.clone().filter(|_| kept.kind == "site").context("note:online_nothing:")?;
+    let project_path = read()?.project(id).ok().map(|p| PathBuf::from(&p.path));
+    let cfg = project_path.as_deref().and_then(|p| ship(p, "").ok().flatten());
+    if let Some(s) = cfg.as_ref().filter(|s| s.deploy.as_ref().is_some_and(|d| d.provider == "server")) {
+        let url = deploy_server(&place(id, "next")?, s)?;
+        let had = kept.live.is_some();
+        if had {
+            swap(id, "live", "before")?;
+        }
+        swap(id, "next", "live")?;
+        update(id, |o| {
+            if had {
+                o.before = o.live.take();
+            }
+            if !url.is_empty() {
+                o.url = url.clone();
+            }
+            (o.live, o.next, o.misses, o.up) = (Some(Put { commit: next.commit.clone(), at: now() }), None, 0, None);
+            o.passed_over.clear();
+        })?;
+        let check_url = load(id).map(|o| o.url).unwrap_or_default();
+        if !check_url.is_empty() && arrived(id, &check_url, Duration::from_secs(90)) {
+            return seen(id, Some(true));
+        }
+        return seen(id, None);
+    }
+    let wanted = if !name.is_empty() {
+        name.to_string()
+    } else {
+        cfg.as_ref()
+            .and_then(|s| s.deploy.as_ref())
+            .and_then(|d| d.cloudflare.as_ref())
+            .map(|c| c.project.clone())
+            .unwrap_or_default()
+    };
     let (account, several) = {
         let all = accounts()?;
         match all.iter().find(|(a, _)| *a == kept.account) {
@@ -804,8 +1038,9 @@ fn put_out(id: &str, name: &str) -> Result<()> {
         bail!("note:online_account:");
     }
     update(id, |o| o.account = account)?;
-    let o = ensure_site(id, name)?;
-    upload(&o, id, "next", &next.commit)?;
+    let o = ensure_site_for(id, &wanted, cfg.as_ref())?;
+    let project_dir = project_path.as_deref().unwrap_or_else(|| Path::new("."));
+    upload_with_ship(&o, id, "next", &next.commit, cfg.as_ref(), project_dir)?;
     let had = o.live.is_some();
     if had {
         swap(id, "live", "before")?;
@@ -1251,6 +1486,69 @@ mod tests {
         assert_eq!(as_note(&anyhow!("x: note:online_name_taken:a:b")), note("online_name_taken", "a:b"));
         assert!(left_out(".env", false) && left_out("functions/a.js", false) && left_out("a/node_modules/b.js", false) && !left_out(".well-known/x", false));
         assert!(left_out("README.md", true) && !left_out("README.md", false));
+    }
+
+    #[test]
+    fn ship_deploy_config_validates_cloudflare_server_and_domain() {
+        let cf: Ship = serde_json::from_str(
+            r#"{
+                "kind": "site",
+                "build": "cd web && pnpm run build",
+                "out": "web/dist",
+                "deploy": {
+                    "provider": "cloudflare-pages",
+                    "domain": "solomd.app",
+                    "auto": false,
+                    "cloudflare": {
+                        "project": "solomd-web",
+                        "wrangler_config": "web/wrangler.toml",
+                        "include_functions": true,
+                        "allow_existing": true
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(validate_ship(&cf).is_ok());
+        assert_eq!(live_url_of(&cf, "https://fallback.pages.dev/"), "https://solomd.app/");
+
+        let srv: Ship = serde_json::from_str(
+            r#"{
+                "kind": "site",
+                "build": "pnpm build",
+                "out": "dist",
+                "deploy": {
+                    "provider": "server",
+                    "server": {
+                        "ssh": "deploy@example.com",
+                        "remote_dir": "/var/www/solomd.app",
+                        "post_cmd": "sudo systemctl reload nginx",
+                        "health_url": "https://solomd.app"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(validate_ship(&srv).is_ok());
+        assert_eq!(live_url_of(&srv, "https://fallback.pages.dev/"), "https://solomd.app");
+
+        let bad_traversal: Ship = serde_json::from_str(
+            r#"{"kind":"site","out":"dist","deploy":{"provider":"cloudflare-pages","cloudflare":{"wrangler_config":"../wrangler.toml"}}}"#,
+        )
+        .unwrap();
+        assert!(validate_ship(&bad_traversal).is_err());
+
+        let bad_domain: Ship = serde_json::from_str(
+            r#"{"kind":"site","out":"dist","deploy":{"provider":"cloudflare-pages","domain":"https://solomd.app/path"}}"#,
+        )
+        .unwrap();
+        assert!(validate_ship(&bad_domain).is_err());
+
+        let bad_server: Ship = serde_json::from_str(
+            r#"{"kind":"site","out":"dist","deploy":{"provider":"server","server":{"ssh":"deploy@example.com","remote_dir":"/var/www;rm -rf /"}}}"#,
+        )
+        .unwrap();
+        assert!(validate_ship(&bad_server).is_err());
     }
 
     /// Stands in for `npx` and what it starts: keeps its sites in a folder.

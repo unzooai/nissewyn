@@ -2449,6 +2449,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (
+      runtimeMode ||
       !tasksReady ||
       !usageSettings.pauseAtLimit ||
       !budgetExceeded
@@ -9373,7 +9374,7 @@ export default function HomePage() {
   }
 
   function requireBudgetCapacity(actionLabel: string) {
-    if (!usageSettings.pauseAtLimit || !budgetExceeded) return true;
+    if (!budgetRunBlocked) return true;
     recordActivity({
       title: t("预算保护已阻止任务运行"),
       detail: t("{actionLabel}未执行：本月已使用 {usedCredits} / {monthlyBudget} 点。调整额度后即可继续。", { actionLabel, usedCredits, monthlyBudget: usageSettings.monthlyBudget }),
@@ -13677,7 +13678,7 @@ export default function HomePage() {
 
             {runtimeMode ? (
               <>
-              <RuntimeUsagePanel summary={runtimeUsage} />
+              <RuntimeUsagePanel summary={runtimeUsage} devPort={workspaceProvider.runtime} notify={setNotice} />
               <RunLimitsPanel more={workspaceProvider.runtime.more} agents={runtimeAgents ?? []} notify={setNotice} />
               </>
             ) : (

@@ -31,11 +31,38 @@ pub struct Rules {
     /// other on. Over midnight too. Empty: that end is open.
     pub from: String,
     pub until: String,
+    /// Master daily switch: run one automatic round across all eligible projects each day.
+    pub daily_round_enabled: bool,
+    /// `HH:MM` local time when the daily round runs automatically.
+    pub daily_round_at: String,
+    /// `YYYY-MM-DD` local date when the daily round last ran automatically.
+    pub daily_round_last: String,
+    /// Max listed bugs packed into one batch per project during a round (1..=10).
+    pub daily_round_batch: u64,
+    /// Project IDs excluded from daily/master rounds.
+    pub daily_exclude: Vec<String>,
+    /// RFC3339 timestamp of the last completed manual or automatic master round.
+    pub last_round_at: String,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { power_only: true, idle_minutes: 0, paused_until: None, digest_at: String::new(), digest_sent: String::new(), disk_gb: 5, from: String::new(), until: String::new() }
+        Self {
+            power_only: true,
+            idle_minutes: 0,
+            paused_until: None,
+            digest_at: String::new(),
+            digest_sent: String::new(),
+            disk_gb: 5,
+            from: String::new(),
+            until: String::new(),
+            daily_round_enabled: false,
+            daily_round_at: "09:00".into(),
+            daily_round_last: String::new(),
+            daily_round_batch: 5,
+            daily_exclude: Vec::new(),
+            last_round_at: String::new(),
+        }
     }
 }
 
@@ -94,10 +121,18 @@ fn idle_seconds() -> Option<u64> {
     }
 }
 
+static FREE_GB_KEPT: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
+
+/// Clear cached free disk space after deleting worktrees or build caches.
+pub(super) fn invalidate_free_gb() {
+    if let Ok(mut kept) = FREE_GB_KEPT.lock() {
+        *kept = None;
+    }
+}
+
 /// Free space where the copies are, in gigabytes.
 fn free_gb() -> Option<u64> {
-    static KEPT: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
-    remembered(&KEPT, 60, || {
+    remembered(&FREE_GB_KEPT, 60, || {
         let dir = state("dev").ok()?;
         let dir = dir.ancestors().find(|d| d.exists())?.to_path_buf();
         #[cfg(windows)]
@@ -239,7 +274,12 @@ pub(super) fn set(body: &Value) -> Result<()> {
         if let Some(n) = body.get("disk_gb").and_then(Value::as_u64) {
             rules.disk_gb = n.min(500);
         }
-        for (key, to) in [("digest_at", &mut rules.digest_at), ("from", &mut rules.from), ("until", &mut rules.until)] {
+        for (key, to) in [
+            ("digest_at", &mut rules.digest_at),
+            ("from", &mut rules.from),
+            ("until", &mut rules.until),
+            ("daily_round_at", &mut rules.daily_round_at),
+        ] {
             if let Some(at) = body.get(key).and_then(Value::as_str) {
                 if !at.is_empty() && chrono::NaiveTime::parse_from_str(at, "%H:%M").is_err() {
                     bail!("not a time: {at}");
@@ -247,9 +287,30 @@ pub(super) fn set(body: &Value) -> Result<()> {
                 *to = at.into();
             }
         }
+        if let Some(on) = body.get("daily_round_enabled").and_then(Value::as_bool) {
+            rules.daily_round_enabled = on;
+        }
+        if let Some(n) = body.get("daily_round_batch").and_then(Value::as_u64) {
+            rules.daily_round_batch = n.clamp(1, 10);
+        }
+        if let Some(arr) = body.get("daily_exclude").and_then(Value::as_array) {
+            rules.daily_exclude = arr.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)).collect();
+        }
         b.worker = rules;
         Ok(())
     })
+}
+
+/// Whether the master daily round should fire automatically at `local`.
+pub(super) fn daily_round_due(rules: &Rules, local: chrono::DateTime<chrono::Local>) -> bool {
+    if !rules.daily_round_enabled {
+        return false;
+    }
+    let Ok(at) = chrono::NaiveTime::parse_from_str(&rules.daily_round_at, "%H:%M") else {
+        return false;
+    };
+    let today = local.date_naive().to_string();
+    rules.daily_round_last != today && local.time() >= at
 }
 
 /// Settings that point at a proxy on this computer which no longer answers:
@@ -289,8 +350,13 @@ fn size(dir: &Path) -> u64 {
 
 /// A copy nobody needs: its work ended, and all of it is on GitHub.
 fn unneeded(item: &Item) -> bool {
-    let old = time(&item.updated_at).is_some_and(|t| chrono::Utc::now() - t.to_utc() > chrono::Duration::days(3));
-    !item.worktree.is_empty() && old && matches!(item.status.as_str(), "done" | "dismissed") && Path::new(&item.worktree).is_dir()
+    let age = time(&item.updated_at).map(|t| chrono::Utc::now() - t.to_utc());
+    let old = match item.status.as_str() {
+        "dismissed" => age.is_some_and(|d| d > chrono::Duration::minutes(5)),
+        "done" => age.is_some_and(|d| d > chrono::Duration::hours(12)),
+        _ => false,
+    };
+    !item.worktree.is_empty() && old && Path::new(&item.worktree).is_dir()
 }
 
 /// What cargo built in a copy: a folder git ignores, with cargo's own mark
@@ -325,17 +391,56 @@ fn rests(book: &Book, item: &Item) -> bool {
 
 /// Take away what was built in a copy. Moved aside first, in one go: one
 /// that is in use stays whole, and work that begins meanwhile finds nothing
-/// half gone.
-fn drop_builds(item: &Item) -> Result<()> {
-    let Some(copy) = our_copy(item) else { return Ok(()) };
+/// half gone. Returns approximate bytes reclaimed.
+fn drop_builds(item: &Item) -> Result<u64> {
+    let Some(copy) = our_copy(item) else { return Ok(0) };
     let aside = state("dev/cache")?;
     std::fs::create_dir_all(&aside)?;
+    let mut freed = 0u64;
     for dir in built(copy) {
+        let bytes = size(&dir);
         if let Err(e) = std::fs::rename(&dir, aside.join(uuid::Uuid::new_v4().simple().to_string())) {
             log::info!("dev work: {} is in use and stays: {e}", dir.display());
+        } else {
+            freed = freed.saturating_add(bytes);
         }
     }
-    Ok(())
+    Ok(freed)
+}
+
+/// Automatically reclaim resting worktree build caches when disk drops below `disk_gb`.
+/// Rate-limited to at most once every 15 minutes so it never thrashes disk I/O.
+pub(super) fn auto_reclaim_if_low(book: &Book) {
+    static LAST_RECLAIM: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(15 * 60)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let items: Vec<Item> = book
+        .items
+        .iter()
+        .filter(|i| !i.worktree.is_empty() && !matches!(i.status.as_str(), "working" | "checking"))
+        .cloned()
+        .collect();
+    in_background("room".into(), move || {
+        let mut freed = 0u64;
+        for item in &items {
+            if let Ok(n) = drop_builds(item) {
+                freed = freed.saturating_add(n);
+            }
+        }
+        if let Some(dir) = state("dev/cache").ok().filter(|d| d.exists()) {
+            freed = freed.saturating_add(size(&dir));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        invalidate_free_gb();
+        if freed > 0 {
+            log::info!("dev work: auto-reclaimed {} MB of resting build caches on low disk", freed / (1024 * 1024));
+        }
+    });
 }
 
 /// Give back the room of what rests: what was built there, and the whole
@@ -370,6 +475,7 @@ pub(super) fn tidy_up(book: &Book) {
                 log::warn!("dev work: {} was not cleared: {e}", dir.display());
             }
         }
+        invalidate_free_gb();
     });
 }
 
@@ -406,28 +512,41 @@ pub(super) fn room() -> Result<Value> {
 }
 
 /// Remove the copies nobody needs and, when asked, what builds can make
-/// again.
-pub(super) fn clean(cache: bool) -> Result<usize> {
+/// again. Active (`working`/`checking`) worktrees are skipped cleanly so a
+/// user can free gigabytes of resting build cache even while another task runs.
+pub(super) fn clean(cache: bool) -> Result<Value> {
     let book = read()?;
-    let mut gone = 0;
-    for item in book.items.iter().filter(|i| unneeded(i)) {
+    let mut gone = 0usize;
+    let mut freed = 0u64;
+    for item in book.items.iter().filter(|i| {
+        !i.worktree.is_empty()
+            && Path::new(&i.worktree).is_dir()
+            && (unneeded(i)
+                || (cache
+                    && matches!(i.status.as_str(), "done" | "dismissed")
+                    && our_copy(i).is_some_and(|dir| git(dir, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty()))))
+    }) {
+        freed = freed.saturating_add(size(Path::new(&item.worktree)));
         clear_worktree(book.project(&item.project).ok(), item);
         update_item(&item.id, |i| i.worktree.clear())?;
         gone += 1;
     }
     if cache {
-        if book.items.iter().any(|i| matches!(i.status.as_str(), "working" | "checking")) {
-            bail!("wait until nothing is being worked on");
-        }
-        for item in &book.items {
-            drop_builds(item)?;
+        for item in book.items.iter().filter(|i| !matches!(i.status.as_str(), "working" | "checking")) {
+            freed = freed.saturating_add(drop_builds(item)?);
         }
         let dir = state("dev/cache")?;
         if dir.exists() {
+            freed = freed.saturating_add(size(&dir));
             std::fs::remove_dir_all(dir)?;
         }
     }
-    Ok(gone)
+    invalidate_free_gb();
+    Ok(json!({
+        "removed": gone,
+        "freed_bytes": freed,
+        "free_gb": free_gb(),
+    }))
 }
 
 // ---- what was done --------------------------------------------------------
@@ -541,6 +660,31 @@ mod tests {
         assert!(set(&json!({"until": "8"})).is_err());
         set(&json!({"from": "22:00", "until": "07:30"})).unwrap();
         assert_eq!(read().unwrap().worker.until, "07:30");
+
+        // Master daily round switch validation and schedule check.
+        assert!(set(&json!({"daily_round_at": "99:99"})).is_err());
+        set(&json!({
+            "daily_round_enabled": true,
+            "daily_round_at": "08:30",
+            "daily_round_batch": 6,
+            "daily_exclude": ["p1", "p2"]
+        }))
+        .unwrap();
+        let w = read().unwrap().worker;
+        assert!(w.daily_round_enabled);
+        assert_eq!(w.daily_round_at, "08:30");
+        assert_eq!(w.daily_round_batch, 6);
+        assert_eq!(w.daily_exclude, ["p1", "p2"]);
+        let now_local = chrono::Local::now();
+        let past = (now_local.time() - chrono::Duration::minutes(1)).format("%H:%M").to_string();
+        let mut due_rules = w.clone();
+        due_rules.daily_round_at = past;
+        due_rules.daily_round_last = String::new();
+        if now_local.time() >= chrono::NaiveTime::from_hms_opt(0, 1, 0).unwrap() {
+            assert!(daily_round_due(&due_rules, now_local));
+            due_rules.daily_round_last = now_local.date_naive().to_string();
+            assert!(!daily_round_due(&due_rules, now_local));
+        }
     }
 
     #[test]
@@ -699,5 +843,29 @@ mod tests {
         drop(there);
         assert!(dead(&format!("127.0.0.1:{port}")));
         assert!(!dead("http://proxy.example.com:3128"), "somebody else's is not judged");
+    }
+
+    #[test]
+    fn clean_cache_reclaims_resting_builds_while_skipping_working_items() {
+        use super::super::tests::{repositories, with_copy};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let active = with_copy(&project);
+        let resting = with_copy(&project);
+        for item in [&active, &resting] {
+            let copy = PathBuf::from(&item.worktree);
+            std::fs::write(copy.join(".gitignore"), "target/\n").unwrap();
+            std::fs::create_dir_all(copy.join("target")).unwrap();
+            std::fs::write(copy.join("target/CACHEDIR.TAG"), "Signature: x\n# This file is a cache directory tag created by cargo.\n").unwrap();
+            std::fs::write(copy.join("target/blob"), vec![b'a'; 4096]).unwrap();
+        }
+        update_item(&active.id, |i| i.status = "working".into()).unwrap();
+        update_item(&resting.id, |i| i.status = "pr".into()).unwrap();
+
+        let res = clean(true).unwrap();
+        assert!(res["freed_bytes"].as_u64().unwrap_or(0) >= 4096, "{res}");
+        assert!(PathBuf::from(&active.worktree).join("target/blob").exists(), "active worktree target stays intact");
+        assert!(!PathBuf::from(&resting.worktree).join("target/blob").exists(), "resting PR target reclaimed");
     }
 }

@@ -38,8 +38,48 @@ says otherwise.",
     })
 }
 
+fn repo_agent_docs(project_path: &str) -> Vec<String> {
+    if project_path.is_empty() {
+        return vec![];
+    }
+    let root = Path::new(project_path);
+    let mut lines = Vec::new();
+    let rules_dir = root.join(".agents/rules");
+    if let Ok(entries) = std::fs::read_dir(&rules_dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        names.sort();
+        if !names.is_empty() {
+            lines.push(format!(
+                "- Follow the repository rules under `.agents/rules/` before coding or committing: {}.",
+                names.into_iter().take(12).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    let skills_dir = root.join(".agents/skills");
+    if let Ok(entries) = std::fs::read_dir(&skills_dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().join("SKILL.md").is_file())
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        if !names.is_empty() {
+            lines.push(format!(
+                "- Repository skills available under `.agents/skills/`: {}.",
+                names.into_iter().take(12).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    lines
+}
+
 pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
     let mut out: Vec<String> = RULES.iter().filter(|(kind, _)| profile.kinds.iter().any(|k| k == kind)).map(|(_, rule)| format!("- {rule}")).collect();
+    out.extend(repo_agent_docs(&project.path));
     if !profile.i18n.targets.is_empty() {
         out.push(format!(
             "- Words people see are kept in {} and {}: a word added or changed in one is changed in all of them.",
@@ -70,5 +110,18 @@ mod tests {
         assert!(!told.contains("also used through"), "nobody asked for it");
         let told = ways_in(&Profile { ways_in: vec!["api".into(), "mcp".into()], ..Profile::default() }).unwrap();
         assert!(told.contains("through an MCP server and an API:"), "{told}");
+    }
+
+    #[test]
+    fn repo_agents_rules_and_skills_are_included() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".agents/rules")).unwrap();
+        std::fs::write(dir.path().join(".agents/rules/quality-gate.md"), "# gate").unwrap();
+        std::fs::create_dir_all(dir.path().join(".agents/skills/seo-geo")).unwrap();
+        std::fs::write(dir.path().join(".agents/skills/seo-geo/SKILL.md"), "# skill").unwrap();
+        let proj = Project { path: dir.path().display().to_string(), ..Project::default() };
+        let told = for_project(&proj, &Profile::default());
+        assert!(told.contains("quality-gate.md"), "{told}");
+        assert!(told.contains("seo-geo"), "{told}");
     }
 }

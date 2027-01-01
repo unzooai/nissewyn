@@ -46,6 +46,7 @@ mod alone;
 mod bounds;
 mod check;
 mod checklist;
+mod digest;
 mod fresh;
 mod goal;
 mod growth;
@@ -185,6 +186,14 @@ pub struct Project {
     pub review: String,
     #[serde(default)]
     pub reviewer: String,
+    /// `on`: a second agent runs and tests the change interactively (Unzoo / CLI) and sends structured repro steps back on failure.
+    #[serde(default)]
+    pub functional_review: String,
+    #[serde(default)]
+    pub functional_reviewer: String,
+    /// Optional URL opened by the functional reviewer (e.g. `http://127.0.0.1:1420`).
+    #[serde(default)]
+    pub functional_url: String,
     /// Goes on when the one before is used up; any other that is signed in
     /// when none is named.
     #[serde(default)]
@@ -392,6 +401,8 @@ pub struct Item {
     pub most_tokens: u64,
     #[serde(default)]
     pub review: Value,
+    #[serde(default)]
+    pub functional_review: Value,
     /// Worth knowing, and no reason to hold it.
     #[serde(default)]
     pub warns: Vec<Note>,
@@ -910,6 +921,21 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(v) = one_of("review", &["", "on"])? {
         project.review = v;
+    }
+    if let Some(v) = one_of("functional_review", &["", "on"])? {
+        project.functional_review = v;
+    }
+    if let Some(agent) = text("functional_reviewer") {
+        if !agent.is_empty() && !super::agent_run::supports_governed(agent) {
+            bail!("{agent} cannot be used for functional review");
+        }
+        project.functional_reviewer = agent.into();
+    }
+    if let Some(url) = text("functional_url") {
+        if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+            bail!("functional_url must start with http:// or https://");
+        }
+        project.functional_url = clip(url, 300);
     }
     if let Some(on) = body.get("hooks").and_then(Value::as_bool) {
         project.hooks = on;
@@ -1833,7 +1859,47 @@ fn make_worktree(project: &Project, item: &Item) -> Result<(String, String, Stri
     let _ = git(repo, &["worktree", "remove", "--force", &dir]);
     let _ = git(repo, &["branch", "-D", &branch]);
     git_limited(Some(repo), &["worktree", "add", "--no-track", "-b", &branch, &dir, &commit], GIT_NETWORK)?;
+    link_node_modules(repo, Path::new(&dir));
     Ok((dir, branch, commit))
+}
+
+/// Reuse gitignored `node_modules` directories from the main repo inside a
+/// fresh worktree via symlinks so agents do not wait on a cold package install.
+/// Never touches Rust `target/` (Cargo targets must remain isolated per copy).
+fn link_node_modules(repo: &Path, worktree: &Path) {
+    #[cfg(unix)]
+    {
+        for rel in ["node_modules", "app/node_modules", "web/node_modules"] {
+            let src = repo.join(rel);
+            let dst = worktree.join(rel);
+            if src.is_dir() && !dst.exists() && dst.parent().is_some_and(Path::is_dir) {
+                if std::os::unix::fs::symlink(&src, &dst).is_ok() {
+                    // A `.gitignore` entry with a trailing slash (`node_modules/`) only ignores
+                    // real directories, not symlinks. Remove the link if git sees it as untracked.
+                    let tracked_or_untracked = git(worktree, &["status", "--porcelain", "--", rel]).unwrap_or_default();
+                    if !tracked_or_untracked.trim().is_empty() {
+                        let _ = std::fs::remove_file(&dst);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (repo, worktree);
+}
+
+fn unlink_node_modules(worktree: &Path) {
+    #[cfg(unix)]
+    {
+        for rel in ["node_modules", "app/node_modules", "web/node_modules"] {
+            let dst = worktree.join(rel);
+            if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.file_type().is_symlink()) {
+                let _ = std::fs::remove_file(&dst);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = worktree;
 }
 
 /// Remove what programs under development kept while they were tried out.
@@ -1864,6 +1930,7 @@ fn clear_worktree(project: Option<&Project>, item: &Item) {
     if !ours {
         return;
     }
+    unlink_node_modules(dir);
     let repo = project.map(|p| PathBuf::from(&p.path)).or_else(|| {
         git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
     });
@@ -2352,6 +2419,15 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     // Budgets and the computer's state hold back what starts by itself; what
     // the person starts stops only at a limit of its own.
     let waits_for = worker::waits(&book.worker);
+    if waits_for == Some("disk") {
+        worker::auto_reclaim_if_low(&book);
+    }
+    if waits_for.is_none() && worker::daily_round_due(&book.worker, chrono::Local::now()) {
+        let batch = book.worker.daily_round_batch.clamp(1, 10) as usize;
+        if let Err(e) = run_round_inner(true, batch, true) {
+            log::warn!("dev work: daily round: {e:#}");
+        }
+    }
     let used = if book.items.iter().any(|i| i.status == "queued") { ledger::entries() } else { vec![] };
     for item in book.items.iter().filter(|i| i.status == "queued") {
         let own = item.most_tokens > 0 && item.tokens >= item.most_tokens;
@@ -2823,16 +2899,22 @@ fn view() -> Result<Value> {
                     })
                 })
                 .collect();
-            // Who writes it asks the person, or who goes over it does.
-            let asking = match i.status.as_str() {
-                "working" => Some(item_task(&i.id)),
-                "checking" => Some(format!("{}-review", item_task(&i.id))),
-                _ => None,
+            // Who writes it asks the person, or who goes over it (code review or functional QA) does.
+            let asking_tasks: Vec<String> = match i.status.as_str() {
+                "working" => vec![item_task(&i.id)],
+                "checking" => vec![format!("{}-qa", item_task(&i.id)), format!("{}-review", item_task(&i.id))],
+                _ => vec![],
             };
-            if let Some(turn) = asking.and_then(|task| console_tasks::latest_turn(&task).ok().flatten()) {
-                let waiting = turn["waiting"] == true;
-                v["waiting"] = json!(waiting);
-                v["asks"] = json!(if waiting { questions(&turn) } else { vec![] });
+            if let Some(turn) = asking_tasks
+                .iter()
+                .filter_map(|task| console_tasks::latest_turn(task).ok().flatten())
+                .find(|t| t["waiting"] == true)
+            {
+                v["waiting"] = json!(true);
+                v["asks"] = json!(questions(&turn));
+            } else if !asking_tasks.is_empty() {
+                v["waiting"] = json!(false);
+                v["asks"] = json!([]);
             }
             if matches!(i.status.as_str(), "working" | "checking") {
                 v["now"] = live::brief(i);
@@ -2927,6 +3009,335 @@ fn set_limits(body: &Value) -> Result<()> {
     })
 }
 
+fn start_all(body: &Value) -> Result<usize> {
+    let project_id = body.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let kind = body.get("kind").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as usize;
+    let started = change(|b| {
+        b.project(project_id)?;
+        let mut count = 0usize;
+        for item in &mut b.items {
+            if count >= limit {
+                break;
+            }
+            if item.project != project_id || item.status != "listed" || item.kind == "question" {
+                continue;
+            }
+            if !kind.is_empty() && item.kind != kind {
+                continue;
+            }
+            item.auto = false;
+            item.failures = 0;
+            item.tokens = 0;
+            item.worked = 0;
+            item.waited = 0;
+            item.tried.clear();
+            item.holds.clear();
+            queue(item);
+            count += 1;
+        }
+        Ok(count)
+    })?;
+    Ok(started)
+}
+
+fn batch_fix(body: &Value) -> Result<Value> {
+    let project_id = body.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let kind = body.get("kind").and_then(Value::as_str).map(str::trim).unwrap_or("bug");
+    let batch_size = body.get("batch_size").and_then(Value::as_u64).unwrap_or(5).clamp(2, 10) as usize;
+    change(|b| {
+        let lang = b.project(project_id)?.lang.clone();
+        let stamp = now();
+        let picked: Vec<usize> = b
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.project == project_id && i.status == "listed" && i.kind != "question" && (kind.is_empty() || i.kind == kind))
+            .take(batch_size)
+            .map(|(idx, _)| idx)
+            .collect();
+        if picked.is_empty() {
+            bail!("no matching listed items to batch");
+        }
+        let mut sources = Vec::new();
+        let mut brief_lines = Vec::new();
+        let mut absorbed_ids = Vec::new();
+        for (n, idx) in picked.iter().enumerate() {
+            let item = &mut b.items[*idx];
+            absorbed_ids.push(item.id.clone());
+            for s in &item.sources {
+                if !sources.contains(s) {
+                    sources.push(s.clone());
+                }
+            }
+            let summary = if item.brief.trim().is_empty() { item.title.clone() } else { clip(item.brief.trim(), 600) };
+            brief_lines.push(format!("{}. [{}] {}\n   {}", n + 1, item.id, item.title, summary));
+            item.status = "dismissed".into();
+            item.updated_at = stamp.clone();
+        }
+        let count = picked.len();
+        let title = if lang == "zh" {
+            format!("批量修复 {count} 个问题")
+        } else {
+            format!("Batch fix {count} issues")
+        };
+        let brief = format!(
+            "Fix all {count} issues together in a single focused branch and PR. Add a minimal regression test for each fix and run the full test/gate command once before finishing:\n\n{}",
+            brief_lines.join("\n\n")
+        );
+        let id = short_id();
+        b.items.push(Item {
+            id: id.clone(),
+            project: project_id.into(),
+            kind: if kind.is_empty() { "bug".into() } else { kind.into() },
+            title,
+            brief,
+            sources,
+            mine: true,
+            status: "queued".into(),
+            at: stamp.clone(),
+            updated_at: stamp,
+            ..Item::default()
+        });
+        Ok(json!({"id": id, "batched": count, "absorbed": absorbed_ids}))
+    })
+}
+
+/// Run one coordinated maintenance round across all eligible projects:
+/// refresh issues/PRs, ensure health checks exist, batch-queue listed bugs
+/// (skipping busy or excluded projects), and generate today's report.
+fn run_round(body: &Value) -> Result<Value> {
+    let default_batch = read().map(|b| b.worker.daily_round_batch.clamp(1, 10)).unwrap_or(5);
+    let max_batch = body
+        .get("max_batch")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_batch)
+        .clamp(1, 10) as usize;
+    run_round_inner(false, max_batch, true)
+}
+
+fn run_round_inner(auto: bool, max_batch: usize, trigger_background: bool) -> Result<Value> {
+    let today_tokens = ledger::view(None)["today"].as_u64().unwrap_or(0);
+    let (summary, to_collect, to_health) = change(|b| {
+        let stamp = now();
+        let today = chrono::Local::now().date_naive().to_string();
+        if b.tokens_per_day > 0 && today_tokens >= b.tokens_per_day {
+            let waiting_decisions = count_waiting_decisions(b);
+            return Ok((
+                json!({
+                    "ok": true,
+                    "blocked_by_budget": true,
+                    "today_tokens": today_tokens,
+                    "tokens_per_day": b.tokens_per_day,
+                    "projects_checked": b.projects.len(),
+                    "collected": 0,
+                    "batches_queued": 0,
+                    "items_packed": 0,
+                    "skipped_busy": 0,
+                    "skipped_excluded": 0,
+                    "waiting_decisions": waiting_decisions,
+                }),
+                Vec::<String>::new(),
+                Vec::<String>::new(),
+            ));
+        }
+
+        let excluded: HashSet<String> = b.worker.daily_exclude.iter().cloned().collect();
+        let mut order: Vec<(u8, usize)> = b
+            .projects
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let rank = match p.tier.as_str() {
+                    "high" => 0,
+                    "low" => 2,
+                    _ => 1,
+                };
+                (rank, idx)
+            })
+            .collect();
+        order.sort_by_key(|(rank, idx)| (*rank, *idx));
+
+        let mut to_collect = Vec::new();
+        let mut to_health = Vec::new();
+        let mut projects_checked = 0usize;
+        let mut batches_queued = 0usize;
+        let mut items_packed = 0usize;
+        let mut skipped_busy = 0usize;
+        let mut skipped_excluded = 0usize;
+
+        for (_, p_idx) in order {
+            let (pid, lang, repo_some, needs_health, preparing, look_only) = {
+                let p = &b.projects[p_idx];
+                (p.id.clone(), p.lang.clone(), p.repo.is_some(), checklist::last(&p.id).is_null(), p.preparing, p.level == "look")
+            };
+            if preparing || look_only || excluded.contains(&pid) {
+                skipped_excluded += 1;
+                continue;
+            }
+            projects_checked += 1;
+            {
+                let p = &mut b.projects[p_idx];
+                p.reading_failed = false;
+                p.error = None;
+            }
+            if repo_some {
+                to_collect.push(pid.clone());
+            }
+            if needs_health {
+                to_health.push(pid.clone());
+            }
+
+            let busy_now = b
+                .items
+                .iter()
+                .any(|i| i.project == pid && matches!(i.status.as_str(), "queued" | "working" | "checking"));
+            if busy_now {
+                skipped_busy += 1;
+                continue;
+            }
+
+            // Smart batch sizing: never pack giant architectural epics (>700 chars)
+            // together, and cap total combined brief around 2,400 chars so agents
+            // do not choke on oversized prompts.
+            let mut picked: Vec<usize> = Vec::new();
+            let mut total_chars = 0usize;
+            for (idx, item) in b
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.project == pid && i.status == "listed" && i.kind == "bug")
+            {
+                if picked.len() >= max_batch {
+                    break;
+                }
+                let len = item.title.chars().count() + item.brief.chars().count();
+                if len > 700 {
+                    if picked.is_empty() {
+                        picked.push(idx);
+                    }
+                    break;
+                }
+                if !picked.is_empty() && total_chars + len > 2_400 {
+                    break;
+                }
+                picked.push(idx);
+                total_chars += len;
+            }
+
+            if picked.len() >= 2 {
+                let mut sources = Vec::new();
+                let mut brief_lines = Vec::new();
+                for (n, idx) in picked.iter().enumerate() {
+                    let item = &mut b.items[*idx];
+                    for s in &item.sources {
+                        if !sources.contains(s) {
+                            sources.push(s.clone());
+                        }
+                    }
+                    let summary = if item.brief.trim().is_empty() { item.title.clone() } else { clip(item.brief.trim(), 600) };
+                    brief_lines.push(format!("{}. [{}] {}\n   {}", n + 1, item.id, item.title, summary));
+                    item.status = "dismissed".into();
+                    item.updated_at = stamp.clone();
+                }
+                let count = picked.len();
+                let title = if lang == "zh" {
+                    format!("批量修复 {count} 个问题")
+                } else {
+                    format!("Batch fix {count} issues")
+                };
+                let brief = format!(
+                    "Fix all {count} issues together in a single focused branch and PR. Add a minimal regression test for each fix and run the full test/gate command once before finishing:\n\n{}",
+                    brief_lines.join("\n\n")
+                );
+                b.items.push(Item {
+                    id: short_id(),
+                    project: pid.clone(),
+                    kind: "bug".into(),
+                    title,
+                    brief,
+                    sources,
+                    mine: true,
+                    auto,
+                    status: "queued".into(),
+                    at: stamp.clone(),
+                    updated_at: stamp.clone(),
+                    ..Item::default()
+                });
+                batches_queued += 1;
+                items_packed += count;
+            } else if picked.len() == 1 {
+                let item = &mut b.items[picked[0]];
+                item.auto = auto;
+                item.failures = 0;
+                item.tokens = 0;
+                item.worked = 0;
+                item.waited = 0;
+                item.tried.clear();
+                item.holds.clear();
+                queue(item);
+                batches_queued += 1;
+                items_packed += 1;
+            }
+        }
+
+        b.worker.last_round_at = stamp;
+        if auto {
+            b.worker.daily_round_last = today;
+        }
+        let waiting_decisions = count_waiting_decisions(b);
+        Ok((
+            json!({
+                "ok": true,
+                "blocked_by_budget": false,
+                "projects_checked": projects_checked,
+                "collected": to_collect.len(),
+                "batches_queued": batches_queued,
+                "items_packed": items_packed,
+                "skipped_busy": skipped_busy,
+                "skipped_excluded": skipped_excluded,
+                "waiting_decisions": waiting_decisions,
+            }),
+            to_collect,
+            to_health,
+        ))
+    })?;
+
+    let mut out = summary;
+    if trigger_background && !out["blocked_by_budget"].as_bool().unwrap_or(false) {
+        for pid in to_collect {
+            collect_now(&pid);
+        }
+        for pid in to_health {
+            let _ = checklist::now_for(&pid);
+        }
+        if let Ok(rep) = digest::generate_today() {
+            if let Some(path) = rep.get("path").cloned() {
+                out["report_path"] = path;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn count_waiting_decisions(book: &Book) -> usize {
+    let items = book
+        .items
+        .iter()
+        .filter(|i| matches!(i.status.as_str(), "held" | "pr" | "branch"))
+        .count();
+    let releases = book
+        .projects
+        .iter()
+        .filter(|p| {
+            release::load(&p.id)
+                .as_ref()
+                .is_some_and(|r| matches!(r.state.as_str(), "ready" | "draft" | "blocked"))
+        })
+        .count();
+    items + releases
+}
+
 /// `/api/dev` and below.
 pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) -> Response {
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("");
@@ -2943,6 +3354,10 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
             access_changed();
             done(())
         }),
+        ("POST", "/api/dev/project/start-all") => start_all(body).map(|n| json!({"started": n})),
+        ("POST", "/api/dev/project/batch-fix") => batch_fix(body),
+        ("POST", "/api/dev/run-round") => run_round(body),
+        ("POST", "/api/dev/report") => digest::generate_today(),
         ("POST", "/api/dev/project/remove") => remove_project(Some(handler), id).map(done),
         ("POST", "/api/dev/collect") => change(|b| {
             let project = b.project_mut(id)?;
@@ -2971,7 +3386,7 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/worker") => worker::set(body).map(done),
         ("POST", "/api/dev/pause") => worker::pause(body).map(done),
         ("POST", "/api/dev/room") => worker::room(),
-        ("POST", "/api/dev/clean") => worker::clean(body.get("cache").and_then(Value::as_bool).unwrap_or(false)).map(|n| json!({"removed": n})),
+        ("POST", "/api/dev/clean") => worker::clean(body.get("cache").and_then(Value::as_bool).unwrap_or(false)),
         ("POST", "/api/dev/serve") => worker::serve(handler, id, body.get("on").and_then(Value::as_bool).unwrap_or(true)),
         ("POST", "/api/dev/try") => tryout::open(handler, body),
         ("POST", "/api/dev/runs") => trace::list(id),
@@ -3095,6 +3510,192 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn start_all_queues_only_matching_listed_items() {
+        let (_env, _root) = isolated();
+        let make = |id: &str, project: &str, kind: &str, status: &str| Item {
+            id: id.into(),
+            project: project.into(),
+            kind: kind.into(),
+            title: id.into(),
+            status: status.into(),
+            ..Item::default()
+        };
+        change(|b| {
+            b.projects.push(Project { id: "p1".into(), name: "P1".into(), ..Project::default() });
+            b.projects.push(Project { id: "p2".into(), name: "P2".into(), ..Project::default() });
+            b.items = vec![
+                make("b1", "p1", "bug", "listed"),
+                make("b2", "p1", "bug", "listed"),
+                make("r1", "p1", "request", "listed"),
+                make("q1", "p1", "question", "listed"),
+                make("d1", "p1", "bug", "done"),
+                make("w1", "p1", "bug", "working"),
+                make("o1", "p2", "bug", "listed"),
+            ];
+            Ok(())
+        })
+        .unwrap();
+        let n = start_all(&json!({"id": "p1", "kind": "bug", "limit": 1})).unwrap();
+        assert_eq!(n, 1);
+        let n2 = start_all(&json!({"id": "p1", "kind": "bug"})).unwrap();
+        assert_eq!(n2, 1);
+        let b = read().unwrap();
+        assert_eq!(b.item("b1").unwrap().status, "queued");
+        assert_eq!(b.item("b2").unwrap().status, "queued");
+        assert_eq!(b.item("r1").unwrap().status, "listed");
+        assert_eq!(b.item("q1").unwrap().status, "listed");
+        assert_eq!(b.item("d1").unwrap().status, "done");
+        assert_eq!(b.item("w1").unwrap().status, "working");
+        assert_eq!(b.item("o1").unwrap().status, "listed");
+    }
+
+    #[test]
+    fn batch_fix_combines_listed_bugs_into_one_queued_item() {
+        let (_env, _root) = isolated();
+        let make = |id: &str, kind: &str, src: &str| Item {
+            id: id.into(),
+            project: "p1".into(),
+            kind: kind.into(),
+            title: format!("Title {id}"),
+            brief: format!("Detail {id}"),
+            sources: vec![src.into()],
+            status: "listed".into(),
+            ..Item::default()
+        };
+        change(|b| {
+            b.projects.push(Project { id: "p1".into(), name: "P1".into(), lang: "zh".into(), ..Project::default() });
+            b.items = vec![make("b1", "bug", "issue-1"), make("b2", "bug", "issue-2"), make("b3", "bug", "issue-3"), make("q1", "question", "issue-4")];
+            Ok(())
+        })
+        .unwrap();
+        let res = batch_fix(&json!({"id": "p1", "kind": "bug", "batch_size": 2})).unwrap();
+        assert_eq!(res["batched"], 2);
+        let batch_id = res["id"].as_str().unwrap();
+        let b = read().unwrap();
+        let batch = b.item(batch_id).unwrap();
+        assert_eq!(batch.status, "queued");
+        assert_eq!(batch.sources, vec!["issue-1", "issue-2"]);
+        assert!(batch.brief.contains("Title b1") && batch.brief.contains("Title b2"));
+        assert_eq!(b.item("b1").unwrap().status, "dismissed");
+        assert_eq!(b.item("b2").unwrap().status, "dismissed");
+        assert_eq!(b.item("b3").unwrap().status, "listed");
+        assert_eq!(b.item("q1").unwrap().status, "listed");
+    }
+
+    #[test]
+    fn run_round_batches_eligible_skips_busy_and_respects_budget() {
+        let (_env, _root) = isolated();
+        let make = |id: &str, project: &str, status: &str, kind: &str| Item {
+            id: id.into(),
+            project: project.into(),
+            kind: kind.into(),
+            title: format!("Title {id}"),
+            brief: format!("Detail {id}"),
+            status: status.into(),
+            ..Item::default()
+        };
+        change(|b| {
+            b.projects = vec![
+                Project { id: "p1".into(), name: "P1".into(), lang: "zh".into(), repo: Some("a/p1".into()), ..Project::default() },
+                Project { id: "p2".into(), name: "P2".into(), lang: "zh".into(), ..Project::default() },
+                Project { id: "p3".into(), name: "P3".into(), lang: "zh".into(), ..Project::default() },
+                Project { id: "p4".into(), name: "P4".into(), lang: "zh".into(), level: "look".into(), ..Project::default() },
+            ];
+            b.worker.daily_exclude = vec!["p3".into()];
+            b.items = vec![
+                make("b1", "p1", "listed", "bug"),
+                make("b2", "p1", "listed", "bug"),
+                make("b3", "p1", "listed", "bug"),
+                make("busy1", "p2", "working", "bug"),
+                make("b4", "p2", "listed", "bug"),
+                make("b5", "p3", "listed", "bug"),
+                make("pr1", "p1", "pr", "bug"),
+            ];
+            Ok(())
+        })
+        .unwrap();
+
+        let res = run_round_inner(true, 2, false).unwrap();
+        assert_eq!(res["blocked_by_budget"], false);
+        assert_eq!(res["projects_checked"], 2);
+        assert_eq!(res["batches_queued"], 1);
+        assert_eq!(res["items_packed"], 2);
+        assert_eq!(res["skipped_busy"], 1);
+        assert_eq!(res["skipped_excluded"], 2);
+        assert_eq!(res["waiting_decisions"], 1);
+        let b = read().unwrap();
+        assert!(!b.worker.last_round_at.is_empty());
+        assert!(!b.worker.daily_round_last.is_empty());
+        assert_eq!(b.item("b1").unwrap().status, "dismissed");
+        assert_eq!(b.item("b2").unwrap().status, "dismissed");
+        assert_eq!(b.item("b3").unwrap().status, "listed");
+        assert_eq!(b.item("b4").unwrap().status, "listed");
+        assert_eq!(b.item("b5").unwrap().status, "listed");
+        assert!(b.items.iter().any(|i| i.project == "p1" && i.status == "queued" && i.auto));
+
+        // When daily token budget is exceeded, run_round stops cleanly.
+        change(|b| {
+            b.tokens_per_day = 1;
+            Ok(())
+        })
+        .unwrap();
+        let entry = json!({
+            "at": now(),
+            "project": "p1",
+            "item": "b1",
+            "stage": "code",
+            "tokens": 500,
+            "ok": true
+        });
+        let ledger_path = state("dev/ledger.jsonl").unwrap();
+        std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+        std::fs::write(&ledger_path, format!("{entry}\n")).unwrap();
+        let blocked = run_round_inner(false, 5, false).unwrap();
+        assert_eq!(blocked["blocked_by_budget"], true);
+        assert_eq!(blocked["batches_queued"], 0);
+    }
+
+    #[test]
+    fn apply_choices_saves_code_and_functional_review_settings() {
+        let mut p = Project::default();
+        apply_choices(
+            &mut p,
+            &json!({
+                "review": "on",
+                "reviewer": "agy",
+                "functional_review": "on",
+                "functional_reviewer": "agy",
+                "functional_url": "http://127.0.0.1:1420"
+            }),
+        )
+        .unwrap();
+        assert_eq!(p.review, "on");
+        assert_eq!(p.reviewer, "agy");
+        assert_eq!(p.functional_review, "on");
+        assert_eq!(p.functional_reviewer, "agy");
+        assert_eq!(p.functional_url, "http://127.0.0.1:1420");
+        assert!(apply_choices(&mut p, &json!({"functional_url": "ftp://bad"})).is_err());
+        assert!(apply_choices(&mut p, &json!({"functional_review": "invalid"})).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_and_unlink_node_modules_reuses_without_touching_target() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let wt = root.path().join("wt");
+        std::fs::create_dir_all(repo.join("app/node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(repo.join("target")).unwrap();
+        std::fs::create_dir_all(wt.join("app")).unwrap();
+        link_node_modules(&repo, &wt);
+        assert!(std::fs::symlink_metadata(wt.join("app/node_modules")).unwrap().file_type().is_symlink());
+        assert!(!wt.join("target").exists(), "Rust target must never be shared");
+        unlink_node_modules(&wt);
+        assert!(!wt.join("app/node_modules").exists());
+        assert!(repo.join("app/node_modules/pkg").is_dir(), "original repo node_modules untouched");
     }
 
     #[test]

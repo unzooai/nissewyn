@@ -329,6 +329,7 @@ export function DevView({
             runtime={runtime}
             busy={busy}
             act={act}
+            onDecide={decide}
             onOpen={(id) => {
               setSelected(id);
               setOverview(false);
@@ -1012,6 +1013,7 @@ function ItemList({
   const [pasted, setPasted] = useState("");
   const [pasting, setPasting] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<"batch" | "all" | null>(null);
   const groups = groupItems(items);
   // 勾选过、但已经不在待选里的不算。
   const chosen = groups.listed.filter((i) => picked.has(i.id));
@@ -1110,7 +1112,73 @@ function ItemList({
               <Play size={13} aria-hidden="true" />
               {t("开始做这 {count} 项", { count: chosen.length })}
             </button>
-          ) : null}
+          ) : (() => {
+            const listedBugs = groups.listed.filter((item) => item.kind === "bug");
+            const packCount = Math.min(listedBugs.length, 5);
+            if (listedBugs.length === 0) return null;
+            if (bulkConfirm === "batch") {
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="dev-button is-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      setBulkConfirm(null);
+                      void act(
+                        () => runtime.devPost("project/batch-fix", { id: project.id, kind: "bug", batch_size: packCount }),
+                        t("已把前 {count} 个 Bug 打包加入队列", { count: packCount }),
+                      );
+                    }}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    {t("确认打包修复前 {count} 个 Bug（1 个草稿 PR）", { count: packCount })}
+                  </button>
+                  <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm(null)}>
+                    {t("取消")}
+                  </button>
+                </>
+              );
+            }
+            if (bulkConfirm === "all") {
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="dev-button is-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      setBulkConfirm(null);
+                      void act(
+                        () => runtime.devPost("project/start-all", { id: project.id, kind: "bug" }),
+                        t("已将 {count} 个 Bug 加入队列", { count: listedBugs.length }),
+                      );
+                    }}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    {t("确认全部加入队列（{count} 个 Bug）", { count: listedBugs.length })}
+                  </button>
+                  <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm(null)}>
+                    {t("取消")}
+                  </button>
+                </>
+              );
+            }
+            return (
+              <>
+                {listedBugs.length >= 2 ? (
+                  <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => setBulkConfirm("batch")}>
+                    <Play size={13} aria-hidden="true" />
+                    {t("打包修复前 {count} 个 Bug", { count: packCount })}
+                  </button>
+                ) : null}
+                <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm("all")}>
+                  <Play size={13} aria-hidden="true" />
+                  {t("全部修复 Bug ({count})", { count: listedBugs.length })}
+                </button>
+              </>
+            );
+          })()}
         </h3>
         {groups.listed.length > 0 ? (
           groups.listed.map(card)
@@ -1522,6 +1590,11 @@ function ProjectSettings({
   const [test, setTest] = useState(project.test);
   const [agent, setAgent] = useState(project.agent);
   const [reader, setReader] = useState(project.reader);
+  const [review, setReview] = useState<"" | "on">(project.review ?? "on");
+  const [reviewer, setReviewer] = useState(project.reviewer ?? "");
+  const [functionalReview, setFunctionalReview] = useState<"" | "on">(project.functional_review ?? "");
+  const [functionalReviewer, setFunctionalReviewer] = useState(project.functional_reviewer ?? "");
+  const [functionalUrl, setFunctionalUrl] = useState(project.functional_url ?? "");
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
@@ -1555,6 +1628,11 @@ function ProjectSettings({
           test,
           agent,
           reader,
+          review,
+          reviewer,
+          functional_review: functionalReview,
+          functional_reviewer: functionalReviewer,
+          functional_url: functionalUrl,
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
@@ -1670,6 +1748,35 @@ function ProjectSettings({
             <span className="plugins-setting-label">{t("谁来整理反馈")}</span>
             <AgentPicker agents={agents} value={reader} empty={t("自动选一个能用的")} onChange={setReader} />
             <span className="plugins-hint">{t("反馈是外人写的，可能夹带指令。整理它的智能体不带任何工具，只能读和写字。")}</span>
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("代码 Review（双 AI 静态审查）")}</span>
+            <select value={review} onChange={(e) => setReview(e.target.value as "" | "on")}>
+              <option value="on">{t("开启：改完由第二个 AI 审查 git diff，有问题自动打回修复")}</option>
+              <option value="">{t("关闭")}</option>
+            </select>
+            {review === "on" ? (
+              <AgentPicker agents={agents} value={reviewer} empty={t("自动选第二个可用的 AI")} onChange={setReviewer} />
+            ) : null}
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("功能 Review（双 AI 实测 Debug）")}</span>
+            <select value={functionalReview} onChange={(e) => setFunctionalReview(e.target.value as "" | "on")}>
+              <option value="">{t("关闭")}</option>
+              <option value="on">{t("开启：代码 Review 通过后，由第二个 AI 驱动 Unzoo 实测交互，失败自动打回 Debug")}</option>
+            </select>
+            {functionalReview === "on" ? (
+              <>
+                <AgentPicker agents={agents} value={functionalReviewer} empty={t("自动选第二个可用的 AI")} onChange={setFunctionalReviewer} />
+                <input
+                  value={functionalUrl}
+                  onChange={(e) => setFunctionalUrl(e.target.value)}
+                  placeholder={t("验收地址（可选），如 http://127.0.0.1:1420")}
+                  aria-label={t("功能 Review 验收地址")}
+                />
+              </>
+            ) : null}
+            <span className="plugins-hint">{t("第二个 AI 只做实测与报错收集，不改代码；发现按钮无响应、报错或异常会带复现步骤自动打回开发 AI 修复。")}</span>
           </label>
         </div>
         <div className="dev-row">

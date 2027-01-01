@@ -55,6 +55,9 @@ export type DevProject = {
   tier?: "" | "high" | "low";
   review?: "" | "on";
   reviewer?: string;
+  functional_review?: "" | "on";
+  functional_reviewer?: string;
+  functional_url?: string;
   fallback?: string;
   hooks?: boolean;
   repairs?: number | null;
@@ -214,7 +217,7 @@ export type DevItem = {
 };
 
 export type DevStage = {
-  what: "test" | "gate" | "step" | "review" | "verify" | "commit" | "push";
+  what: "test" | "gate" | "step" | "review" | "qa" | "verify" | "commit" | "push";
   name: string;
   command: string;
   started_at: string;
@@ -305,7 +308,7 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds" 
       if (item.holds.some((hold) => hold.code === "budget" || hold.code === "rounds")) return ["start", "open", ...copy, "dismiss"];
       if (item.holds.some((hold) => hold.code === "look")) return ["next", "revise", "open", ...copy, "dismiss"];
       const only = (...codes: string[]) => item.holds.length > 0 && item.holds.every((hold) => codes.includes(hold.code));
-      const mend: DevAction[] = only("test", "gate", "hook", "review", "verify", "step", "no_progress", "no_change", "nothing_new") ? ["mend"] : [];
+      const mend: DevAction[] = only("test", "gate", "hook", "review", "qa", "verify", "step", "no_progress", "no_change", "nothing_new") ? ["mend"] : [];
       // 审查有意见的，先放过做下一步；放过的最后一起改。
       const pass = item.goal?.state === "going" && only("review", "no_progress") && item.holds.some((hold) => hold.code === "review");
       return empty ? [...mend, "open", "revise", "dismiss"] : [...mend, "revise", pass ? "pass" : "push", "open", ...copy, "dismiss"];
@@ -343,6 +346,7 @@ function toDecide(codes: string[]): string {
   if (has("cannot_run")) return "";
   if (has("test", "gate", "hook", "step", "verify", "no_progress")) return t("告诉它换个什么办法，还是看过改动照样推送？");
   if (has("review")) return t("挑出来的问题要不要改？要改就说一声，不用改就推送。");
+  if (has("qa")) return t("功能 Review 发现了交互或运行问题，让开发 AI 继续 debug，还是看过后直接推送？");
   if (has("many_files", "many_lines")) return t("看过改动就推送，还是让它拆小、先做一部分？");
   if (has("pipeline")) return t("这些文件会影响构建和发布。看过没问题就推送。");
   if (has("stray")) return t("这些文件要留吗？不要就让它删掉。");
@@ -636,6 +640,10 @@ export function devNoteText(note: DevNote): string {
       return t("这一步还没算做完：{detail}", { detail });
     case "review":
       return t("另一个智能体看出了问题：{detail}", { detail });
+    case "qa":
+      return t("功能 Review 实测未通过：{detail}", { detail });
+    case "no_qa":
+      return t("未能执行功能 Review：{detail}", { detail });
     case "review_left":
       return t("测试通过了，但另一个智能体还有意见。没有再反复改，意见写在草稿 PR 里，合并前看一眼。");
     case "no_review":
@@ -739,7 +747,9 @@ export function nowText(item: Pick<DevItem, "status" | "waiting" | "now">): stri
       case "step":
         return t("正在验证这一步做完没有");
       case "review":
-        return t("另一个智能体正在挑错");
+        return t("另一个智能体正在做代码 Review");
+      case "qa":
+        return t("另一个智能体正在做功能 Review（实测 Debug）");
       case "verify":
         return t("正在 {name} 上验证", { name: stage.name });
       case "commit":

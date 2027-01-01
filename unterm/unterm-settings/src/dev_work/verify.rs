@@ -28,8 +28,39 @@ pub struct Host {
 }
 
 /// What `ssh` may be given as a destination. Never an option.
+/// Supports comma-separated fallback hosts (e.g. `Alex@DESKTOP.local, win11, Alex@192.168.5.104`).
 pub(super) fn address_ok(ssh: &str) -> bool {
-    !ssh.is_empty() && !ssh.starts_with('-') && ssh.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:[]".contains(c))
+    let parts: Vec<&str> = ssh.split(',').map(str::trim).collect();
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            !part.is_empty() && !part.starts_with('-') && part.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:[]".contains(c))
+        })
+}
+
+/// Candidate SSH destinations listed in `host.ssh` (comma-separated).
+fn candidates(ssh: &str) -> Vec<&str> {
+    ssh.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
+/// Probe candidate hosts in order with a short timeout and return the first
+/// reachable one, or the only candidate if just one was configured.
+fn pick_target(host: &Host) -> Result<String> {
+    let list = candidates(&host.ssh);
+    if list.is_empty() {
+        bail!("not an SSH address: {}", host.ssh);
+    }
+    if list.len() == 1 {
+        return Ok(list[0].to_string());
+    }
+    let bin = std::env::var("UNTERM_SSH").unwrap_or_else(|_| "ssh".into());
+    for cand in &list {
+        let mut probe = Command::new(&bin);
+        probe.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", cand, "exit 0"]);
+        if exec_from(probe, None, Duration::from_secs(10)).is_ok_and(|r| r.ok) {
+            return Ok((*cand).to_string());
+        }
+    }
+    bail!("none of the configured hosts answered: {}", list.join(", "))
 }
 
 /// Held while a computer (or anything there is only one of) is in use.
@@ -59,9 +90,9 @@ impl Drop for Lease {
     }
 }
 
-fn ssh(host: &Host, words: &str) -> Command {
+fn ssh(target: &str, words: &str) -> Command {
     let mut command = Command::new(std::env::var("UNTERM_SSH").unwrap_or_else(|_| "ssh".into()));
-    command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=20", "-T", &host.ssh, words]);
+    command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=20", "-T", target, words]);
     command
 }
 
@@ -91,14 +122,15 @@ pub(super) fn on(host: &Host, dir: &Path, commit: &str, item: &str) -> Result<(b
     if !address_ok(&host.ssh) {
         bail!("not an SSH address: {}", host.ssh);
     }
-    let _one_at_a_time = lease(&format!("host:{}", host.ssh), Duration::from_secs(60 * 60))?;
+    let target = pick_target(host)?;
+    let _one_at_a_time = lease(&format!("host:{target}"), Duration::from_secs(60 * 60))?;
     let archive = state("dev/tmp")?.join(format!("{item}-{}.tar", super::short_id()));
     if let Some(parent) = archive.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let sent = (|| -> Result<()> {
         git(dir, &["archive", "--format=tar", "-o", &archive.display().to_string(), commit])?;
-        let ran = exec_from(ssh(host, &there(host, item, true)), Some(std::fs::File::open(&archive)?), Duration::from_secs(20 * 60))?;
+        let ran = exec_from(ssh(&target, &there(host, item, true)), Some(std::fs::File::open(&archive)?), Duration::from_secs(20 * 60))?;
         if !ran.ok {
             bail!("{}", super::clip(ran.err.trim(), 500));
         }
@@ -106,7 +138,7 @@ pub(super) fn on(host: &Host, dir: &Path, commit: &str, item: &str) -> Result<(b
     })();
     let _ = std::fs::remove_file(&archive);
     sent?;
-    let ran = exec_from(ssh(host, &there(host, item, false)), None, TEST_LIMIT)?;
+    let ran = exec_from(ssh(&target, &there(host, item, false)), None, TEST_LIMIT)?;
     // 255 is ssh's own: the line dropped.
     if ran.code == Some(255) {
         bail!("{}", super::clip(ran.err.trim(), 500));
@@ -125,7 +157,9 @@ mod tests {
     #[test]
     fn only_an_address_is_given_to_ssh_and_a_computer_has_one_user_at_a_time() {
         assert!(address_ok("me@192.0.2.1") && address_ok("win-box") && address_ok("me@[::1]"));
-        for wrong in ["", "-oProxyCommand=x", "a b", "a;b", "$(x)"] {
+        assert!(address_ok("Alex@DESKTOP.local, win11, Alex@192.168.5.104"));
+        assert_eq!(candidates("Alex@DESKTOP.local, win11"), vec!["Alex@DESKTOP.local", "win11"]);
+        for wrong in ["", "-oProxyCommand=x", "a b", "a;b", "$(x)", "win11, -oBad=1", "win11, "] {
             assert!(!address_ok(wrong), "{wrong}");
         }
         let first = lease("host:x", Duration::from_millis(10)).unwrap();

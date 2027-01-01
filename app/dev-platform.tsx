@@ -23,9 +23,10 @@ import {
   type DevProfile,
   type DevPullReview,
 } from "./lib/dev-platform";
-import { devErrorText, devNoteText, needsYou, type DevBoard, type DevItem, type DevProject } from "./lib/dev-work";
+import { devErrorText, devNoteText, itemActions, needsYou, type DevBoard, type DevItem, type DevProject } from "./lib/dev-work";
 import { MarkdownView } from "./markdown-view";
-import type { RuntimeTaskPort } from "./lib/provider";
+import { UsageProtectionControl } from "./runtime-usage";
+import type { ApprovalDecision, RuntimeTaskPort } from "./lib/provider";
 
 type Port = Pick<RuntimeTaskPort, "devPost">;
 type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
@@ -495,14 +496,14 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
           {release.parts.length > 0 ? (
             <ul className="dev-points">
               {release.parts.map((part) => {
-                const after = part.kind === "publish" || part.kind === "after";
+                const after = part.kind === "publish" || part.kind === "after" || part.kind === "verify";
                 const open = part.state === "waiting" || part.state === "failed";
                 return (
                   <li key={`${part.kind}:${part.id}`} className={part.state === "ok" || part.state === "skipped" ? "is-met" : ""}>
                     <span className="dev-row">
                       <strong>{partName(part)}</strong>
                       <span className="plugins-hint">{partState(part.state)}</span>
-                      {after && open && release.state === "public" ? (
+                      {after && open && (release.state === "public" || part.kind === "verify") ? (
                         <button
                           type="button"
                           className="link-button"
@@ -528,7 +529,7 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
                         </button>
                       ) : null}
                     </span>
-                    {part.detail && (part.kind === "package" || part.state !== "ok") ? <span className="dev-brief">{part.detail}</span> : null}
+                    {part.detail && (part.kind === "package" || part.kind === "verify" || part.state !== "ok") ? <span className="dev-brief">{part.detail}</span> : null}
                   </li>
                 );
               })}
@@ -582,6 +583,30 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
                 }}
               >
                 {t("公开")}
+              </button>
+            ) : null}
+            {release.state === "public" && release.parts.some((p) => (p.kind === "after" || p.kind === "publish" || p.kind === "verify") && (p.state === "waiting" || p.state === "failed")) ? (
+              <button
+                type="button"
+                className="dev-button is-primary"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(t("按顺序自动执行剩余发布步骤（包管理器 → 国内镜像 → 官网 → 线上验链 → 商店）？苹果审核中渠道会自动跳过不撞车。"))) {
+                    void send("run_after", {}, t("已按顺序启动剩余发布步骤（镜像 → 官网 → 验链 → 商店）"));
+                  }
+                }}
+              >
+                {t("一键跑完剩余发布步骤")}
+              </button>
+            ) : null}
+            {release.state === "public" || release.state === "done" ? (
+              <button
+                type="button"
+                className="dev-button"
+                disabled={busy}
+                onClick={() => void send("verify_links", {}, t("正在验收线上下载链接与校验和"))}
+              >
+                {t("验收线上下载链接")}
               </button>
             ) : null}
             {!over ? (
@@ -695,19 +720,449 @@ export function GrowthTab({ project, runtime, busy, act }: Common & { project: D
 // ---- 总览 ------------------------------------------------------------------
 
 type Sum = { key: string; tokens: number; cost: number; runs: number };
+type RoundResult = {
+  blocked_by_budget?: boolean;
+  today_tokens?: number;
+  tokens_per_day?: number;
+  projects_checked?: number;
+  collected?: number;
+  batches_queued?: number;
+  items_packed?: number;
+  skipped_busy?: number;
+  skipped_excluded?: number;
+  waiting_decisions?: number;
+  report_path?: string;
+};
 
-export function Overview({ board, runtime, busy, act, onOpen }: Common & { board: DevBoard; onOpen: (project: string) => void }) {
+export function Overview({
+  board,
+  runtime,
+  busy,
+  act,
+  onOpen,
+  onDecide,
+}: Common & {
+  board: DevBoard;
+  onOpen: (project: string) => void;
+  onDecide?: (sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
+}) {
   const { got: used } = useAsked<{ today: unknown; projects: Sum[]; agents: Sum[]; cost_unknown: number }>(() => runtime.devPost("ledger", {}), "all");
   const [room, setRoom] = useState<{ free_gb: number | null; copies: { item: string; title: string; bytes: number; unneeded: boolean }[]; cache_bytes: number } | null>(null);
-  const [budget, setBudget] = useState(String(board.tokens_per_day || ""));
+  const [report, setReport] = useState<{ day: string; path: string; markdown: string } | null>(null);
+  const [roundResult, setRoundResult] = useState<RoundResult | null>(null);
+  const [reviseId, setReviseId] = useState<string | null>(null);
+  const [reviseText, setReviseText] = useState("");
+  const [confirmCacheClear, setConfirmCacheClear] = useState(false);
+  const [reclaimNotice, setReclaimNotice] = useState("");
   const worker = board.worker;
-  const set = (body: Record<string, unknown>) => void act(() => runtime.devPost("worker", body));
+  const set = (body: Record<string, unknown>, done?: string) => void act(() => runtime.devPost("worker", body), done);
   const google = board.agents?.find((a) => a.id === "agy");
   const digest = board.digest;
   const measure = () => act(async () => setRoom((await runtime.devPost("room", {})) as typeof room));
+  const todayTokens = digest?.tokens ?? 0;
+  const dailyCap = board.tokens_per_day ?? 0;
+  const overBudget = dailyCap > 0 && todayTokens >= dailyCap;
+  const needsRescue = board.waits === "disk" || board.waits === "paused" || overBudget;
+  const reclaimNow = () =>
+    void act(async () => {
+      const res = (await runtime.devPost("clean", { cache: true })) as { removed?: number; freed_bytes?: number; free_gb?: number | null };
+      const freed = sizeText(res?.freed_bytes ?? 0);
+      setReclaimNotice(
+        t("已清理构建缓存释放 {freed}（清理副本 {removed} 个），当前磁盘剩余 {free} GB。", {
+          freed,
+          removed: res?.removed ?? 0,
+          free: res?.free_gb ?? "?",
+        }),
+      );
+      await measure();
+    }, t("已释放磁盘空间"));
+
+  const projectMap = new Map(board.projects.map((p) => [p.id, p]));
+  const waitingItems = board.items.filter(needsYou);
+  const waitingReleases = board.projects.filter((p) => p.release && ["ready", "draft", "blocked"].includes(p.release.state));
+  const decisionTotal = waitingItems.length + waitingReleases.length;
+  const excluded = new Set(worker?.daily_exclude ?? []);
+  const toggleExclude = (projectId: string, off: boolean) => {
+    const next = new Set(excluded);
+    if (off) next.add(projectId);
+    else next.delete(projectId);
+    set({ daily_exclude: Array.from(next) });
+  };
 
   return (
     <div className="plugins-settings">
+      {needsRescue || reclaimNotice ? (
+        <section className="plugins-card">
+          <h3>{t("一键自救与恢复")}</h3>
+          {board.waits === "disk" ? (
+            <div className="dev-item-body">
+              <p className="dev-notice is-bad">
+                {t("磁盘可用空间低于保护阈值（{gb} GB），自动开发已暂停。清理已完成任务的编译缓存即可释放数 GB 空间并恢复。", {
+                  gb: worker?.disk_gb ?? 5,
+                })}
+              </p>
+              <div className="dev-row">
+                <button type="button" className="dev-button is-primary" disabled={busy} onClick={reclaimNow}>
+                  {t("一键清理构建缓存并继续")}
+                </button>
+                <button type="button" className="dev-button" disabled={busy} onClick={() => set({ disk_gb: 5 }, t("已将磁盘保护阈值调整为 5 GB"))}>
+                  {t("将磁盘阈值调低到 5 GB")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {overBudget ? (
+            <div className="dev-item-body">
+              <p className="dev-notice is-bad">
+                {t("今日已达到每日用量保护上限（已用 {used} / 上限 {limit} token），自动开发已暂停。", {
+                  used: todayTokens.toLocaleString(locale()),
+                  limit: dailyCap.toLocaleString(locale()),
+                })}
+              </p>
+              <div className="dev-row">
+                <button
+                  type="button"
+                  className="dev-button is-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      () => runtime.devPost("limits", { tokens_per_day: dailyCap + 10_000_000 }),
+                      t("已将今日上限提高 10M token，可以继续开工"),
+                    )
+                  }
+                >
+                  {t("今日额度 +10M 并继续")}
+                </button>
+                <button
+                  type="button"
+                  className="dev-button"
+                  disabled={busy}
+                  onClick={() => void act(() => runtime.devPost("limits", { tokens_per_day: 0 }), t("已关闭每日用量保护（不限制）"))}
+                >
+                  {t("临时关闭每日限额")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {board.waits === "paused" ? (
+            <div className="dev-row">
+              <span className="plugins-hint">{t("自动开发当前处于手动暂停状态。")}</span>
+              <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void act(() => runtime.devPost("pause", {}), t("已恢复自动开工"))}>
+                <Play size={13} aria-hidden="true" />
+                {t("立即恢复自动开工")}
+              </button>
+            </div>
+          ) : null}
+          {reclaimNotice ? <p className="dev-notice">{reclaimNotice}</p> : null}
+        </section>
+      ) : null}
+      <section className="plugins-card">
+        <h3>{t("每日一键总控")}</h3>
+        <p className="plugins-card-intro">
+          {t("点一次即可对全部 {count} 个项目跑一轮：拉取最新 Issue、把新 Bug 打包进队列、自动走双 AI 审查与实测，并把结果汇总到下方「待我决策」。", {
+            count: board.projects.length,
+          })}
+        </p>
+        <div className="dev-row">
+          <button
+            type="button"
+            className="dev-button is-primary"
+            disabled={busy || board.projects.length === 0}
+            onClick={() =>
+              void act(async () => {
+                const got = (await runtime.devPost("run-round", { max_batch: worker?.daily_round_batch || 5 })) as RoundResult;
+                setRoundResult(got);
+              }, t("已启动全部项目新一轮"))
+            }
+          >
+            <Play size={14} aria-hidden="true" />
+            {t("全部项目跑一轮")}
+          </button>
+          <button
+            type="button"
+            className="dev-button"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const got = (await runtime.devPost("report", {})) as { day?: string; path?: string; markdown?: string };
+                if (got?.markdown) setReport({ day: got.day ?? "", path: got.path ?? "", markdown: got.markdown });
+              }, t("今日日报已生成"))
+            }
+          >
+            {t("生成今日日报")}
+          </button>
+        </div>
+        {roundResult ? (
+          roundResult.blocked_by_budget ? (
+            <p className="dev-notice is-bad">
+              {t("已触发每日用量保护（今日已用 {used} / 上限 {limit} token），本轮未排队新任务。可在下方调高上限或关闭保护。", {
+                used: (roundResult.today_tokens ?? 0).toLocaleString(locale()),
+                limit: (roundResult.tokens_per_day ?? 0).toLocaleString(locale()),
+              })}
+            </p>
+          ) : (
+            <p className="dev-notice">
+              {t("本轮已扫描 {checked} 个项目（同步 {collected} 个仓库）：新排队 {batches} 批（共 {packed} 个 Bug），跳过忙碌 {busyCount} 个、已排除 {excludedCount} 个；当前有 {decisions} 项等你决策。", {
+                checked: roundResult.projects_checked ?? 0,
+                collected: roundResult.collected ?? 0,
+                batches: roundResult.batches_queued ?? 0,
+                packed: roundResult.items_packed ?? 0,
+                busyCount: roundResult.skipped_busy ?? 0,
+                excludedCount: roundResult.skipped_excluded ?? 0,
+                decisions: roundResult.waiting_decisions ?? 0,
+              })}
+            </p>
+          )
+        ) : null}
+        {worker ? (
+          <div className="dev-limits" style={{ marginTop: 12 }}>
+            <label>
+              <span>{t("每天定时自动跑全部项目一轮")}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(worker.daily_round_enabled)}
+                disabled={busy}
+                onChange={(e) => set({ daily_round_enabled: e.target.checked }, e.target.checked ? t("已开启每日自动跑一轮") : t("已关闭每日自动跑一轮"))}
+              />
+            </label>
+            <label>
+              <span>{t("每天几点自动开始这一轮")}</span>
+              <input
+                type="time"
+                defaultValue={worker.daily_round_at || "09:00"}
+                onBlur={(e) => set({ daily_round_at: e.target.value || "09:00" })}
+              />
+            </label>
+            <label>
+              <span>{t("每项目每轮最多打包几个 Bug")}</span>
+              <select
+                value={worker.daily_round_batch || 5}
+                onChange={(e) => set({ daily_round_batch: Number(e.target.value) })}
+              >
+                {[3, 5, 8, 10].map((n) => (
+                  <option key={n} value={n}>
+                    {t("{count} 个", { count: n })}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : null}
+        {worker?.last_round_at ? (
+          <p className="plugins-hint">{t("上次跑一轮：{at}", { at: day(worker.last_round_at) })}</p>
+        ) : null}
+        {board.projects.length > 0 ? (
+          <details style={{ marginTop: 8 }}>
+            <summary>{t("排除不参与总开关的项目（已排除 {count} 个）", { count: excluded.size })}</summary>
+            <div className="dev-row" style={{ flexWrap: "wrap", marginTop: 8 }}>
+              {board.projects.map((p) => (
+                <label key={p.id} className="dev-inline">
+                  <input
+                    type="checkbox"
+                    checked={excluded.has(p.id)}
+                    disabled={busy}
+                    onChange={(e) => toggleExclude(p.id, e.target.checked)}
+                  />
+                  <span>{p.name}</span>
+                </label>
+              ))}
+            </div>
+          </details>
+        ) : null}
+        <UsageProtectionControl
+          limit={board.tokens_per_day ?? 0}
+          todayTokens={digest?.tokens ?? 0}
+          busy={busy}
+          onSave={(tokens_per_day) =>
+            act(
+              () => runtime.devPost("limits", { tokens_per_day }),
+              tokens_per_day > 0
+                ? t("已开启每日用量保护：每天上限 {limit} token", { limit: tokens_per_day.toLocaleString(locale()) })
+                : t("已关闭每日用量保护（不限制）"),
+            )
+          }
+        />
+      </section>
+
+      <section className="plugins-card">
+        <h3>{t("待我决策（{count}）", { count: decisionTotal })}</h3>
+        {decisionTotal === 0 ? (
+          <p className="plugins-card-intro">{t("现在没有需要你拍板的事项，所有项目都在自动推进或已处理完毕。")}</p>
+        ) : (
+          <div className="dev-list">
+            {waitingReleases.map((p) => (
+              <article key={`rel-${p.id}`} className="dev-item">
+                <div className="dev-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <strong>[{p.name}]</strong> {t("发版 {version}", { version: p.release?.version ?? "" })} ·{" "}
+                    <span className="plugins-hint">{releaseText(p.release!.state)}</span>
+                  </div>
+                  <button type="button" className="dev-button is-primary" onClick={() => onOpen(p.id)}>
+                    {t("去项目确认发版")}
+                  </button>
+                </div>
+              </article>
+            ))}
+            {waitingItems.map((item) => {
+              const proj = projectMap.get(item.project);
+              const onlyHere = Boolean(proj && !proj.repo && !proj.has_remote);
+              const actions = itemActions(item, onlyHere);
+              const can = (a: string) => actions.includes(a as never);
+              const send = (action: string, more: Record<string, unknown> = {}, done?: string) =>
+                void act(() => runtime.devPost("item", { id: item.id, action, ...more }), done);
+              const holdSummary = item.holds.map((h) => devNoteText(h)).filter(Boolean).join("；");
+              const isPr = item.status === "pr";
+              const isProposedGoal = item.goal?.state === "proposed" && item.status === "held";
+              return (
+                <article key={item.id} className="dev-item">
+                  <div className="dev-row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
+                    <div>
+                      <button type="button" className="link-button" onClick={() => onOpen(item.project)}>
+                        [{proj?.name ?? item.project}]
+                      </button>{" "}
+                      <strong>{item.title}</strong>
+                      {item.changed > 0 ? <span className="plugins-hint"> · {t("改了 {count} 个文件", { count: item.changed })}</span> : null}
+                    </div>
+                    <span className="plugins-hint">
+                      {item.waiting && item.asks?.length
+                        ? t("等待你批准命令")
+                        : isPr && item.pr
+                          ? t("草稿 PR #{number}", { number: item.pr })
+                          : item.status === "branch"
+                            ? t("做好了，等你放进项目")
+                            : t("要你看一眼")}
+                    </span>
+                  </div>
+                  {holdSummary ? <p className="plugins-hint">{holdSummary}</p> : null}
+                  {item.waiting && item.asks && item.asks.length > 0 ? (
+                    <div className="dev-item-body">
+                      {item.asks.map((ask, idx) => (
+                        <div key={`${ask.request_id ?? idx}`} className="dev-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                          <span className="plugins-hint">
+                            {t("请求执行：")} <code>{ask.target || ask.tool}</code>
+                          </span>
+                          {onDecide && ask.session_id && ask.request_id ? (
+                            <div className="dev-row">
+                              <button
+                                type="button"
+                                className="dev-button is-primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  void act(
+                                    () => onDecide(ask.session_id, ask.request_id!, { kind: "approve", remember: false }),
+                                    t("已批准继续执行"),
+                                  )
+                                }
+                              >
+                                {t("批准继续")}
+                              </button>
+                              <button
+                                type="button"
+                                className="dev-button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void act(
+                                    () => onDecide(ask.session_id, ask.request_id!, { kind: "reject", reason: t("用户拒绝此操作") }),
+                                    t("已拒绝该操作"),
+                                  )
+                                }
+                              >
+                                {t("拒绝")}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="dev-row">
+                    {isPr && item.url ? (
+                      <a href={item.url} target="_blank" rel="noreferrer" className="dev-button is-primary">
+                        <ExternalLink size={13} aria-hidden="true" />
+                        {t("打开 PR 去合并")}
+                      </a>
+                    ) : null}
+                    {isProposedGoal ? (
+                      <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => send("agree", {}, t("已同意，开始按步骤执行"))}>
+                        {t("同意，开始做")}
+                      </button>
+                    ) : null}
+                    {can("take") ? (
+                      <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => send("take", {}, t("已放进项目文件夹"))}>
+                        {t("放进项目文件夹")}
+                      </button>
+                    ) : null}
+                    {can("push") ? (
+                      <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => send("push", {}, t("正在推送并开草稿 PR"))}>
+                        {t("照样推送")}
+                      </button>
+                    ) : null}
+                    {can("mend") ? (
+                      <button type="button" className="dev-button" disabled={busy} onClick={() => send("mend", {}, t("已打回智能体继续修复"))}>
+                        {t("让它自己再修")}
+                      </button>
+                    ) : null}
+                    {can("start") && !isProposedGoal ? (
+                      <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => send("start", {}, t("已重新排队继续做"))}>
+                        {t("继续做")}
+                      </button>
+                    ) : null}
+                    {can("next") ? (
+                      <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => send("next", {}, t("开始下一步"))}>
+                        {t("做下一步")}
+                      </button>
+                    ) : null}
+                    {can("revise") ? (
+                      <button
+                        type="button"
+                        className="dev-button"
+                        disabled={busy}
+                        onClick={() => {
+                          setReviseId(reviseId === item.id ? null : item.id);
+                          setReviseText("");
+                        }}
+                      >
+                        {t("退回重改")}
+                      </button>
+                    ) : null}
+                    {can("dismiss") ? (
+                      <button type="button" className="dev-button" disabled={busy} onClick={() => send("dismiss", {}, t("已标为不做"))}>
+                        {t("不做")}
+                      </button>
+                    ) : null}
+                    <button type="button" className="link-button" onClick={() => onOpen(item.project)}>
+                      {t("进项目看详情")}
+                    </button>
+                  </div>
+                  {reviseId === item.id ? (
+                    <div className="dev-row" style={{ marginTop: 6 }}>
+                      <input
+                        value={reviseText}
+                        onChange={(e) => setReviseText(e.target.value)}
+                        placeholder={t("告诉它哪里不对、怎么改")}
+                        aria-label={t("退回说明")}
+                      />
+                      <button
+                        type="button"
+                        className="dev-button is-primary"
+                        disabled={busy || !reviseText.trim()}
+                        onClick={() => {
+                          send("revise", { say: reviseText.trim() }, t("已把修改意见交给智能体"));
+                          setReviseId(null);
+                          setReviseText("");
+                        }}
+                      >
+                        {t("发给它重改")}
+                      </button>
+                    </div>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       <section className="plugins-card">
         <h3>{t("所有项目")}</h3>
         {digest ? (
@@ -749,6 +1204,32 @@ export function Overview({ board, runtime, busy, act, onOpen }: Common & { board
         </table>
         {used && used.agents.length > 0 ? (
           <p className="plugins-hint">{used.agents.map((a) => `${agentName(a.key)}: ${a.tokens.toLocaleString(locale())}${a.cost ? ` ($${a.cost.toFixed(2)})` : ""}`).join(" · ")}</p>
+        ) : null}
+        <div className="dev-row">
+          <button
+            type="button"
+            className="dev-button"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const got = (await runtime.devPost("report", {})) as { day?: string; path?: string; markdown?: string };
+                if (got?.markdown) setReport({ day: got.day ?? "", path: got.path ?? "", markdown: got.markdown });
+              }, t("今日日报已生成"))
+            }
+          >
+            {t("生成今日日报")}
+          </button>
+          {report ? (
+            <button type="button" className="dev-button" onClick={() => setReport(null)}>
+              {t("收起")}
+            </button>
+          ) : null}
+        </div>
+        {report ? (
+          <>
+            <p className="plugins-hint">{t("已保存到：{path}", { path: report.path })}</p>
+            <pre className="dev-output">{report.markdown}</pre>
+          </>
         ) : null}
       </section>
 
@@ -806,16 +1287,6 @@ export function Overview({ board, runtime, busy, act, onOpen }: Common & { board
               <span>{t("每天几点往手机上发一条总结（空着不发）")}</span>
               <input type="time" defaultValue={worker.digest_at} onBlur={(e) => set({ digest_at: e.target.value })} />
             </label>
-            <label>
-              <span>{t("所有项目一天最多用多少 token（空着不限）")}</span>
-              <input
-                type="number"
-                min={0}
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-                onBlur={() => void act(() => runtime.devPost("limits", { tokens_per_day: Number(budget) || 0 }))}
-              />
-            </label>
           </div>
         ) : null}
       </section>
@@ -868,13 +1339,18 @@ export function Overview({ board, runtime, busy, act, onOpen }: Common & { board
               </button>
               <button
                 type="button"
-                className="dev-button"
+                className={`dev-button${confirmCacheClear ? " is-primary" : ""}`}
                 disabled={busy || room.cache_bytes === 0}
                 onClick={() => {
-                  if (window.confirm(t("清掉编译缓存？下次编译会慢一些。"))) void act(() => runtime.devPost("clean", { cache: true })).then(measure);
+                  if (!confirmCacheClear) {
+                    setConfirmCacheClear(true);
+                    return;
+                  }
+                  setConfirmCacheClear(false);
+                  void act(() => runtime.devPost("clean", { cache: true }), t("已清掉编译缓存")).then(measure);
                 }}
               >
-                {t("清掉编译缓存")}
+                {confirmCacheClear ? t("再点一次确认清掉缓存") : t("清掉编译缓存")}
               </button>
             </div>
           </>
@@ -991,7 +1467,6 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
   const [links, setLinks] = useState(given.growth.links.join("\n"));
   const [watch, setWatch] = useState(given.growth.watch.join("\n"));
   const [raw, setRaw] = useState<string | null>(null);
-  const [imported, setImported] = useState<string | null>(null);
   const [adding, setAdding] = useState("");
 
   function whole(): DevProfile {
@@ -1014,6 +1489,31 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
     }, t("设置已保存"));
   const platform = (id: string, more: Partial<DevProfile["platforms"][number]>) =>
     setProfile({ ...profile, platforms: profile.platforms.map((p) => (p.id === id ? { ...p, ...more } : p)) });
+  const releasePolicy = profile.release ?? {
+    tag: "v{version}",
+    tag_first: false,
+    most_mb: 0,
+    bump_type: "patch",
+    require_new_commits: true,
+    min_hour: null,
+    release_paths: [],
+    include_app_store: false,
+    include_china_mirrors: false,
+    include_website: false,
+    after: [],
+  };
+  const setReleasePolicy = (patch: Partial<NonNullable<DevProfile["release"]>>) =>
+    setProfile({ ...profile, release: { ...releasePolicy, ...patch } });
+  const hasPlatformEnabled = (id: string) => profile.platforms.some((p) => p.id === id && p.enabled && !p.paused);
+  const togglePlatform = (id: string, on: boolean) => {
+    const exists = profile.platforms.some((p) => p.id === id);
+    if (exists) {
+      setProfile({ ...profile, platforms: profile.platforms.map((p) => (p.id === id ? { ...p, enabled: on, paused: !on } : p)) });
+    } else if (on) {
+      const blank = { id, enabled: true, paused: false, build: "", workflow: "", files: [], secrets: [], publish: "", checksum: true, queue_check: "" };
+      setProfile({ ...profile, platforms: [...profile.platforms, blank] });
+    }
+  };
 
   return (
     <section className="plugins-card">
@@ -1097,6 +1597,16 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
               <span className="plugins-setting-label">{t("公开后送到商店的命令")}</span>
               <input value={p.publish} onChange={(e) => platform(p.id, { publish: e.target.value })} />
             </label>
+            {p.id === "ios" || p.id === "macos-mas" ? (
+              <label className="dev-inline">
+                <input
+                  type="checkbox"
+                  checked={p.queue_check === "auto"}
+                  onChange={(e) => platform(p.id, { queue_check: e.target.checked ? "auto" : "" })}
+                />
+                <span>{t("商店审核中自动跳过（不撞车）")}</span>
+              </label>
+            ) : null}
           </div>
         </details>
       ))}
@@ -1124,6 +1634,84 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
           {t("添加")}
         </button>
       </div>
+      <h4>{t("发版策略")}</h4>
+      <div className="plugins-config-grid">
+        <label className="plugins-setting">
+          <span className="plugins-setting-label">{t("版本号策略")}</span>
+          <select value={releasePolicy.bump_type || "patch"} onChange={(e) => setReleasePolicy({ bump_type: e.target.value as "patch" | "minor" | "manual" })}>
+            <option value="patch">{t("自动升补丁版 (patch)")}</option>
+            <option value="minor">{t("升功能版 (minor)")}</option>
+            <option value="manual">{t("每次手动指定")}</option>
+          </select>
+        </label>
+        <label className="plugins-setting">
+          <span className="plugins-setting-label">{t("每日最早发版时间")}</span>
+          <select
+            value={releasePolicy.min_hour ?? ""}
+            onChange={(e) => setReleasePolicy({ min_hour: e.target.value === "" ? null : Number(e.target.value) })}
+          >
+            <option value="">{t("不限时间")}</option>
+            <option value="16">{t("16:00 之后")}</option>
+            <option value="18">{t("18:00 之后")}</option>
+            <option value="20">{t("20:00 之后")}</option>
+            <option value="22">{t("22:00 之后")}</option>
+          </select>
+          <span className="plugins-hint">{t("把白天修好的多个改动攒成一版发，避免一天频繁发多个小版本。")}</span>
+        </label>
+        <label className="plugins-setting">
+          <span className="plugins-setting-label">{t("触发发版的代码路径")}</span>
+          <input
+            defaultValue={(releasePolicy.release_paths ?? []).join(", ")}
+            onChange={(e) => setReleasePolicy({ release_paths: e.target.value.split(/[,，\s]+/).filter(Boolean) })}
+            placeholder="app/, mcp-server/, web-clipper/"
+          />
+          <span className="plugins-hint">{t("仅当这些目录下有新改动时才发版；只改文档或官网不会误升版本号。")}</span>
+        </label>
+        <div className="plugins-setting" role="group" aria-label={t("发版提交渠道")}>
+          <span className="plugins-setting-label">{t("发版提交渠道")}</span>
+          <div className="dev-row">
+            <label className="dev-inline">
+              <input type="checkbox" checked={hasPlatformEnabled("macos-dmg")} onChange={(e) => togglePlatform("macos-dmg", e.target.checked)} />
+              <span>{t("提交 macOS (DMG)")}</span>
+            </label>
+            <label className="dev-inline">
+              <input
+                type="checkbox"
+                checked={Boolean(releasePolicy.include_app_store) && hasPlatformEnabled("macos-mas")}
+                onChange={(e) => {
+                  togglePlatform("macos-mas", e.target.checked);
+                  if (e.target.checked) setReleasePolicy({ include_app_store: true });
+                }}
+              />
+              <span>{t("提交 Mac App Store")}</span>
+            </label>
+            <label className="dev-inline">
+              <input
+                type="checkbox"
+                checked={Boolean(releasePolicy.include_app_store) && hasPlatformEnabled("ios")}
+                onChange={(e) => {
+                  togglePlatform("ios", e.target.checked);
+                  if (e.target.checked) setReleasePolicy({ include_app_store: true });
+                }}
+              />
+              <span>{t("提交 iOS")}</span>
+            </label>
+            <label className="dev-inline">
+              <input type="checkbox" checked={hasPlatformEnabled("android")} onChange={(e) => togglePlatform("android", e.target.checked)} />
+              <span>{t("提交 Android")}</span>
+            </label>
+            <label className="dev-inline">
+              <input type="checkbox" checked={Boolean(releasePolicy.include_china_mirrors)} onChange={(e) => setReleasePolicy({ include_china_mirrors: e.target.checked })} />
+              <span>{t("同步国内镜像")}</span>
+            </label>
+            <label className="dev-inline">
+              <input type="checkbox" checked={Boolean(releasePolicy.include_website)} onChange={(e) => setReleasePolicy({ include_website: e.target.checked })} />
+              <span>{t("发版后更新官网")}</span>
+            </label>
+          </div>
+          <span className="plugins-hint">{t("可随时勾选或取消 iOS / Mac App Store / macOS DMG / Android / 官网与国内镜像；审核中渠道不会阻塞其他端。")}</span>
+        </div>
+      </div>
       <div className="dev-row">
         <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => void save(whole)}>
           {t("保存")}
@@ -1131,38 +1719,16 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
         <button type="button" className="dev-button" onClick={() => setRaw(raw === null ? JSON.stringify(whole(), null, 2) : null)}>
           {raw === null ? t("看全部（JSON）") : t("收起")}
         </button>
-        <button type="button" className="dev-button" onClick={() => setImported(imported === null ? "" : null)}>
-          {t("导入 agy-autopilot 的配置")}
-        </button>
         <button type="button" className="dev-button" disabled={busy} onClick={() => void act(() => runtime.devPost("export", { id: project.id }), t("正在准备，做好会开一个草稿 PR"))}>
           {t("把规矩写进仓库")}
         </button>
       </div>
-      {profile.not_used.length > 0 ? <p className="plugins-hint">{t("导入时没用上的：{names}", { names: profile.not_used.join(", ") })}</p> : null}
       {raw !== null ? (
         <>
           <p className="plugins-hint">{t("其他电脑（hosts）、相关项目（companions）、发版后的步骤（release.after）在这里改。不要写密钥。")}</p>
           <textarea rows={18} value={raw} onChange={(e) => setRaw(e.target.value)} aria-label="JSON" spellCheck={false} />
           <button type="button" className="dev-button dev-cancel" disabled={busy} onClick={() => void save(() => JSON.parse(raw) as DevProfile)}>
             {t("保存 JSON")}
-          </button>
-        </>
-      ) : null}
-      {imported !== null ? (
-        <>
-          <textarea rows={8} value={imported} onChange={(e) => setImported(e.target.value)} placeholder={t("把 projects.json 里这个项目的那一段贴进来")} aria-label={t("要导入的配置")} spellCheck={false} />
-          <button
-            type="button"
-            className="dev-button dev-cancel"
-            disabled={busy || !imported.trim()}
-            onClick={() =>
-              void act(async () => {
-                await runtime.devPost("profile/import", { id: project.id, text: imported });
-                await refresh();
-              }, t("已导入"))
-            }
-          >
-            {t("导入")}
           </button>
         </>
       ) : null}
@@ -1177,26 +1743,67 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
   const [step, setStep] = useState(0);
   const [test, setTest] = useState(project.test);
   const [agent, setAgent] = useState(project.agent);
+  const [review, setReview] = useState<"" | "on">(project.review ?? "on");
+  const [reviewer, setReviewer] = useState(project.reviewer ?? "");
+  const [functionalReview, setFunctionalReview] = useState<"" | "on">(project.functional_review ?? "on");
+  const [functionalReviewer, setFunctionalReviewer] = useState(project.functional_reviewer ?? "");
   const [level, setLevel] = useState<"look" | "">("");
   const [auto, setAuto] = useState(false);
   const [budget, setBudget] = useState(0);
+  const [shipMacDmg, setShipMacDmg] = useState(true);
+  const [shipMacMas, setShipMacMas] = useState(false);
+  const [shipIos, setShipIos] = useState(false);
+  const [shipAndroid, setShipAndroid] = useState(false);
+  const [shipMirrors, setShipMirrors] = useState(false);
+  const [shipWebsite, setShipWebsite] = useState(false);
   const { got } = useAsked<{ profile: DevProfile }>(() => runtime.devPost("profile", { id: project.id }), `${project.id}${project.health?.at ?? ""}`);
   const usable = (board.agents ?? []).filter((a) => a.usable && a.allowed);
   const titles = [t("看看认得对不对"), t("谁来做"), t("做到哪一步")];
 
   async function finish() {
-    const ok = await act(
-      () =>
-        runtime.devPost("project/save", {
+    const ok = await act(async () => {
+      await runtime.devPost("project/save", {
+        id: project.id,
+        test,
+        agent,
+        review,
+        reviewer,
+        functional_review: functionalReview,
+        functional_reviewer: functionalReviewer,
+        level,
+        tokens_per_day: budget,
+        ...(auto ? { auto: { schedule: { kind: "daily", time: "22:00" }, label: "agent", most: 2 } } : {}),
+      });
+      if (got?.profile) {
+        const nextPlatforms = [...got.profile.platforms];
+        const setPlat = (id: string, on: boolean) => {
+          const idx = nextPlatforms.findIndex((p) => p.id === id);
+          if (idx >= 0) {
+            nextPlatforms[idx] = { ...nextPlatforms[idx], enabled: on, paused: !on };
+          } else if (on) {
+            nextPlatforms.push({ id, enabled: true, paused: false, build: "", workflow: "", files: [], secrets: [], publish: "", checksum: true, queue_check: "" });
+          }
+        };
+        setPlat("macos-dmg", shipMacDmg);
+        setPlat("macos-mas", shipMacMas);
+        setPlat("ios", shipIos);
+        setPlat("android", shipAndroid);
+        const baseRel = got.profile.release ?? { tag: "v{version}", tag_first: false, most_mb: 0, after: [] };
+        await runtime.devPost("profile/save", {
           id: project.id,
-          test,
-          agent,
-          level,
-          tokens_per_day: budget,
-          ...(auto ? { auto: { schedule: { kind: "daily", time: "22:00" }, label: "agent", most: 2 } } : {}),
-        }),
-      t("好了，可以开始了"),
-    );
+          profile: {
+            ...got.profile,
+            platforms: nextPlatforms,
+            release: {
+              ...baseRel,
+              include_app_store: shipMacMas || shipIos,
+              include_china_mirrors: shipMirrors,
+              include_website: shipWebsite,
+            },
+          },
+        });
+      }
+    }, t("好了，可以开始了"));
     if (ok) onDone();
   }
 
@@ -1225,6 +1832,24 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
               : t("还没有能用的智能体。先在设置里登录任意一个订阅，或者填一个 API 密钥。")}
           </p>
           <AgentPicker agents={board.agents ?? []} value={agent} empty={t("自动选")} onChange={setAgent} label={t("谁来写代码")} />
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("代码 Review（双 AI 静态审查）")}</span>
+            <select value={review} onChange={(e) => setReview(e.target.value as "" | "on")}>
+              <option value="on">{t("开启：改完由第二个 AI 审查 git diff，有问题自动打回修复")}</option>
+              <option value="">{t("关闭")}</option>
+            </select>
+            {review === "on" ? <AgentPicker agents={board.agents ?? []} value={reviewer} empty={t("自动选第二个可用的 AI")} onChange={setReviewer} /> : null}
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("功能 Review（双 AI 实测 Debug）")}</span>
+            <select value={functionalReview} onChange={(e) => setFunctionalReview(e.target.value as "" | "on")}>
+              <option value="on">{t("开启：代码 Review 通过后，由第二个 AI 驱动 Unzoo 实测交互，失败自动打回 Debug")}</option>
+              <option value="">{t("关闭")}</option>
+            </select>
+            {functionalReview === "on" ? (
+              <AgentPicker agents={board.agents ?? []} value={functionalReviewer} empty={t("自动选第二个可用的 AI")} onChange={setFunctionalReviewer} />
+            ) : null}
+          </label>
         </>
       ) : null}
       {step === 2 ? (
@@ -1241,6 +1866,35 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
             <input type="radio" name="level" checked={level === "" && auto} onChange={() => { setLevel(""); setAuto(true); }} />
             {t("每晚 10 点自己开工，做到草稿 PR")}
           </label>
+          <div className="plugins-setting" role="group" aria-label={t("发版提交渠道")}>
+            <span className="plugins-setting-label">{t("发版提交渠道")}</span>
+            <div className="dev-row">
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipMacDmg} onChange={(e) => setShipMacDmg(e.target.checked)} />
+                <span>{t("提交 macOS (DMG)")}</span>
+              </label>
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipMacMas} onChange={(e) => setShipMacMas(e.target.checked)} />
+                <span>{t("提交 Mac App Store")}</span>
+              </label>
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipIos} onChange={(e) => setShipIos(e.target.checked)} />
+                <span>{t("提交 iOS")}</span>
+              </label>
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipAndroid} onChange={(e) => setShipAndroid(e.target.checked)} />
+                <span>{t("提交 Android")}</span>
+              </label>
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipMirrors} onChange={(e) => setShipMirrors(e.target.checked)} />
+                <span>{t("同步国内镜像")}</span>
+              </label>
+              <label className="dev-inline">
+                <input type="checkbox" checked={shipWebsite} onChange={(e) => setShipWebsite(e.target.checked)} />
+                <span>{t("发版后更新官网")}</span>
+              </label>
+            </div>
+          </div>
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("这个项目一天最多用多少 token")}</span>
             <input type="number" min={0} value={budget} onChange={(e) => setBudget(Number(e.target.value))} />
