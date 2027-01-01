@@ -27,7 +27,7 @@ const RECENT: usize = 10;
 const SHOWN: usize = 50;
 const MAX_ACTIONS: usize = 20;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Said {
     pub id: String,
     pub project: String,
@@ -58,7 +58,7 @@ impl Said {
 }
 
 /// One thing an answer did, or asks to do.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Did {
     /// develop | add | start | later | first | stop | dismiss | revise | collect | check | kept | not_kept
     pub what: String,

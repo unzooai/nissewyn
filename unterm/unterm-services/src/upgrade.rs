@@ -49,7 +49,7 @@ const PRECIOUS: &[&str] = &[
     "tasks.db", "settings.json", "instances", "providers",
     // What the person set up and what tasks are in the middle of.
     "console_run.json", "spaces.json", "memory.json", "tell-rules.json", "agent_policy.json", "trusted_agents.json",
-    "artifact_policy.json", "connectors", "plugins", "skills", "skills.json", "dev_work.json", "agent_resume",
+    "artifact_policy.json", "connectors", "plugins", "skills", "skills.json", "dev_work.json", "dev_work", "agent_resume",
     "console_queue", "console_watch", "projects.json", "prompts.json", "proxy.json", "unterm.conf",
 ];
 

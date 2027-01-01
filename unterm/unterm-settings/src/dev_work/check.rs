@@ -28,15 +28,45 @@ pub(super) fn trouble(code: &'static str) -> impl Fn(anyhow::Error) -> Note {
     move |e| note(code, format!("{e:#}"))
 }
 
+struct CheckGuard {
+    item_id: String,
+    project_id: String,
+    worktree: String,
+    push_anyway: bool,
+    check_seq: u64,
+    repo: Option<String>,
+    base: String,
+    account: Option<String>,
+}
+
+fn matches(book: &Book, g: &CheckGuard) -> bool {
+    let (Ok(now_item), Ok(now_project)) = (book.item(&g.item_id), book.project(&g.project_id)) else { return false };
+    now_item.status == "checking"
+        && now_item.check_seq == g.check_seq
+        && now_item.worktree == g.worktree
+        && now_item.push_anyway == g.push_anyway
+        && (&now_project.repo, &now_project.base, &now_project.account) == (&g.repo, &g.base, &g.account)
+}
+
 /// The item and its project, while this check is still wanted. The person
 /// may have stopped it, or changed the project under it, during a long test.
-fn still_wanted(item: &Item, project: &Project) -> Result<bool> {
-    let book = read()?;
-    let (Ok(now_item), Ok(now_project)) = (book.item(&item.id), book.project(&project.id)) else { return Ok(false) };
-    Ok(now_item.status == "checking"
-        && now_item.worktree == item.worktree
-        && now_item.push_anyway == item.push_anyway
-        && (&now_project.repo, &now_project.base, &now_project.account) == (&project.repo, &project.base, &project.account))
+fn still_wanted(g: &CheckGuard) -> Result<bool> {
+    Ok(matches(&read()?, g))
+}
+
+/// Atomically verify this check run is still current and mutate the item
+/// inside the state lock, preventing TOCTOU overwrites during slow tests or
+/// pushes. Returns `false` if the item or project changed underneath us.
+fn update_if_current(g: &CheckGuard, f: impl FnOnce(&mut Item)) -> Result<bool> {
+    change(|book| {
+        if !matches(book, g) {
+            return Ok(false);
+        }
+        let item = book.item_mut(&g.item_id)?;
+        f(item);
+        item.updated_at = now();
+        Ok(true)
+    })
 }
 
 fn commit(dir: &Path, project: &Project, files: &[String], message: &str) -> Result<(), Note> {
@@ -72,6 +102,8 @@ fn commit(dir: &Path, project: &Project, files: &[String], message: &str) -> Res
     if ran.ok {
         return Ok(());
     }
+    // Leave the index clean when a hook rejects the commit.
+    let _ = git(dir, &["reset", "-q"]);
     Err(note("hook", tail(format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim(), 3_000)))
 }
 
@@ -107,7 +139,7 @@ fn cannot_run(words: &str, said: &str) -> Option<String> {
 }
 
 /// Hold it for the person, or give it back to the agent when it can mend it.
-fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &str) -> Result<()> {
+fn hold(guard: &CheckGuard, item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &str) -> Result<()> {
     let mark = mark_of(&holds, said);
     let mendable = (!item.talk || alone::sees_through(project, item))
         && !item.push_anyway
@@ -115,12 +147,7 @@ fn hold(item: &Item, project: &Project, holds: Vec<Note>, said: &str, print: &st
         && holds.iter().all(|h| REPAIRABLE.contains(&h.code.as_str()));
     let again = mendable && item.trouble == mark;
     let mend = mendable && (!again || mode::steady(project, item)) && item.repairs < mode::tries(project, item, &holds);
-    trace::event(&item.id, "held", json!({"ok": false, "holds": holds, "goes_back": mend, "text": tail(said, 3_000)}));
-    let mut outcome = "held";
-    update_item(&item.id, |i| {
-        if i.status != "checking" {
-            return;
-        }
+    let applied = update_if_current(guard, |i| {
         i.trouble = mark;
         i.seen = print.to_string();
         i.head = print.to_string();
@@ -142,15 +169,17 @@ Find the cause and mend it in your folder; do not weaken or skip a check to get 
             return;
         }
         i.status = "held".into();
-        i.holds = holds;
+        i.holds = holds.clone();
         if again {
             i.holds.push(note("no_progress", ""));
         }
         i.push_anyway = false;
     })?;
-    if mend {
-        outcome = "sent back";
+    if !applied {
+        return Ok(());
     }
+    trace::event(&item.id, "held", json!({"ok": false, "holds": holds, "goes_back": mend, "text": tail(said, 3_000)}));
+    let outcome = if mend { "sent back" } else { "held" };
     trace::finish(&item.id, json!({"outcome": outcome}));
     Ok(())
 }
@@ -158,9 +187,30 @@ Find the cause and mend it in your folder; do not weaken or skip a check to get 
 /// Look over, test, commit and push what the agent left as a draft pull
 /// request, or hold it and say why.
 pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(), Note> {
-    let book = read().map_err(trouble("check"))?;
-    let item = book.item(id).map_err(trouble("check"))?.clone();
-    let project = book.project(&item.project).map_err(trouble("check"))?.clone();
+    let claimed = change(|book| {
+        let item = book.item(id)?;
+        if item.status != "checking" {
+            return Ok(None);
+        }
+        let project = book.project(&item.project)?.clone();
+        let item = book.item_mut(id)?;
+        item.check_seq = item.check_seq.wrapping_add(1);
+        let guard = CheckGuard {
+            item_id: item.id.clone(),
+            project_id: project.id.clone(),
+            worktree: item.worktree.clone(),
+            push_anyway: item.push_anyway,
+            check_seq: item.check_seq,
+            repo: project.repo.clone(),
+            base: project.base.clone(),
+            account: project.account.clone(),
+        };
+        Ok(Some((guard, item.clone(), project)))
+    })
+    .map_err(trouble("check"))?;
+    let Some((guard, item, project)) = claimed else {
+        return Ok(());
+    };
     let profile = profile::load(&project.id);
     let dir = PathBuf::from(&item.worktree);
     if !dir.is_dir() {
@@ -176,31 +226,44 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         let code = if looked.files.is_empty() { "no_change" } else { "nothing_new" };
         // A step that an earlier one took care of. With nothing changed at
         // all, or after a check that failed, a passing command proves little.
-        if code == "nothing_new" && item.trouble.is_empty() && item.goal.is_some() && goal::step_was_done_already(&project, &item).map_err(trouble("check"))? {
-            trace::finish(id, json!({"outcome": "passed"}));
-            return Ok(());
+        if code == "nothing_new" && item.trouble.is_empty() && item.goal.is_some() {
+            if !still_wanted(&guard).map_err(trouble("check"))? {
+                return Ok(());
+            }
+            if goal::step_was_done_already(&project, &item).map_err(trouble("check"))? {
+                trace::finish(id, json!({"outcome": "passed"}));
+                return Ok(());
+            }
         }
-        trace::finish(id, json!({"outcome": code}));
         if mode::steady(&project, &item) && item.trouble != LEFT_OPEN && item.repairs < mode::repairs(&project, &item) {
-            return update_item(id, |i| {
+            if update_if_current(&guard, |i| {
                 i.trouble = LEFT_OPEN.into();
                 i.repairs += 1;
                 queue(i);
                 i.say = mode::DECIDE.into();
             })
-            .map_err(trouble("check"));
+            .map_err(trouble("check"))?
+            {
+                trace::finish(id, json!({"outcome": code}));
+            }
+            return Ok(());
         }
-        return update_item(id, |i| {
+        if update_if_current(&guard, |i| {
             i.status = "held".into();
             i.holds = vec![note(code, "")];
         })
-        .map_err(trouble("check"));
+        .map_err(trouble("check"))?
+        {
+            trace::finish(id, json!({"outcome": code}));
+        }
+        return Ok(());
     }
     if item.push_anyway && !item.seen.is_empty() && looked.print != item.seen {
         // They said yes to something else.
-        return hold(&Item { push_anyway: false, talk: true, ..item }, &project, vec![note("changed_since", "")], "", &looked.print).map_err(trouble("check"));
+        return hold(&guard, &Item { push_anyway: false, talk: true, ..item }, &project, vec![note("changed_since", "")], "", &looked.print).map_err(trouble("check"));
     }
     let mut verdict = String::new();
+    let mut checked_print: Option<String> = None;
     live::fresh(id);
     if !item.push_anyway {
         let mut warns = Vec::new();
@@ -225,7 +288,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
             }
             if code == "test" {
                 trace::keep_text(id, "test.txt", &output);
-                let _ = update_item(id, |i| i.test_output = tail(&output, 1_500));
+                let _ = update_if_current(&guard, |i| i.test_output = tail(&output, 1_500));
             }
             Ok(ok)
         };
@@ -245,7 +308,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
             }
         }
         warns.extend(profile::ripple(&profile, &looked.files));
-        if !still_wanted(&item, &project).map_err(trouble("check"))? {
+        if !still_wanted(&guard).map_err(trouble("check"))? {
             return Ok(());
         }
         // The tests ran the project's own code: look again.
@@ -275,43 +338,54 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                     warns.push(note("no_review", clip(&format!("{e:#}"), 300)));
                 }
             }
-            if !still_wanted(&item, &project).map_err(trouble("check"))? {
+            if !still_wanted(&guard).map_err(trouble("check"))? {
                 return Ok(());
             }
         }
         let print = after.print.clone();
-        update_item(id, |i| {
+        checked_print = Some(print.clone());
+        let put_off = mode::may_wait(&project, &item, &holds);
+        let let_go = !put_off && mode::may_show(&project, &item, &holds, verdict == "passed");
+        let kept = update_if_current(&guard, |i| {
             i.test = verdict.clone();
             i.review = review;
             i.warns = warns;
-        })
-        .map_err(trouble("check"))?;
-        if mode::may_wait(&project, &item, &holds) {
-            update_item(id, |i| {
+            if put_off {
                 alone::tell(i, "put_off", holds.len().to_string());
                 if let Err(e) = goal::put_off(i) {
                     log::warn!("dev work: {}: {e:#}", i.id);
                 }
-            })
-            .map_err(trouble("check"))?;
-            trace::event(id, "put_off", json!({"ok": true, "holds": holds}));
-            holds.clear();
-        }
-        if mode::may_show(&project, &item, &holds, verdict == "passed") {
-            update_item(id, |i| {
+            } else if let_go {
                 alone::tell(i, "let_go", "");
                 i.warns.push(note("review_left", ""));
-            })
-            .map_err(trouble("check"))?;
+            }
+        })
+        .map_err(trouble("check"))?;
+        if !kept {
+            return Ok(());
+        }
+        if put_off {
+            trace::event(id, "put_off", json!({"ok": true, "holds": holds}));
+            holds.clear();
+        } else if let_go {
             trace::event(id, "let_go", json!({"ok": true, "holds": holds}));
             holds.clear();
         }
         if !holds.is_empty() {
-            return hold(&item, &project, holds, &said, &print).map_err(trouble("check"));
+            return hold(&guard, &item, &project, holds, &said, &print).map_err(trouble("check"));
         }
     }
 
+    if !still_wanted(&guard).map_err(trouble("check"))? {
+        return Ok(());
+    }
     let looked = guard::changes(&dir, &item.base_commit).map_err(trouble("commit"))?;
+    if !item.push_anyway && checked_print.as_deref() != Some(looked.print.as_str()) {
+        let holds = mode::reasons(&project, &item, &looked, &mut vec![]);
+        if !holds.is_empty() {
+            return hold(&guard, &item, &project, holds, "", &looked.print).map_err(trouble("check"));
+        }
+    }
     let numbers: Vec<&str> = item.sources.iter().filter_map(|s| s.strip_prefix("issue-")).collect();
     let pending = guard::pending(&dir).map_err(trouble("commit"))?;
     if !pending.is_empty() {
@@ -321,7 +395,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         match live::during(id, "commit", "", "", || commit(&dir, &project, &pending, &message)) {
             Err(why) if why.code == "hook" => {
                 let said = why.detail.clone();
-                return hold(&item, &project, vec![note("hook", clip(&said, 200))], &said, &looked.print).map_err(trouble("check"));
+                return hold(&guard, &item, &project, vec![note("hook", clip(&said, 200))], &said, &looked.print).map_err(trouble("check"));
             }
             done => done?,
         }
@@ -333,7 +407,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     if !item.push_anyway {
         let holds = mode::reasons(&project, &item, &leaving, &mut vec![]);
         if !holds.is_empty() {
-            return hold(&item, &project, holds, "", &looked.print).map_err(trouble("check"));
+            return hold(&guard, &item, &project, holds, "", &looked.print).map_err(trouble("check"));
         }
         for host in &profile.hosts {
             let (ok, output) = match live::during(id, "verify", &host.name, &host.command, || verify::on(host, &dir, &head, &item.id)) {
@@ -341,22 +415,19 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 // Not reachable: that is about the computer, not the change.
                 Err(e) if !host.required => {
                     trace::event(id, "verify", json!({"ok": false, "host": host.name, "text": format!("{e:#}")}));
-                    let _ = update_item(id, |i| i.warns.push(note("host_away", host.name.clone())));
+                    let _ = update_if_current(&guard, |i| i.warns.push(note("host_away", host.name.clone())));
                     continue;
                 }
-                Err(e) => return hold(&Item { talk: true, ..item }, &project, vec![note("host_away", format!("{}: {e:#}", host.name))], "", &looked.print).map_err(trouble("check")),
+                Err(e) => return hold(&guard, &Item { talk: true, ..item }, &project, vec![note("host_away", format!("{}: {e:#}", host.name))], "", &looked.print).map_err(trouble("check")),
             };
             trace::event(id, "verify", json!({"ok": ok, "host": host.name, "command": host.command, "text": tail(&output, 6_000)}));
             live::ended(id, "verify", &host.name, &host.command, ok, &output);
             if !ok {
-                return hold(&item, &project, vec![note("verify", host.name.clone())], &output, &looked.print).map_err(trouble("check"));
+                return hold(&guard, &item, &project, vec![note("verify", host.name.clone())], &output, &looked.print).map_err(trouble("check"));
             }
         }
-        if !still_wanted(&item, &project).map_err(trouble("check"))? {
-            return Ok(());
-        }
     }
-    update_item(id, |i| {
+    let kept = update_if_current(&guard, |i| {
         i.head = head.clone();
         i.seen = looked.print.clone();
         i.trouble.clear();
@@ -366,10 +437,16 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         }
     })
     .map_err(trouble("check"))?;
+    if !kept {
+        return Ok(());
+    }
     if let Err(e) = fresh::learn_tests(&project, &item) {
         log::warn!("dev work: looking for the tests of {id}: {e:#}");
     }
-    live::during(id, "push", "", "", || push(id, &project, &head, &numbers))?;
+    let finished = live::during(id, "push", "", "", || push(&guard, &project, &head, &numbers))?;
+    if !finished {
+        return Ok(());
+    }
     trace::finish(id, json!({"outcome": "passed", "head": head, "changed": leaving.files.len()}));
     goal::step_passed(id).map_err(trouble("check"))
 }
@@ -384,12 +461,14 @@ fn left_open(item: &Item) -> String {
     format!("\n\nNot settled, look at this before merging:\n{}", told.problems.iter().map(one).collect::<Vec<_>>().join("\n"))
 }
 
-/// Send `head` out as a draft.
-fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(), Note> {
+/// Send `head` out as a draft. Returns `false` if this check was superseded
+/// or cancelled while pushing.
+fn push(guard: &CheckGuard, project: &Project, head: &str, numbers: &[&str]) -> Result<bool, Note> {
+    let id = guard.item_id.as_str();
     let item = read().and_then(|b| b.item(id).cloned()).map_err(trouble("push"))?;
     let dir = PathBuf::from(&item.worktree);
     let end = |status: &'static str, url: Option<String>, problem: Option<Note>| {
-        update_item(id, |i| {
+        update_if_current(guard, |i| {
             i.status = status.into();
             i.push_anyway = false;
             i.error = problem;
@@ -402,16 +481,29 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     if !project.has_remote {
         return end("branch", None, None);
     }
+    if !still_wanted(guard).map_err(trouble("push"))? {
+        return Ok(false);
+    }
     let account = project.account.as_deref();
-    git_remote(Some(&dir), project.repo.as_deref(), account, &["push", "origin", &format!("{head}:refs/heads/{}", item.branch)], GIT_NETWORK)
-        .map_err(trouble("push"))?;
-    update_item(id, |i| i.pushed = true).map_err(trouble("push"))?;
+    if let Err(e) = git_remote(Some(&dir), project.repo.as_deref(), account, &["push", "origin", &format!("{head}:refs/heads/{}", item.branch)], GIT_NETWORK) {
+        if !still_wanted(guard).map_err(trouble("push"))? {
+            return Ok(false);
+        }
+        return Err(trouble("push")(e));
+    }
+    if !update_if_current(guard, |i| i.pushed = true).map_err(trouble("push"))? {
+        return Ok(false);
+    }
     trace::event(id, "pushed", json!({"ok": true, "branch": item.branch, "head": head}));
 
     let Some(repo) = &project.repo else { return end("branch", Some(String::new()), None) };
     let over = |n: u64| {
         github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls/{n}"), None).is_ok_and(|p| text_of(&p, "state") == "closed")
     };
+    let item = read().and_then(|b| b.item(id).cloned()).map_err(trouble("push"))?;
+    if !still_wanted(guard).map_err(trouble("push"))? {
+        return Ok(false);
+    }
     if item.pr.is_some_and(|n| !over(n)) {
         // The new commits are on it already.
         return end("pr", None, None);
@@ -435,7 +527,7 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     body.push_str(&left_open(&item));
     let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
     match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
-        Ok(made) => update_item(id, |i| {
+        Ok(made) => update_if_current(guard, |i| {
             i.status = "pr".into();
             i.push_anyway = false;
             i.error = None;
@@ -445,7 +537,12 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
         .map_err(trouble("push")),
         // Pushed all the same. Not opened as an ordinary one instead: that
         // would tell reviewers it is ready.
-        Err(problem) => end("branch", Some(page), Some(problem)),
+        Err(problem) => {
+            if !still_wanted(guard).map_err(trouble("push"))? {
+                return Ok(false);
+            }
+            end("branch", Some(page), Some(problem))
+        }
     }
 }
 
@@ -552,5 +649,169 @@ mod tests {
         for wrong in ["", "a@b.example", "A <b>", "<a@b.example>", "A <a@b.example> x"] {
             assert_eq!(author(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn checks_run_before_commit_and_git_hooks_are_honored_by_default() {
+        use super::super::tests::{isolated, repositories, sh, with_copy};
+        let (_env, root) = isolated();
+        let (origin, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string(), "test": "git no-such-command", "repairs": 0})).unwrap();
+        let item = with_copy(&project);
+        let dir = Path::new(&item.worktree);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("credentials.json"), "{\"client_secret\":\"x\"}\n").unwrap();
+
+        check_and_push(None, &item.id).unwrap();
+        let held = read().unwrap().item(&item.id).unwrap().clone();
+        let codes: Vec<&str> = held.holds.iter().map(|h| h.code.as_str()).collect();
+        assert_eq!((held.status.as_str(), codes), ("held", vec!["secret", "test"]));
+        assert_eq!(sh(dir, &["rev-parse", "HEAD"]), item.base_commit, "nothing committed when checks fail");
+        assert!(sh(dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing left staged");
+        assert!(!sh(dir, &["rev-list", "--objects", "--all"]).contains("credentials.json"), "secret never entered git object store");
+
+        // Now verify repository pre-commit hooks run by default (`hooks: true`).
+        std::fs::remove_file(dir.join("credentials.json")).unwrap();
+        change(|b| {
+            b.project_mut(&project)?.test = "git --version".into();
+            Ok(())
+        })
+        .unwrap();
+        let marker = root.path().join("hook-ran");
+        let hook = mine.join(".git").join("hooks").join("pre-commit");
+        std::fs::write(&hook, format!("#!/bin/sh\necho ran > \"{}\"\necho blocked by hook >&2\nexit 1\n", marker.display().to_string().replace('\\', "/"))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        update_item(&item.id, |i| {
+            i.status = "checking".into();
+            i.seen.clear();
+            i.holds.clear();
+        })
+        .unwrap();
+        check_and_push(None, &item.id).unwrap();
+        let hooked = read().unwrap().item(&item.id).unwrap().clone();
+        assert!(marker.exists(), "pre-commit hook must run by default");
+        assert_eq!((hooked.status.as_str(), hooked.holds[0].code.as_str()), ("held", "hook"));
+        assert_eq!(sh(dir, &["rev-parse", "HEAD"]), item.base_commit, "rejected commit must not be created");
+        assert!(sh(dir, &["diff", "--cached", "--name-only"]).is_empty(), "index cleaned after hook rejection");
+        assert!(!sh(&origin, &["branch", "--list"]).contains(&item.branch), "not pushed");
+
+        // Passing hook allows commit and push.
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        update_item(&item.id, |i| {
+            i.status = "checking".into();
+            i.seen.clear();
+            i.holds.clear();
+        })
+        .unwrap();
+        check_and_push(None, &item.id).unwrap();
+        let done = read().unwrap().item(&item.id).unwrap().clone();
+        assert_eq!((done.status.as_str(), done.pushed), ("branch", true));
+        assert_ne!(sh(dir, &["rev-parse", "HEAD"]), item.base_commit);
+    }
+
+    #[test]
+    fn sensitive_files_and_high_entropy_tokens_are_blocked_before_commit() {
+        use super::super::tests::{isolated, repositories, sh, with_copy};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string(), "repairs": 0})).unwrap();
+        let token = "q8Zr3".to_string() + "Lk92Xv7Bn4Tw6Yp1Hs";
+        for (file, body) in [
+            ("credentials.json", "{\"a\":1}\n".to_string()),
+            ("service-account-prod.json", "{\"type\":\"service_account\"}\n".to_string()),
+            (".netrc", "machine example.com login u password p\n".to_string()),
+            ("src/client.rs", format!("const AUTH: &str = \"Bearer {token}\";\n")),
+        ] {
+            let item = with_copy(&project);
+            let dir = Path::new(&item.worktree);
+            let target = dir.join(file);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&target, body).unwrap();
+            check_and_push(None, &item.id).unwrap();
+            let held = read().unwrap().item(&item.id).unwrap().clone();
+            assert_eq!(held.status, "held", "{file}");
+            assert!(held.holds.iter().any(|h| h.code == "secret"), "{file}: {:?}", held.holds);
+            assert_eq!(sh(dir, &["rev-parse", "HEAD"]), item.base_commit, "{file} must not be committed");
+        }
+    }
+
+    #[test]
+    fn concurrent_updates_during_slow_check_are_never_lost_or_overwritten() {
+        use super::super::tests::{isolated, repositories, sh, with_copy};
+        let (_env, root) = isolated();
+        let (origin, mine) = repositories(root.path());
+        let wait_cmd = |started: &Path, go: &Path| {
+            let s = started.display().to_string().replace('\\', "/");
+            let g = go.display().to_string().replace('\\', "/");
+            if cfg!(windows) {
+                format!("powershell -NoProfile -Command \"Set-Content -Path '{s}' -Value '1'; while (-not (Test-Path '{g}')) {{ Start-Sleep -Milliseconds 20 }}\"")
+            } else {
+                format!("touch \"{s}\"; while [ ! -f \"{g}\" ]; do sleep 0.02; done")
+            }
+        };
+
+        // Case 1: benign concurrent updates (worked, more, sibling item) during slow test are preserved.
+        let (started1, go1) = (root.path().join("started1"), root.path().join("go1"));
+        let project = add_project(&json!({"path": mine.display().to_string(), "test": wait_cmd(&started1, &go1)})).unwrap();
+        let item1 = with_copy(&project);
+        std::fs::write(Path::new(&item1.worktree).join("a.txt"), "two\n").unwrap();
+        let id1 = item1.id.clone();
+        let handle1 = std::thread::spawn(move || check_and_push(None, &id1));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started1.exists() {
+            assert!(Instant::now() < deadline, "test command did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        update_item(&item1.id, |i| {
+            i.worked = 123;
+            i.more = "also update docs".into();
+        })
+        .unwrap();
+        change(|b| {
+            b.items.push(Item { id: "sibling".into(), project: project.clone(), status: "listed".into(), ..Item::default() });
+            Ok(())
+        })
+        .unwrap();
+        std::fs::write(&go1, "go").unwrap();
+        handle1.join().unwrap().unwrap();
+        let book = read().unwrap();
+        let done1 = book.item(&item1.id).unwrap();
+        assert_eq!((done1.status.as_str(), done1.pushed, done1.worked, done1.more.as_str()), ("branch", true, 123, "also update docs"));
+        assert!(book.item("sibling").is_ok(), "concurrent sibling item must not be lost");
+
+        // Case 2: conflicting status change during slow test aborts check_and_push without overwriting or pushing.
+        let (started2, go2) = (root.path().join("started2"), root.path().join("go2"));
+        change(|b| {
+            b.project_mut(&project)?.test = wait_cmd(&started2, &go2);
+            Ok(())
+        })
+        .unwrap();
+        let item2 = with_copy(&project);
+        std::fs::write(Path::new(&item2.worktree).join("a.txt"), "three\n").unwrap();
+        let id2 = item2.id.clone();
+        let handle2 = std::thread::spawn(move || check_and_push(None, &id2));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started2.exists() {
+            assert!(Instant::now() < deadline, "second test command did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        update_item(&item2.id, |i| i.status = "dismissed".into()).unwrap();
+        std::fs::write(&go2, "go").unwrap();
+        handle2.join().unwrap().unwrap();
+        let after2 = read().unwrap().item(&item2.id).unwrap().clone();
+        assert_eq!(after2.status, "dismissed", "stale check must not overwrite concurrent status transition");
+        assert_eq!(sh(Path::new(&item2.worktree), &["rev-parse", "HEAD"]), item2.base_commit, "aborted check must not commit");
+        assert!(!sh(&origin, &["branch", "--list"]).contains(&item2.branch), "aborted check must not push");
     }
 }

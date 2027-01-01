@@ -38,7 +38,7 @@ const MAX_LIST: usize = 15_000;
 const MAX_SHOWN: usize = 80_000;
 const MAX_LINES: usize = 400;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
     pub id: String,
     pub project: String,
@@ -87,7 +87,7 @@ pub struct Finding {
     pub looks: Vec<Look>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub what: String,
     #[serde(default)]
@@ -101,7 +101,7 @@ pub struct Point {
 }
 
 /// What the agent asked to see.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     #[serde(default)]
     pub search: Vec<String>,

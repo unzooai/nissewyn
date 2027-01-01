@@ -35,6 +35,12 @@ fn stands_in(value: &str) -> bool {
         .any(|w| low.contains(w))
 }
 
+/// High-entropy mixed-character secret value (not a placeholder).
+fn is_high_entropy_secret(value: &str) -> bool {
+    let mixed = value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic());
+    mixed && !stands_in(value) && entropy(value) >= 3.6
+}
+
 /// A line that looks like it holds a key somebody could use.
 pub(super) fn looks_like_key(line: &str) -> bool {
     if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
@@ -44,7 +50,7 @@ pub(super) fn looks_like_key(line: &str) -> bool {
         ("ghp_", 30), ("gho_", 30), ("ghs_", 30), ("ghu_", 30), ("ghr_", 30), ("github_pat_", 30), ("glpat-", 18),
         ("sk-ant-", 20), ("sk-proj-", 20), ("AKIA", 16), ("ASIA", 16), ("AIza", 30), ("ya29.", 30), ("GOCSPX-", 20),
         ("xoxb-", 20), ("xoxp-", 20), ("xapp-", 20), ("npm_", 30), ("pypi-", 40), ("sk_live_", 16), ("rk_live_", 16),
-        ("dop_v1_", 40), ("hf_", 30), ("SG.", 40), ("AccountKey=", 40),
+        ("whsec_", 20), ("dop_v1_", 40), ("hf_", 30), ("SG.", 40), ("AccountKey=", 40),
     ];
     let known = STARTS.iter().any(|(start, length)| {
         line.match_indices(start).any(|(at, _)| {
@@ -55,21 +61,27 @@ pub(super) fn looks_like_key(line: &str) -> bool {
         return true;
     }
     static NAMED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static BEARER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static TOKEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static ADDRESS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    // `api_key = "…"`, `"clientSecret": "…"`, `PASSWORD=…`.
+    // `api_key = "…"`, `"clientSecret": "…"`, `PASSWORD=…`, `signing_key = "…"`.
     let named = NAMED.get_or_init(|| {
         regex::Regex::new(
-            r#"(?i)(?:secret|token|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_-]*["']?\s*(?::|=|=>|:=)\s*["']?([A-Za-z0-9+/=_.\-]{20,})"#,
+            r#"(?i)(?:secret|token|passw(?:or)?d|auth(?:orization)?|credential|(?:api|access|private|signing|encryption|master|client|oauth|jwt)[_-]?key)[a-z0-9_-]*["']?\s*(?::|=|=>|:=)\s*["']?([A-Za-z0-9+/=_.\-]{20,})"#,
         )
         .expect("a fixed pattern")
     });
     for found in named.captures_iter(line) {
-        let value = &found[1];
-        let mixed = value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic());
-        if mixed && !stands_in(value) && entropy(value) >= 3.6 {
+        if is_high_entropy_secret(&found[1]) {
             return true;
         }
+    }
+    // `Authorization: Bearer <opaque high-entropy token>` / `Basic <base64>`.
+    let bearer = BEARER.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9+/=_.\-]{20,})").expect("a fixed pattern")
+    });
+    if bearer.captures_iter(line).any(|c| is_high_entropy_secret(&c[1])) {
+        return true;
     }
     let token = TOKEN.get_or_init(|| regex::Regex::new(r"\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{20,}").expect("a fixed pattern"));
     if token.is_match(line) {
@@ -81,16 +93,21 @@ pub(super) fn looks_like_key(line: &str) -> bool {
 }
 
 pub(super) fn secret_file(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
+    let path = path.to_ascii_lowercase().replace('\\', "/");
     let name = path.rsplit('/').next().unwrap_or(&path);
     let harmless = ["example", "sample", "template"].iter().any(|w| name.contains(w));
     let env = name == ".env" || name.starts_with(".env.") || name == ".envrc";
     let named = matches!(
         name,
-        "credentials" | "credentials.json" | "client_secret.json" | ".netrc" | "_netrc" | ".pypirc" | ".git-credentials" | "kubeconfig" | ".htpasswd"
-            | "secrets.json" | "secrets.yml" | "secrets.yaml" | "secrets.toml" | "terraform.tfstate"
-    ) || path.ends_with(".docker/config.json");
-    let account = name.ends_with(".json") && (name.starts_with("service-account") || name.starts_with("service_account") || name.starts_with("client_secret"));
+        "credentials" | "credentials.json" | "application_default_credentials.json" | "client_secret.json" | ".netrc" | "_netrc" | ".pypirc" | ".git-credentials" | "kubeconfig" | ".htpasswd"
+            | "secrets.json" | "secrets.yml" | "secrets.yaml" | "secrets.toml"
+    ) || name.starts_with("terraform.tfstate")
+        || path.ends_with(".docker/config.json");
+    let account = name.ends_with(".json")
+        && (name.starts_with("service-account")
+            || name.starts_with("service_account")
+            || name.starts_with("client_secret")
+            || name.starts_with("client-secret"));
     let ends = [".pem", ".pfx", ".p12", ".p8", ".key", ".keystore", ".jks", ".ppk", ".mobileprovision", ".provisionprofile", ".kdbx"];
     let keys = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].iter().any(|k| name.starts_with(k)) && !name.ends_with(".pub");
     ((env || named || account) && !harmless) || ends.iter().any(|e| name.ends_with(e)) || keys
@@ -335,6 +352,10 @@ mod tests {
             format!("api_key = \"{value}\""),
             format!("\"clientSecret\": \"{value}\""),
             format!("DB_PASSWORD={value}"),
+            format!("signing_key = \"{value}\""),
+            format!("Authorization: Bearer {value}"),
+            format!("Authorization: Basic {value}"),
+            format!("webhook = \"whsec_{value}\""),
             format!("postgres://app:{}@db.internal/x", "hunter2hunter2"),
             format!("Authorization: eyJ{0}.eyJ{0}.{0}", "hbGciOiJIUzI1NiIsInR5"),
             "-----BEGIN RSA PRIVATE KEY-----".to_string(),
@@ -344,6 +365,8 @@ mod tests {
         for line in [
             "let token = next_token_from_the_stream_reader();",
             "password: \"your-password-goes-here-123\"",
+            "Authorization: Bearer your-example-token-placeholder-123",
+            "signing_key = \"aaaaaaaaaaaaaaaaaaaa1111\"",
             "api_key: ${{ secrets.PRODUCTION_API_KEY_2 }}",
             "const secretKey = process.env.MY_SECRET_KEY_NAME_1",
             "postgres://postgres:postgres1@localhost/x",
@@ -355,10 +378,32 @@ mod tests {
 
     #[test]
     fn files_that_hold_keys_are_known_by_name() {
-        for path in ["credentials.json", "a/service-account-prod.json", ".netrc", "ios/AuthKey_1.p8", "app/release.jks", "deploy/.env.production", "id_ecdsa"] {
+        for path in [
+            "credentials.json",
+            "sub\\credentials.json",
+            "application_default_credentials.json",
+            "a/service-account-prod.json",
+            "a/service_account.json",
+            "oauth/client-secret-web.json",
+            ".netrc",
+            "terraform.tfstate.backup",
+            "ios/AuthKey_1.p8",
+            "app/release.jks",
+            "deploy/.env.production",
+            "id_ecdsa",
+        ] {
             assert!(secret_file(path), "{path}");
         }
-        for path in [".env.example", "src/credentials.rs", "service-account.example.json", "docs/key.md", "id_rsa.pub", "tsconfig.json"] {
+        for path in [
+            ".env.example",
+            "credentials.example.json",
+            "src/credentials.rs",
+            "service-account.example.json",
+            "client-secret.template.json",
+            "docs/key.md",
+            "id_rsa.pub",
+            "tsconfig.json",
+        ] {
             assert!(!secret_file(path), "{path}");
         }
     }

@@ -59,6 +59,7 @@ mod profile;
 mod release;
 mod removals;
 mod review;
+mod store;
 mod talk;
 mod tidy;
 mod trace;
@@ -98,7 +99,7 @@ fn note(code: &str, detail: impl Into<String>) -> Note {
     Note { code: code.into(), detail: detail.into() }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -259,7 +260,7 @@ pub struct Pull {
 }
 
 /// One thing somebody wrote: an issue, or a piece of pasted chat.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     /// `issue-5`, `paste-1a2b3c4d`.
     pub key: String,
@@ -274,7 +275,7 @@ pub struct Report {
     pub read: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub project: String,
@@ -417,6 +418,14 @@ pub struct Item {
     /// How often it waited for a subscription to be usable again.
     #[serde(default)]
     pub waited: u32,
+    /// Monotonic token incremented each time a check run starts, to guard
+    /// against TOCTOU overwrites during slow tests or pushes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub check_seq: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Item {
@@ -489,35 +498,13 @@ fn state(name: &str) -> Result<PathBuf> {
     unterm_protocol::state_path(name).context("could not resolve the state directory")
 }
 
-fn load() -> Result<Book> {
-    let path = state(FILE)?;
-    match std::fs::read_to_string(&path) {
-        // One that cannot be read is an error, not an empty one: saving over
-        // it would lose every project.
-        Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} cannot be read", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
-        Err(e) => Err(e).with_context(|| path.display().to_string()),
-    }
-}
-
 fn read() -> Result<Book> {
-    let _guard = lock();
-    load()
+    store::read()
 }
 
 /// Change what is kept. Nothing slow happens inside.
 fn change<T>(f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
-    let _guard = lock();
-    let mut book = load()?;
-    let out = f(&mut book)?;
-    let path = state(FILE)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_vec_pretty(&book)?)?;
-    std::fs::rename(&temp, &path)?;
-    Ok(out)
+    store::change(f)
 }
 
 fn update_item(id: &str, f: impl FnOnce(&mut Item)) -> Result<()> {
@@ -2335,6 +2322,9 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
                         trace::event(&id, "error", json!({"ok": false, "text": problem.detail}));
                         trace::finish(&id, json!({"outcome": "failed"}));
                         let _ = update_item(&id, |i| {
+                            if i.status != "checking" {
+                                return;
+                            }
                             i.status = "failed".into();
                             i.push_anyway = false;
                             i.error = Some(problem);
