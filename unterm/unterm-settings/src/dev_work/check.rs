@@ -161,7 +161,7 @@ Find the cause and mend it in your folder; do not weaken or skip a check to get 
 /// request, or hold it and say why.
 pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(), Note> {
     let book = read().map_err(trouble("check"))?;
-    let item = book.item(id).map_err(trouble("check"))?.clone();
+    let mut item = book.item(id).map_err(trouble("check"))?.clone();
     let project = book.project(&item.project).map_err(trouble("check"))?.clone();
     let profile = profile::load(&project.id);
     let dir = PathBuf::from(&item.worktree);
@@ -347,7 +347,7 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     }
 
     let looked = guard::changes(&dir, &item.base_commit).map_err(trouble("commit"))?;
-    let numbers: Vec<&str> = item.sources.iter().filter_map(|s| s.strip_prefix("issue-")).collect();
+    let numbers: Vec<String> = item.sources.iter().filter_map(|s| s.strip_prefix("issue-").map(str::to_string)).collect();
     let pending = guard::pending(&dir).map_err(trouble("commit"))?;
     if !pending.is_empty() {
         let refs = numbers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
@@ -359,6 +359,11 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 return hold(&item, &project, vec![note("hook", clip(&said, 200))], &said, &looked.print).map_err(trouble("check"));
             }
             done => done?,
+        }
+    }
+    if !item.pushed {
+        if let Err(e) = bring_up_to_date(&project, &mut item) {
+            log::warn!("dev work: {} could not refresh base after commit: {e:#}", item.id);
         }
     }
     let head = git(&dir, &["rev-parse", "HEAD"]).map_err(trouble("commit"))?;
@@ -404,7 +409,8 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     if let Err(e) = fresh::learn_tests(&project, &item) {
         log::warn!("dev work: looking for the tests of {id}: {e:#}");
     }
-    live::during(id, "push", "", "", || push(id, &project, &head, &numbers))?;
+    let number_refs: Vec<&str> = numbers.iter().map(String::as_str).collect();
+    live::during(id, "push", "", "", || push(id, &project, &head, &number_refs))?;
     trace::finish(id, json!({"outcome": "passed", "head": head, "changed": leaving.files.len()}));
     goal::step_passed(id).map_err(trouble("check"))
 }
