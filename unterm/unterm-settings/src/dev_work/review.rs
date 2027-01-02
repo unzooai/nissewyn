@@ -207,6 +207,163 @@ pub(super) fn go_over(handler: &McpHandler, project: &Project, item: &Item) -> R
     verdict(&reply, &by)
 }
 
+/// Functional QA verdict from the second agent that actually ran / clicked through the change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FunctionalVerdict {
+    #[serde(default)]
+    pub fine: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub checks: Vec<FunctionalCheck>,
+    #[serde(default)]
+    pub by: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FunctionalCheck {
+    pub step: String,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub actual: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub console_errors: Vec<String>,
+    #[serde(default)]
+    pub network_errors: Vec<String>,
+    #[serde(default)]
+    pub plain: String,
+}
+
+impl FunctionalVerdict {
+    pub fn short(&self) -> String {
+        let failed: Vec<String> = self
+            .checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| if !c.plain.is_empty() { c.plain.clone() } else { format!("{}: {}", c.step, c.actual) })
+            .collect();
+        if failed.is_empty() {
+            clip(&self.summary, 400)
+        } else {
+            clip(&failed.join("; "), 400)
+        }
+    }
+
+    pub fn long(&self) -> String {
+        let mut out = format!("[Functional Review by {}] {}", self.by, self.summary);
+        for c in &self.checks {
+            let tag = if c.ok { "PASS" } else { "FAIL" };
+            out.push_str(&format!("\n- [{tag}] Step: {}", c.step));
+            if !c.expected.is_empty() {
+                out.push_str(&format!(" | Expected: {}", c.expected));
+            }
+            if !c.actual.is_empty() {
+                out.push_str(&format!(" | Actual: {}", c.actual));
+            }
+            if !c.console_errors.is_empty() {
+                out.push_str(&format!(" | Console errors: {}", c.console_errors.join("; ")));
+            }
+            if !c.network_errors.is_empty() {
+                out.push_str(&format!(" | Network errors: {}", c.network_errors.join("; ")));
+            }
+        }
+        out.trim().to_string()
+    }
+}
+
+pub(super) fn functional_verdict(reply: &str, by: &str) -> Result<FunctionalVerdict> {
+    let (Some(start), Some(end)) = (reply.find('{'), reply.rfind('}')) else {
+        bail!("the answer was not a functional review");
+    };
+    if end < start {
+        bail!("the answer was not a functional review");
+    }
+    let mut told: FunctionalVerdict = serde_json::from_str(&reply[start..=end]).context("the answer was not a functional review")?;
+    for c in &mut told.checks {
+        c.step = clip(c.step.trim(), 300);
+        c.expected = clip(c.expected.trim(), 400);
+        c.actual = clip(c.actual.trim(), 600);
+        c.plain = clip(c.plain.trim(), 300);
+        c.console_errors.truncate(5);
+        c.network_errors.truncate(5);
+    }
+    told.checks.truncate(15);
+    told.summary = clip(told.summary.trim(), 1_500);
+    if !told.checks.is_empty() {
+        told.fine = told.checks.iter().all(|c| c.ok);
+    }
+    told.by = by.to_string();
+    Ok(told)
+}
+
+fn functional_prompt(project: &Project, item: &Item, diff: &str) -> String {
+    let mark = uuid::Uuid::new_v4().simple().to_string();
+    let (part, cut) = (clip(diff, MAX_DIFF / 2), diff.chars().count() > MAX_DIFF / 2);
+    let url_hint = if !project.functional_url.is_empty() {
+        format!("Target URL to verify: {}", project.functional_url)
+    } else if !project.serve.is_empty() {
+        format!("Dev server command available if needed: {}", project.serve)
+    } else {
+        "If this is a web/desktop UI change, open or run it cleanly; if it is CLI/backend logic, execute real end-to-end verification commands.".into()
+    };
+    format!(
+        "You are an independent Functional QA Reviewer for project {:?}. Another AI just implemented a change and passed static code review. \
+Your job is to ACTUALLY RUN AND TEST the real user-facing behavior and catch runtime/interaction bugs (e.g. dead buttons, blocked dialogs, console errors, failed API calls, broken UI state).\n\n\
+STRICT RULES:\n\
+- DO NOT edit, modify, or commit any repository source files. You are QA only.\n\
+- For web/UI flows (when a live URL or dev server is available), use Unzoo Browser tools (`browser_navigate`, `browser_a11y_snapshot` / `page_analyze`, `browser_click`, `browser_type`, `browser_screenshot`) to verify 2 to 5 concrete user actions.\n\
+- For pure library, parser, or CLI/backend changes (or when no dev server URL is running), run 1 to 3 fast targeted smoke/unit verification commands in this worktree and return promptly (target under 2 minutes; do not hang trying to start heavy GUI builds).\n\
+- {url_hint}\n\
+- Always report concrete reproduction steps, expected vs actual behavior, and any console/network errors so the developer AI can debug immediately.\n\n\
+Return ONLY one JSON object and nothing else:\n\
+{{\"fine\": true | false, \"summary\": \"1-2 sentences\", \"checks\": [{{\"step\": \"what you clicked or ran\", \"expected\": \"expected behavior\", \"actual\": \"observed behavior\", \"ok\": true | false, \"console_errors\": [], \"network_errors\": [], \"plain\": \"one short plain sentence\"}}]}}\n\
+- Write in {}.\n{}\n\
+Task\nBEGIN {mark}\n{}\n\n{}\nEND {mark}\n\nDiff summary\nBEGIN {mark}\n{part}\nEND {mark}\n",
+        project.name,
+        language(project),
+        if cut { "Note: diff was truncated.\n" } else { "" },
+        item.title,
+        item.brief,
+    )
+}
+
+#[cfg(test)]
+pub(super) static QA_ANSWERS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Second-AI Functional Review: runs in the item's worktree with governed tools (Unzoo + Unterm)
+/// to test real interactions and return structured debug feedback when anything fails.
+pub(super) fn functional_go_over(handler: &McpHandler, project: &Project, item: &Item) -> Result<FunctionalVerdict> {
+    #[cfg(test)]
+    if let Some(reply) = QA_ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return functional_verdict(&reply, "stand-in-qa");
+    }
+    let from = item.goal.as_ref().filter(|g| g.current().is_some() && !g.from.is_empty()).map_or(&item.base_commit, |g| &g.from);
+    let diff = guard::whole(std::path::Path::new(&item.worktree), from)?;
+    let words = functional_prompt(project, item, &diff);
+    let title = if project.lang == "zh" { format!("功能 Review：{}", item.title) } else { format!("Functional Review: {}", item.title) };
+    let book = read()?;
+    let agent = if !project.functional_reviewer.is_empty() {
+        project.functional_reviewer.clone()
+    } else {
+        who::choose(&book, project, Role::Reviewer)
+    };
+    let task = DevTask {
+        id: format!("{}-qa", item_task(&item.id)),
+        title,
+        prompt: words,
+        workdir: item.worktree.clone(),
+        text_only: false,
+        agent: agent.clone(),
+        // As for who wrote it: never for what began with a stranger's words.
+        full: alone::full(project, item),
+    };
+    let reply = ask(handler, task)?;
+    functional_verdict(&reply, &agent)
+}
+
 // ---- strangers' pull requests ---------------------------------------------
 
 fn file(project: &str) -> Result<std::path::PathBuf> {
@@ -296,6 +453,32 @@ pub(super) fn comment(project: &str, number: u64, words: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn functional_verdict_enforces_check_outcomes_and_formats_debug_repro() {
+        let ok = functional_verdict(
+            r#"{"fine":true,"summary":"Button works","checks":[{"step":"Click batch fix","expected":"Inline confirm appears","actual":"Inline confirm appeared","ok":true,"plain":"按钮正常响应"}]}"#,
+            "agy",
+        )
+        .unwrap();
+        assert!(ok.fine && ok.by == "agy");
+
+        let bad = functional_verdict(
+            r#"{"fine":true,"summary":"Looks fine","checks":[{"step":"Click batch fix","expected":"Opens confirm","actual":"Nothing happened","ok":false,"console_errors":["blocked confirm"],"network_errors":[],"plain":"点打包修复按钮没有反应"}]}"#,
+            "agy",
+        )
+        .unwrap();
+        assert!(!bad.fine, "a failing check must override fine=true");
+        assert!(bad.short().contains("点打包修复按钮没有反应"));
+        assert!(bad.long().contains("blocked confirm"));
+
+        let prompt = functional_prompt(
+            &Project { name: "Nissewyn".into(), functional_url: "http://127.0.0.1:1420".into(), lang: "zh".into(), ..Project::default() },
+            &Item { title: "Fix button".into(), brief: "Replace confirm".into(), ..Item::default() },
+            "+inline confirm",
+        );
+        assert!(prompt.contains("http://127.0.0.1:1420") && prompt.contains("Unzoo Browser"));
+    }
 
     #[test]
     fn a_review_is_read_by_its_list_and_not_by_what_it_says_of_itself() {

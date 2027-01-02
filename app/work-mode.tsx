@@ -58,7 +58,7 @@ export function AccessPicker({ value, disabled, onChange }: { value: WorkAccess;
       </label>
       <p>
         {value === "full"
-          ? t("删除、安装、推送都自己做，做完直接放进你的文件夹。花钱和密钥跳过。别人提的 Issue 不算，照常问你。")
+          ? t("删除、安装、推送都自己做，做完直接放进你的文件夹，在 GitHub 上的由智能体判断合并。花钱和密钥跳过。做别人提的 Issue 时，有风险的操作照常问你。")
           : value === "ask"
             ? t("就算设置里开了完全权限，这个项目有风险的操作也先问你。")
             : t("在「设置 › 智能体 › 自主程度」里统一选。")}

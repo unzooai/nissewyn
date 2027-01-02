@@ -352,7 +352,33 @@ fn look(project: &Project) -> Vec<Finding> {
     if !p.growth.store.is_empty() {
         out.extend(store_texts(Path::new(&project.path), &p.growth.store));
     }
+    if !p.growth.seo_queue.is_empty() {
+        out.extend(seo_queue_finding(Path::new(&project.path), &p.growth.seo_queue));
+    }
     out
+}
+
+/// Inspect a project's SEO/GEO topic queue JSON (e.g. `web/seo-geo-queue.json`)
+/// so non-technical users immediately see how many topics remain and what is next.
+fn seo_queue_finding(dir: &Path, rel: &str) -> Option<Finding> {
+    let text = std::fs::read_to_string(dir.join(rel)).ok()?;
+    let val: Value = serde_json::from_str(&text).ok()?;
+    let list = val.as_array().or_else(|| val.get("topics").and_then(Value::as_array)).or_else(|| val.get("items").and_then(Value::as_array))?;
+    let pending: Vec<String> = list
+        .iter()
+        .filter(|x| {
+            let s = x["status"].as_str().unwrap_or("pending").to_ascii_lowercase();
+            matches!(s.as_str(), "" | "pending" | "todo" | "queued")
+        })
+        .map(|x| x["slug"].as_str().or_else(|| x["title"].as_str()).or_else(|| x["topic"].as_str()).unwrap_or("topic").to_string())
+        .collect();
+    let ok = pending.len() >= 3;
+    let detail = if pending.is_empty() {
+        "0 pending topics (replenish SEO/GEO queue)".into()
+    } else {
+        format!("{} pending (next: {})", pending.len(), pending.iter().take(3).cloned().collect::<Vec<_>>().join(", "))
+    };
+    Some(Finding { kind: "seo".into(), ok, what: rel.into(), detail })
 }
 
 /// One thing somebody wrote: the mark that says it was read, and its words.

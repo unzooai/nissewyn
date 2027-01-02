@@ -18,7 +18,7 @@ use super::*;
 /// For work no agent did: nobody to give it back to, nothing to review.
 pub(super) const BY_CODE: u32 = u32::MAX;
 
-pub(super) const REPAIRABLE: &[&str] = &["test", "gate", "hook", "review", "verify", "step"];
+pub(super) const REPAIRABLE: &[&str] = &["test", "gate", "hook", "review", "qa", "verify", "step"];
 
 /// Where the mark of what went wrong is kept: it changed nothing, and was
 /// told to decide by itself.
@@ -47,9 +47,11 @@ fn commit(dir: &Path, project: &Project, files: &[String], message: &str) -> Res
         }
         std::fs::write(&list, files.join("\0"))?;
         // By name, and names only: a file that appeared since is not taken
-        // along, and a name with a star in it is that name.
+        // along, and a name with a star in it is that name. `-f` is required
+        // so already-tracked files under a `.gitignore`d directory (such as
+        // Tauri's `src-tauri/gen/.../MainActivity.kt`) can still be staged.
         git(dir, &["reset", "-q"])?;
-        git(dir, &["--literal-pathspecs", "add", "-A", &format!("--pathspec-from-file={}", list.display()), "--pathspec-file-nul"])?;
+        git(dir, &["--literal-pathspecs", "add", "-f", "-A", &format!("--pathspec-from-file={}", list.display()), "--pathspec-file-nul"])?;
         Ok(())
     })();
     let _ = std::fs::remove_file(&list);
@@ -257,6 +259,10 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 }
             }
         }
+        if merge::marks_left(&after.added) {
+            holds.push(note("step", "<<<<<<< >>>>>>>"));
+            said.push_str("\nMarks of a merge that was not settled are left in the files: settle each and take them out.\n");
+        }
         // A second agent, once it is worth its while.
         let mut review = Value::Null;
         if let (Some(handler), true, true) = (handler, holds.is_empty(), project.review == "on" && item.repairs != BY_CODE) {
@@ -279,10 +285,39 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 return Ok(());
             }
         }
+        // Dual-AI Functional Review: after code review passes, run & click through real behavior.
+        let mut qa_review = Value::Null;
+        if let (Some(handler), true, true) = (handler, holds.is_empty(), project.functional_review == "on" && item.repairs != BY_CODE) {
+            let kept = Kept::of(&dir).map_err(trouble("check"))?;
+            let told = live::during(id, "qa", "", "", || review::functional_go_over(handler, &project, &item));
+            // It tries things out and changes nothing: what it left would go
+            // out untested.
+            if kept.put_back(&dir).map_err(trouble("check"))? {
+                warns.push(note("qa_touched", ""));
+            }
+            match told {
+                Ok(told) => {
+                    if !told.fine {
+                        holds.push(note("qa", told.short()));
+                        said.push_str(&format!("\n\n{}", told.long()));
+                    }
+                    trace::event(id, "qa", json!({"ok": told.fine, "text": told.long()}));
+                    qa_review = json!(told);
+                }
+                Err(e) => {
+                    trace::event(id, "qa", json!({"ok": false, "text": format!("{e:#}")}));
+                    warns.push(note("no_qa", clip(&format!("{e:#}"), 300)));
+                }
+            }
+            if !still_wanted(&item, &project).map_err(trouble("check"))? {
+                return Ok(());
+            }
+        }
         let print = after.print.clone();
         update_item(id, |i| {
             i.test = verdict.clone();
             i.review = review;
+            i.functional_review = qa_review;
             i.warns = warns;
         })
         .map_err(trouble("check"))?;
@@ -374,14 +409,51 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     goal::step_passed(id).map_err(trouble("check"))
 }
 
+/// A copy as it is, to be had again after somebody was let loose in it.
+struct Kept {
+    head: String,
+    tree: String,
+}
+
+impl Kept {
+    fn of(dir: &Path) -> Result<Self> {
+        Ok(Self { head: git(dir, &["rev-parse", "HEAD"])?, tree: Self::tree(dir)? })
+    }
+
+    /// Everything in it but what git ignores. The index is as before after it.
+    fn tree(dir: &Path) -> Result<String> {
+        git(dir, &["add", "-A"])?;
+        let tree = git(dir, &["write-tree"]);
+        git(dir, &["reset", "-q"])?;
+        tree
+    }
+
+    /// Whether anything had to be put back.
+    fn put_back(&self, dir: &Path) -> Result<bool> {
+        let head = git(dir, &["rev-parse", "HEAD"])?;
+        if head == self.head && Self::tree(dir)? == self.tree {
+            return Ok(false);
+        }
+        git(dir, &["add", "-A"])?;
+        git(dir, &["read-tree", "--reset", "-u", &self.tree])?;
+        git(dir, &["reset", "-q", &self.head])?;
+        Ok(true)
+    }
+}
+
 /// What the reviewer still minds, for whoever decides about merging.
 fn left_open(item: &Item) -> String {
+    let mut out = String::new();
     let told: review::Verdict = serde_json::from_value(item.review.clone()).unwrap_or_default();
-    if told.fine || told.problems.is_empty() {
-        return String::new();
+    if !told.fine && !told.problems.is_empty() {
+        let one = |p: &review::Problem| format!("- [{}] {} {}", p.level, p.at, p.what.split_whitespace().collect::<Vec<_>>().join(" "));
+        out.push_str(&format!("\n\nNot settled (Code Review), look at this before merging:\n{}", told.problems.iter().map(one).collect::<Vec<_>>().join("\n")));
     }
-    let one = |p: &review::Problem| format!("- [{}] {} {}", p.level, p.at, p.what.split_whitespace().collect::<Vec<_>>().join(" "));
-    format!("\n\nNot settled, look at this before merging:\n{}", told.problems.iter().map(one).collect::<Vec<_>>().join("\n"))
+    let qa: review::FunctionalVerdict = serde_json::from_value(item.functional_review.clone()).unwrap_or_default();
+    if !qa.checks.is_empty() || !qa.summary.is_empty() {
+        out.push_str(&format!("\n\n{}", qa.long()));
+    }
+    out
 }
 
 /// Ask for a pull request, again after each of `pauses` while GitHub is the
@@ -410,6 +482,9 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
             i.error = problem;
             if let Some(url) = url {
                 i.url = url;
+            }
+            if status == "pr" {
+                merge::begin(project, i);
             }
         })
         .map_err(trouble("push"))
@@ -462,6 +537,7 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
             i.error = None;
             i.pr = made.get("number").and_then(Value::as_u64);
             i.url = text_of(&made, "html_url");
+            merge::begin(project, i);
         })
         .map_err(trouble("push")),
         // Pushed all the same. Not opened as an ordinary one instead: that
@@ -508,6 +584,28 @@ fn tidy_env(command: &mut Command, project: &Project) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_the_one_who_tries_it_leaves_behind_is_taken_out_again() {
+        use super::super::tests::{isolated, repositories, sh};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        std::fs::write(mine.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(mine.join("new.txt"), "new\n").unwrap();
+        let kept = super::Kept::of(&mine).unwrap();
+        let before = sh(&mine, &["status", "--porcelain"]);
+        assert!(!kept.put_back(&mine).unwrap());
+        std::fs::write(mine.join("a.txt"), "by the tester\n").unwrap();
+        std::fs::write(mine.join("shot.png"), "x").unwrap();
+        std::fs::remove_file(mine.join("new.txt")).unwrap();
+        sh(&mine, &["add", "-A"]);
+        sh(&mine, &["commit", "-q", "-m", "not asked for"]);
+        assert!(kept.put_back(&mine).unwrap());
+        let text = |f: &str| std::fs::read_to_string(mine.join(f)).unwrap().replace('\r', "");
+        assert_eq!((text("a.txt").as_str(), text("new.txt").as_str()), ("changed\n", "new\n"));
+        assert!(!mine.join("shot.png").exists());
+        assert_eq!(sh(&mine, &["status", "--porcelain"]), before);
+    }
+
     #[test]
     fn a_pull_request_is_asked_for_again_while_github_is_in_trouble() {
         let now = [Duration::ZERO; 3];

@@ -190,7 +190,8 @@ pub(super) fn health(project: &Project) -> Result<Vec<Check>> {
         }
     }
     let has = |name: &str| files.contains(&name);
-    list.add("instructions", "warn", Some(has("AGENTS.md") || has("CLAUDE.md")), "", "export");
+    let has_agents_rules = files.iter().any(|f| f.starts_with(".agents/rules/") && f.ends_with(".md"));
+    list.add("instructions", "warn", Some(has("AGENTS.md") || has("CLAUDE.md") || has_agents_rules), "", "export");
     list.add("ci", "warn", Some(!found.ci.is_empty()), found.ci.join(", "), "");
     list.add("gate", "warn", Some(p.gates.iter().any(|g| g.stage == "release")), "", "export");
     list.add("gitignore", "warn", Some(has(".gitignore")), "", "");

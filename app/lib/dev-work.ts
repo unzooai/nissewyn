@@ -55,6 +55,13 @@ export type DevProject = {
   tier?: "" | "high" | "low";
   review?: "" | "on";
   reviewer?: string;
+  functional_review?: "" | "on";
+  functional_reviewer?: string;
+  functional_url?: string;
+  /** 合并由谁定：空的跟着权限，完全权限就是智能体。 */
+  merge?: "" | "agent" | "me";
+  /** 算下来现在是不是智能体定。 */
+  agent_merges?: boolean;
   fallback?: string;
   hooks?: boolean;
   repairs?: number | null;
@@ -205,6 +212,10 @@ export type DevItem = {
   not_before?: string;
   /** 停着，但马上会自己接着做，不用管。 */
   goes_on?: boolean;
+  /** 合并这件事走到哪了；没交给智能体的是空的。 */
+  merge?: { state: "" | "waiting" | "person" | "merged"; why: DevNote | null; by: string };
+  /** 智能体正在处理合并，不用管。 */
+  merging?: boolean;
   /** 你给了完全权限，不会停下来问。 */
   full?: boolean;
   /** 它自己做过、定过的事，按先后。 */
@@ -214,7 +225,7 @@ export type DevItem = {
 };
 
 export type DevStage = {
-  what: "test" | "gate" | "step" | "review" | "verify" | "commit" | "push";
+  what: "test" | "gate" | "step" | "review" | "qa" | "verify" | "commit" | "push";
   name: string;
   command: string;
   started_at: string;
@@ -255,7 +266,7 @@ export type DevBoard = {
   /** 现在为什么不自动开工；null 是没有原因要等。 */
   waits?: string | null;
   tokens_per_day?: number;
-  digest?: { done: number; pulls: number; held: number; failed: number };
+  digest?: { done: number; pulls: number; held: number; failed: number; tokens?: number };
   platforms?: string[];
 };
 
@@ -305,7 +316,7 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds" 
       if (item.holds.some((hold) => hold.code === "budget" || hold.code === "rounds")) return ["start", "open", ...copy, "dismiss"];
       if (item.holds.some((hold) => hold.code === "look")) return ["next", "revise", "open", ...copy, "dismiss"];
       const only = (...codes: string[]) => item.holds.length > 0 && item.holds.every((hold) => codes.includes(hold.code));
-      const mend: DevAction[] = only("test", "gate", "hook", "review", "verify", "step", "no_progress", "no_change", "nothing_new") ? ["mend"] : [];
+      const mend: DevAction[] = only("test", "gate", "hook", "review", "qa", "verify", "step", "no_progress", "no_change", "nothing_new") ? ["mend"] : [];
       // 审查有意见的，先放过做下一步；放过的最后一起改。
       const pass = item.goal?.state === "going" && only("review", "no_progress") && item.holds.some((hold) => hold.code === "review");
       return empty ? [...mend, "open", "revise", "dismiss"] : [...mend, "revise", pass ? "pass" : "push", "open", ...copy, "dismiss"];
@@ -343,6 +354,7 @@ function toDecide(codes: string[]): string {
   if (has("cannot_run")) return "";
   if (has("test", "gate", "hook", "step", "verify", "no_progress")) return t("告诉它换个什么办法，还是看过改动照样推送？");
   if (has("review")) return t("挑出来的问题要不要改？要改就说一声，不用改就推送。");
+  if (has("qa")) return t("功能 Review 发现了交互或运行问题，让开发 AI 继续 debug，还是看过后直接推送？");
   if (has("many_files", "many_lines")) return t("看过改动就推送，还是让它拆小、先做一部分？");
   if (has("pipeline")) return t("这些文件会影响构建和发布。看过没问题就推送。");
   if (has("stray")) return t("这些文件要留吗？不要就让它删掉。");
@@ -381,8 +393,10 @@ export function whatIsWrong(item: Pick<DevItem, "holds" | "review" | "status" | 
 }
 
 /** 停在人这里的。 */
-export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before" | "goes_on">): boolean {
+export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before" | "goes_on"> & Partial<Pick<DevItem, "merge">>): boolean {
   if (item.goes_on) return false;
+  // 交给智能体定的，它拿不准才轮到人。
+  if (item.status === "pr" && item.merge?.state === "person") return true;
   return item.status === "held" || (item.status === "failed" && !willRetry(item)) || ((item.status === "working" || item.status === "checking") && item.waiting === true);
 }
 
@@ -394,7 +408,7 @@ export function groupItems(items: DevItem[]) {
     // 代码里已经有了的，列在「可以收尾的」里。紧急的在前，其余按进来的顺序。
     listed: is("listed").filter((item) => item.check?.verdict !== "done").sort((a, b) => Number(b.urgent) - Number(a.urgent)),
     active: is("queued", "working", "checking", "talking").filter((item) => !needsYou(item)),
-    delivered: is("branch", "pr").sort(newest),
+    delivered: is("branch", "pr").filter((item) => !needsYou(item)).sort(newest),
     ended: is("done", "dismissed").sort(newest),
   };
 }
@@ -549,6 +563,10 @@ export function diaryText(did: DevDiary): string {
       return t("用不着的文件我删掉了，只在我自己的工作副本里：{what}", { what: did.detail });
     case "let_go":
       return t("还有几处怎么改都不满意，不影响用，我写在最后告诉你。");
+    case "merge_mend":
+      return t("合并前又看了一遍，还有要改的，我接着改：{why}", { why: did.detail });
+    case "merged":
+      return t("已经合并了：{why}", { why: did.detail });
     case "kept":
       return t("已经放进你的文件夹了。");
     case "not_kept":
@@ -636,6 +654,12 @@ export function devNoteText(note: DevNote): string {
       return t("这一步还没算做完：{detail}", { detail });
     case "review":
       return t("另一个智能体看出了问题：{detail}", { detail });
+    case "qa":
+      return t("功能 Review 实测未通过：{detail}", { detail });
+    case "qa_touched":
+      return t("实测的智能体动了文件，已经恢复成测试前的样子。");
+    case "no_qa":
+      return t("未能执行功能 Review：{detail}", { detail });
     case "review_left":
       return t("测试通过了，但另一个智能体还有意见。没有再反复改，意见写在草稿 PR 里，合并前看一眼。");
     case "no_review":
@@ -656,6 +680,48 @@ export function devNoteText(note: DevNote): string {
       return t("别的项目可能要跟着改：{detail}", { detail });
     case "one_sided":
       return t("样式写死了左右，从右往左的语言会反：{detail}", { detail });
+    case "merge_checks":
+      return t("等 GitHub 上的检查跑完，再决定合不合并。");
+    case "merge_judging":
+      return t("另一个智能体正在判断要不要合并。");
+    case "merge_mending":
+      return t("合并前还有要改的，正在改：{detail}", { detail });
+    case "merge_updating":
+      return t("项目有了新改动，先合进来再测一遍。");
+    case "merge_yes":
+      return t("智能体决定合并：{detail}", { detail });
+    case "merge_person":
+      return t("智能体觉得这个该你来定：{detail}", { detail });
+    case "merge_mends":
+      return t("改了几次还是不能合并，你看一眼：{detail}", { detail });
+    case "merge_moving":
+      return t("项目一直在变，追了几次都没赶上，你来合并吧。");
+    case "merge_others":
+      return t("这个 PR 在 GitHub 上被别人改过了，不自动合并。");
+    case "merge_asked":
+      return t("GitHub 上有人要求先修改，不自动合并。");
+    case "merge_copy":
+      return t("它的工作副本不在了或者被动过，不自动合并。");
+    case "merge_untested":
+      return t("没有任何测试能证明它是好的，不自动合并。给项目填上测试命令就行。");
+    case "merge_slow":
+      return t("GitHub 上的检查几个小时还没跑完，你看一眼。");
+    case "merge_long":
+      return t("改动太大，智能体看不全，不替你决定。");
+    case "merge_judge":
+      return t("没能问到判断合并的智能体：{detail}", { detail });
+    case "merge_refused":
+      return t("GitHub 不让合并：{detail}", { detail });
+    case "merge_unknown":
+      return t("找不到它的 PR，不能自动合并。");
+    case "merge":
+      return t("没能合并：{detail}", { detail });
+    case "online_rsync":
+      return t("发到自己的服务器要用 rsync，这台电脑上没有；Windows 上暂时不支持。");
+    case "online_elsewhere":
+      return t("这次要发到另一个地方：{detail}。看过没问题，再点一次公开。", { detail });
+    case "online_not_ours":
+      return t("这个网站不是在这里建的，不能从这里下线。");
     case "online_node":
       return detail
         ? t("这台电脑上的 Node.js 太旧（{version}），到 nodejs.org 装新版，再回来试一次。", { version: detail })
@@ -740,7 +806,9 @@ export function nowText(item: Pick<DevItem, "status" | "waiting" | "now">): stri
       case "step":
         return t("正在验证这一步做完没有");
       case "review":
-        return t("另一个智能体正在挑错");
+        return t("另一个智能体正在做代码 Review");
+      case "qa":
+        return t("另一个智能体正在做功能 Review（实测 Debug）");
       case "verify":
         return t("正在 {name} 上验证", { name: stage.name });
       case "commit":

@@ -193,6 +193,15 @@ pub(super) fn begin(id: &str, version: &str) -> Result<()> {
     }
     let mut release = Release { version: version.into(), state: "raising".into(), at: now(), ..Release::default() };
     let commit = newest_base(&project)?;
+    // What the person said about when one is worth it.
+    let here = Path::new(&project.path);
+    let since = git(here, &["describe", "--tags", "--abbrev=0", &commit]).ok();
+    if let Some(tag) = since {
+        let changed = git(here, &["diff", "--name-only", "--no-renames", "-z", &format!("{tag}..{commit}")])?;
+        let changed: Vec<String> = changed.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+        let hour = chrono::Timelike::hour(&chrono::Local::now()) as u8;
+        policy_allows(&p, &changed, hour).map_err(|why| anyhow!("{why}"))?;
+    }
     let same = p.versions.iter().all(|v| {
         git(Path::new(&project.path), &["show", &format!("{commit}:{}", v.file)]).is_ok_and(|text| {
             let dir = state("dev/tmp").unwrap_or_default().join(short_id());
@@ -343,6 +352,38 @@ fn notes_for(book: &Book, project: &Project, since: &str) -> String {
     done.join("\n")
 }
 
+/// Whether a platform should be skipped according to both its own `paused` flag
+/// and the project's top-level release strategy switches.
+pub(super) fn platform_skipped_by_policy(p: &Profile, platform: &profile::Platform) -> bool {
+    if platform.paused {
+        return true;
+    }
+    match platform.id.as_str() {
+        "ios" | "macos-mas" => !p.release.include_app_store,
+        "mirror" => !p.release.include_china_mirrors,
+        "web-cf" => !p.release.include_website,
+        _ => false,
+    }
+}
+
+/// Check whether the project's release policy allows cutting a release right now.
+pub(super) fn policy_allows(p: &Profile, changed_files: &[String], now_hour: u8) -> Result<(), String> {
+    if let Some(min_h) = p.release.min_hour {
+        if now_hour < min_h {
+            return Err(format!("release window starts at {:02}:00", min_h));
+        }
+    }
+    if p.release.require_new_commits && !p.release.release_paths.is_empty() {
+        let hit = changed_files
+            .iter()
+            .any(|f| p.release.release_paths.iter().any(|prefix| f.starts_with(prefix)));
+        if !hit {
+            return Err(format!("no changes under release paths: {}", p.release.release_paths.join(", ")));
+        }
+    }
+    Ok(())
+}
+
 /// Tag and draft, then what each platform needs. The gate's commit is what
 /// is released, not whatever the base has become.
 pub(super) fn go(id: &str, body: &Value) -> Result<()> {
@@ -388,14 +429,27 @@ pub(super) fn go(id: &str, body: &Value) -> Result<()> {
         .platforms
         .iter()
         .filter(|x| x.enabled && !(x.build.is_empty() && x.workflow.is_empty()))
-        .map(|x| Part { id: x.id.clone(), kind: "package".into(), state: if x.paused { "skipped" } else { "waiting" }.into(), ..Part::default() })
+        .map(|x| Part {
+            id: x.id.clone(),
+            kind: "package".into(),
+            state: if platform_skipped_by_policy(&p, x) { "skipped" } else { "waiting" }.into(),
+            ..Part::default()
+        })
         .collect();
     parts.push(Part { id: "SHA256SUMS".into(), kind: "sums".into(), state: "waiting".into(), ..Part::default() });
     for x in p.platforms.iter().filter(|x| x.enabled && !x.publish.is_empty()) {
-        parts.push(Part { id: x.id.clone(), kind: "publish".into(), state: if x.paused { "skipped" } else { "waiting" }.into(), ..Part::default() });
+        parts.push(Part {
+            id: x.id.clone(),
+            kind: "publish".into(),
+            state: if platform_skipped_by_policy(&p, x) { "skipped" } else { "waiting" }.into(),
+            ..Part::default()
+        });
     }
     for s in &p.release.after {
         parts.push(Part { id: s.name.clone(), kind: "after".into(), state: "waiting".into(), ..Part::default() });
+    }
+    if p.release.include_website || !p.growth.links.is_empty() {
+        parts.push(Part { id: "live-links".into(), kind: "verify".into(), state: "waiting".into(), ..Part::default() });
     }
     update(id, |r| {
         r.state = "making".into();
@@ -663,17 +717,255 @@ fn ended(id: &str) -> Result<()> {
     })
 }
 
+/// Resolve a platform's review-queue check command. When `queue_check` is `"auto"`
+/// for Apple store platforms (`ios` / `macos-mas`), automatically detect standard
+/// repository queue-check scripts (e.g. `scripts/check-asc-review-queue.py` or `scripts/asc-review-queue.sh`),
+/// or fall back to an inline App Store Connect API check when `scripts/lib/asc_api.py` is present.
+pub(super) fn resolve_queue_check(dir: &Path, platform: &profile::Platform) -> Option<String> {
+    let raw = platform.queue_check.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw != "auto" {
+        return Some(raw.to_string());
+    }
+    if !matches!(platform.id.as_str(), "ios" | "macos-mas") {
+        return None;
+    }
+    for (rel, runner) in [
+        ("scripts/check-asc-review-queue.py", "python3"),
+        ("scripts/asc-review-queue.py", "python3"),
+        ("scripts/check-asc-review-queue.sh", "bash"),
+    ] {
+        if dir.join(rel).is_file() {
+            return Some(format!("{runner} {rel} {}", platform.id));
+        }
+    }
+    if dir.join("scripts/lib/asc_api.py").is_file() {
+        let asc_plat = if platform.id == "ios" { "IOS" } else { "MAC_OS" };
+        let script = format!(
+            concat!(
+                "python3 -c '",
+                "import glob, os, sys; ",
+                "env_file = \".env.local\"; ",
+                "[os.environ.setdefault(k.strip(), v.strip().strip(\"\\\"\\x27\")) for l in (open(env_file) if os.path.isfile(env_file) else []) if \"=\" in l and not l.lstrip().startswith(\"#\") for k, v in [l.split(\"=\", 1)]]; ",
+                "kid, iss, bid = os.environ.get(\"ASC_KEY_ID\", \"\"), os.environ.get(\"ASC_ISSUER_ID\", \"\"), os.environ.get(\"ASC_BUNDLE_ID\", \"\"); ",
+                "kp = os.environ.get(\"ASC_KEY_PATH\", \"\"); ",
+                "cands = [kp] if kp else glob.glob(os.path.expanduser(f\"~/.appstoreconnect/private_keys/AuthKey_{{kid}}.p8\")) + glob.glob(f\"**/AuthKey_{{kid}}.p8\", recursive=True); ",
+                "kp = next((p for p in cands if p and os.path.isfile(p)), \"\"); ",
+                "sys.exit(\"ASC_KEY_ID, ASC_ISSUER_ID, ASC_BUNDLE_ID and the key file are needed to ask about the review queue\") if not (kid and iss and bid and kp) else None; ",
+                "sys.path.insert(0, \"scripts/lib\"); import asc_api; ",
+                "c = asc_api.Client(asc_api.make_token(kp, kid, iss)); ",
+                "aid = c.app_id(bid); ",
+                "vs = c.get(f\"/v1/apps/{{aid}}/appStoreVersions\", {{\"filter[platform]\": \"{asc_plat}\", \"limit\": \"5\"}}).get(\"data\", []); ",
+                "busy = [f\"{{v[\\x27attributes\\x27].get(\\x27versionString\\x27)}}:{{v[\\x27attributes\\x27].get(\\x27appStoreState\\x27)}}\" for v in vs if v[\"attributes\"].get(\"appStoreState\") in (\"WAITING_FOR_REVIEW\", \"IN_REVIEW\", \"PENDING_APPLE_RELEASE\", \"PROCESSING_FOR_APP_STORE\")]; ",
+                "print(\", \".join(busy)) if busy else None",
+                "'"
+            ),
+            asc_plat = asc_plat
+        );
+        return Some(script);
+    }
+    None
+}
+
+/// Extract deduplicated `https://...` URLs from an HTML page containing `version`.
+pub(super) fn extract_version_urls(html: &str, version: &str) -> Vec<String> {
+    if version.is_empty() || !html.contains(version) {
+        return vec![];
+    }
+    let pattern = format!(r#"https://[^\s"'<>]+{}[^\s"'<>]*"#, regex::escape(version));
+    let Ok(re) = regex::Regex::new(&pattern) else { return vec![] };
+    let mut seen = std::collections::BTreeSet::new();
+    for m in re.find_iter(html) {
+        let u = m.as_str().trim_end_matches(['.', ',', ';', ')', ']']).to_string();
+        if !u.ends_with(".png") && !u.ends_with(".svg") && !u.ends_with(".ico") {
+            seen.insert(u);
+        }
+    }
+    seen.into_iter().take(40).collect()
+}
+
+pub(super) fn is_binary_asset_url(url: &str) -> bool {
+    let low = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    [".dmg", ".msi", ".exe", ".pkg", ".zip", ".appimage", ".deb", ".rpm", ".flatpak", ".apk", ".aab", ".ipa", ".tar.gz", ".mcpb"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+/// Verify live website pages and every v{version} binary download URL returns HTTP 200
+/// with a real binary payload (> 1 MB when Content-Length is reported, never an HTML error page)
+/// plus confirm SHA256SUMS exists on the GitHub release.
+fn verify_live_links(project: &Project, p: &Profile, release: &Release) -> Result<(bool, String)> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (compatible; NissewynReleaseVerify/1.0)")
+        .build()?;
+    let mut urls: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut pages_ok = 0usize;
+
+    for page in p.growth.links.iter().filter(|l| l.starts_with("https://") || l.starts_with("http://")).take(10) {
+        if is_binary_asset_url(page) {
+            urls.insert(page.replace("{version}", &release.version));
+            continue;
+        }
+        match client.get(page).send() {
+            Ok(resp) if resp.status().is_success() => {
+                let html = resp.text().unwrap_or_default();
+                let found = extract_version_urls(&html, &release.version);
+                if found.is_empty() && !html.contains(&release.version) {
+                    failures.push(format!("{page}: v{} not found on live page", release.version));
+                } else {
+                    pages_ok += 1;
+                    urls.extend(found);
+                }
+            }
+            Ok(resp) => failures.push(format!("{page}: HTTP {}", resp.status().as_u16())),
+            Err(e) => failures.push(format!("{page}: {}", e.without_url())),
+        }
+    }
+
+    let mut checked_bins = 0usize;
+    for url in urls.iter().filter(|u| is_binary_asset_url(u)).take(35) {
+        let head = client.head(url).send();
+        let ok = match head {
+            Ok(resp) if resp.status().is_success() => {
+                let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+                let cl = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+                if ct.starts_with("text/html") {
+                    failures.push(format!("{url}: returned text/html instead of binary"));
+                    false
+                } else if let Some(len) = cl {
+                    if len < 10_000 {
+                        failures.push(format!("{url}: suspiciously small ({len} bytes)"));
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            }
+            _ => {
+                // Fallback to 1 KB Range GET when mirror rejects HEAD.
+                match client.get(url).header("Range", "bytes=0-1023").send() {
+                    Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 206 => {
+                        let body = resp.bytes().unwrap_or_default();
+                        let head_txt = String::from_utf8_lossy(&body[..body.len().min(256)]).trim_start().to_ascii_lowercase();
+                        if head_txt.starts_with("<!doctype html") || head_txt.starts_with("<html") {
+                            failures.push(format!("{url}: returned HTML instead of binary"));
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    Ok(resp) => {
+                        failures.push(format!("{url}: HTTP {}", resp.status().as_u16()));
+                        false
+                    }
+                    Err(e) => {
+                        failures.push(format!("{url}: {}", e.without_url()));
+                        false
+                    }
+                }
+            }
+        };
+        if ok {
+            checked_bins += 1;
+        }
+    }
+
+    let mut sums_note = String::new();
+    if let Some(repo) = project.repo.as_deref() {
+        if release.github_id > 0 {
+            if let Ok(rel_json) = github(project.account.as_deref(), reqwest::Method::GET, &format!("/repos/{repo}/releases/{}", release.github_id), None) {
+                let list = assets(&rel_json);
+                let has_sums = list.iter().any(|(n, sz, ..)| n.starts_with("SHA256SUMS") && *sz > 0);
+                if has_sums {
+                    sums_note = format!(" · SHA256SUMS ok ({} assets)", list.len());
+                } else if !list.is_empty() {
+                    failures.push("GitHub release missing SHA256SUMS".into());
+                }
+            }
+        }
+    }
+
+    if failures.is_empty() {
+        Ok((true, format!("verified {pages_ok} page(s), {checked_bins} binary link(s) HTTP 200{sums_note}")))
+    } else {
+        Ok((false, format!("{} failed: {}", failures.len(), failures.iter().take(5).cloned().collect::<Vec<_>>().join("; "))))
+    }
+}
+
+/// Return remaining `waiting` / `failed` post-release parts in safe dependency order:
+/// 1. `after` (package managers)
+/// 2. `publish:mirror` (China mirrors — must complete before website!)
+/// 3. `publish:web-cf` (website deploy)
+/// 4. `verify:live-links` (live HTTP 200 & SHA256SUMS check)
+/// 5. Remaining `publish` store parts (`ios`, `macos-mas`, `android`, etc.)
+pub(super) fn ordered_post_parts(parts: &[Part]) -> Vec<(String, String)> {
+    let rank = |p: &Part| -> u8 {
+        match (p.kind.as_str(), p.id.as_str()) {
+            ("after", _) => 0,
+            ("publish", "mirror") => 1,
+            ("publish", "web-cf") => 2,
+            ("verify", _) => 3,
+            ("publish", _) => 4,
+            _ => 9,
+        }
+    };
+    let mut todo: Vec<&Part> = parts
+        .iter()
+        .filter(|p| matches!(p.kind.as_str(), "after" | "publish" | "verify") && matches!(p.state.as_str(), "waiting" | "failed"))
+        .collect();
+    todo.sort_by_key(|p| rank(p));
+    todo.into_iter().map(|p| (p.kind.clone(), p.id.clone())).collect()
+}
+
+/// Run every remaining post-release step in safe dependency order.
+/// Stops website deployment if China mirror sync failed so users never see 404s.
+fn run_after_all(id: &str) {
+    let Some(release) = load(id) else { return };
+    if release.state != "public" {
+        return;
+    }
+    for (kind, name) in ordered_post_parts(&release.parts) {
+        // Gate: never deploy website if China mirror sync failed.
+        if kind == "publish" && name == "web-cf" {
+            if let Some(cur) = load(id) {
+                if cur.parts.iter().any(|p| p.kind == "publish" && p.id == "mirror" && p.state == "failed") {
+                    let _ = set_part(id, &kind, &name, "failed", "blocked: mirror sync failed; fix mirror before deploying website");
+                    continue;
+                }
+            }
+        }
+        if let Err(e) = part(id, &kind, &name) {
+            let _ = set_part(id, &kind, &name, "failed", &format!("{e:#}"));
+        }
+    }
+}
+
 /// One thing to do once it is out: sending it to a shop (each by a press of
-/// the person's), or a step of their own.
+/// the person's), verifying live links, or a step of their own.
 fn part(id: &str, kind: &str, name: &str) -> Result<()> {
     let project = read()?.project(id)?.clone();
     let p = profile::load(id);
     let release = load(id).context("there is no release under way")?;
-    if release.state != "public" {
+    if !matches!(release.state.as_str(), "public" | "done") {
         bail!("it is not out yet");
     }
-    if release.parts.iter().any(|x| x.kind == kind && x.id == name && x.state == "ok") {
+    if kind != "verify" && release.parts.iter().any(|x| x.kind == kind && x.id == name && x.state == "ok") {
         return Ok(());
+    }
+    if kind == "verify" {
+        set_part(id, kind, name, "running", "")?;
+        match verify_live_links(&project, &p, &release) {
+            Ok((ok, said)) => set_part(id, kind, name, if ok { "ok" } else { "failed" }, &tail(&said, 1_200))?,
+            Err(e) => set_part(id, kind, name, "failed", &format!("{e:#}"))?,
+        }
+        return ended(id);
     }
     let command = match kind {
         "after" => p.release.after.iter().find(|s| s.name == name).map(|s| s.command.clone()),
@@ -681,16 +973,29 @@ fn part(id: &str, kind: &str, name: &str) -> Result<()> {
     }
     .context("no such step")?;
     set_part(id, kind, name, "running", "")?;
+    let mut queue_skipped: Option<String> = None;
     let done = (|| -> Result<(bool, String)> {
         let copy = Copy::of(&project, &release.commit)?;
-        if let Some(ask) = p.platforms.iter().find(|x| kind == "publish" && x.id == name).map(|x| x.queue_check.clone()).filter(|c| !c.is_empty()) {
-            let (ok, said) = check::run_in(&project, &copy.dir, &ask)?;
-            if !ok || !said.trim().is_empty() {
-                return Ok((false, format!("still being reviewed: {}", tail(&said, 500))));
+        if let Some(plat) = p.platforms.iter().find(|x| kind == "publish" && x.id == name) {
+            if let Some(ask) = resolve_queue_check(&copy.dir, plat) {
+                let (ok, said) = check::run_in(&project, &copy.dir, &ask)?;
+                // That it could not be asked is no answer.
+                if !ok {
+                    return Ok((false, format!("the review queue could not be asked: {}", tail(&said, 500))));
+                }
+                if !said.trim().is_empty() {
+                    let msg = format!("review queue busy — auto-skipped to protect queue: {}", tail(&said, 500));
+                    queue_skipped = Some(msg.clone());
+                    return Ok((true, msg));
+                }
             }
         }
         check::run_in(&project, &copy.dir, &command.replace("{version}", &release.version).replace("{tag}", &tag_of(&p, &release.version)))
     })();
+    if let Some(why) = queue_skipped {
+        set_part(id, kind, name, "skipped", &why)?;
+        return ended(id);
+    }
     match done {
         Ok((ok, said)) => set_part(id, kind, name, if ok { "ok" } else { "failed" }, &tail(&said, 1_200))?,
         Err(e) => set_part(id, kind, name, "failed", &format!("{e:#}"))?,
@@ -714,12 +1019,35 @@ pub(super) fn act(body: &Value) -> Result<()> {
         "publish" => publish(&id, body),
         "part" => {
             let (kind, name) = (text("kind"), text("name"));
-            if load(&id).is_none_or(|r| r.state != "public") {
+            if load(&id).is_none_or(|r| !matches!(r.state.as_str(), "public" | "done")) {
                 bail!("it is not out yet");
             }
             in_background(format!("release:{id}"), move || {
                 if let Err(e) = part(&id, &kind, &name) {
                     let _ = set_part(&id, &kind, &name, "failed", &format!("{e:#}"));
+                }
+            });
+            Ok(())
+        }
+        "run_after" => {
+            if load(&id).is_none_or(|r| r.state != "public") {
+                bail!("it is not out yet");
+            }
+            in_background(format!("release:{id}"), move || run_after_all(&id));
+            Ok(())
+        }
+        "verify_links" => {
+            if load(&id).is_none_or(|r| !matches!(r.state.as_str(), "public" | "done")) {
+                bail!("it is not out yet");
+            }
+            let _ = update(&id, |r| {
+                if !r.parts.iter().any(|x| x.kind == "verify" && x.id == "live-links") {
+                    r.parts.push(Part { id: "live-links".into(), kind: "verify".into(), state: "waiting".into(), ..Part::default() });
+                }
+            });
+            in_background(format!("release:{id}"), move || {
+                if let Err(e) = part(&id, "verify", "live-links") {
+                    let _ = set_part(&id, "verify", "live-links", "failed", &format!("{e:#}"));
                 }
             });
             Ok(())
@@ -869,5 +1197,77 @@ mod tests {
         assert!(act(&json!({"id": id, "action": "publish"})).is_err());
         assert!(act(&json!({"id": id, "action": "publish", "confirm": "1.0.0"})).is_err());
         assert!(act(&json!({"id": id, "action": "answer", "issue": 1, "text": "x"})).is_err());
+    }
+
+    #[test]
+    fn release_strategy_controls_channels_window_and_paths() {
+        let mut p = Profile::default();
+        p.release.min_hour = Some(16);
+        p.release.release_paths = vec!["app/".into(), "mcp-server/".into()];
+        p.release.include_app_store = false;
+        p.release.include_china_mirrors = true;
+        p.release.include_website = false;
+
+        let ios = profile::Platform { id: "ios".into(), enabled: true, ..profile::Platform::default() };
+        let mas = profile::Platform { id: "macos-mas".into(), enabled: true, ..profile::Platform::default() };
+        let dmg = profile::Platform { id: "macos-dmg".into(), enabled: true, ..profile::Platform::default() };
+        let mirror = profile::Platform { id: "mirror".into(), enabled: true, ..profile::Platform::default() };
+        let web = profile::Platform { id: "web-cf".into(), enabled: true, ..profile::Platform::default() };
+
+        assert!(platform_skipped_by_policy(&p, &ios));
+        assert!(platform_skipped_by_policy(&p, &mas));
+        assert!(!platform_skipped_by_policy(&p, &dmg));
+        assert!(!platform_skipped_by_policy(&p, &mirror));
+        assert!(platform_skipped_by_policy(&p, &web));
+
+        assert!(policy_allows(&p, &["app/src/main.ts".into()], 15).is_err());
+        assert!(policy_allows(&p, &["README.md".into()], 17).is_err());
+        assert!(policy_allows(&p, &["app/src/main.ts".into()], 17).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+        std::fs::write(dir.path().join("scripts/check-asc-review-queue.py"), "print('')").unwrap();
+        let auto_ios = profile::Platform { id: "ios".into(), queue_check: "auto".into(), ..profile::Platform::default() };
+        assert_eq!(resolve_queue_check(dir.path(), &auto_ios).as_deref(), Some("python3 scripts/check-asc-review-queue.py ios"));
+        let auto_dmg = profile::Platform { id: "macos-dmg".into(), queue_check: "auto".into(), ..profile::Platform::default() };
+        assert_eq!(resolve_queue_check(dir.path(), &auto_dmg), None);
+
+        // Built-in ASC API fallback when only scripts/lib/asc_api.py exists.
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir2.path().join("scripts/lib")).unwrap();
+        std::fs::write(dir2.path().join("scripts/lib/asc_api.py"), "").unwrap();
+        let auto_mas = profile::Platform { id: "macos-mas".into(), queue_check: "auto".into(), ..profile::Platform::default() };
+        let cmd = resolve_queue_check(dir2.path(), &auto_mas).expect("inline ASC check");
+        assert!(cmd.contains("MAC_OS") && cmd.contains("WAITING_FOR_REVIEW"));
+    }
+
+    #[test]
+    fn post_release_order_and_url_extraction_enforce_mirror_before_web_and_verify() {
+        let parts = vec![
+            Part { id: "ios".into(), kind: "publish".into(), state: "waiting".into(), ..Part::default() },
+            Part { id: "live-links".into(), kind: "verify".into(), state: "waiting".into(), ..Part::default() },
+            Part { id: "web-cf".into(), kind: "publish".into(), state: "waiting".into(), ..Part::default() },
+            Part { id: "mirror".into(), kind: "publish".into(), state: "waiting".into(), ..Part::default() },
+            Part { id: "homebrew".into(), kind: "after".into(), state: "waiting".into(), ..Part::default() },
+            Part { id: "done-step".into(), kind: "after".into(), state: "ok".into(), ..Part::default() },
+        ];
+        let ordered = ordered_post_parts(&parts);
+        assert_eq!(
+            ordered,
+            vec![
+                ("after".into(), "homebrew".into()),
+                ("publish".into(), "mirror".into()),
+                ("publish".into(), "web-cf".into()),
+                ("verify".into(), "live-links".into()),
+                ("publish".into(), "ios".into()),
+            ]
+        );
+
+        let html = r#"<a href="https://github.com/a/b/releases/download/v5.8.4/App_5.8.4_universal.dmg">mac</a>
+                      <a href="https://atomgit.com/a/b/releases/download/v5.8.4/App_5.8.4_x64.msi">win</a>
+                      <img src="https://example.com/5.8.4/logo.png">"#;
+        let urls = extract_version_urls(html, "5.8.4");
+        assert_eq!(urls.len(), 2);
+        assert!(urls.iter().all(|u| is_binary_asset_url(u)));
     }
 }

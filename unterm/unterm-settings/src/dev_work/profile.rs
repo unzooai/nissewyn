@@ -151,13 +151,39 @@ pub struct Release {
     pub tag_first: bool,
     /// Largest a package may be, in megabytes. Nought: no limit.
     pub most_mb: u64,
+    /// patch | minor | manual
+    pub bump_type: String,
+    /// Only cut a release when commits touched `release_paths` (if set).
+    pub require_new_commits: bool,
+    /// Earliest local hour (0..=23) to cut a release; None = any time.
+    pub min_hour: Option<u8>,
+    /// Repo relative paths that qualify for a new release (e.g. `app/`, `mcp-server/`).
+    pub release_paths: Vec<String>,
+    /// Whether to submit Apple stores (`ios`, `macos-mas`) during a release.
+    pub include_app_store: bool,
+    /// Whether to sync China mirrors (`mirror`) during a release.
+    pub include_china_mirrors: bool,
+    /// Whether to update the website (`web-cf`) after a release.
+    pub include_website: bool,
     /// Each on its own, and again on its own when it fails.
     pub after: Vec<Step>,
 }
 
 impl Default for Release {
     fn default() -> Self {
-        Self { tag: "v{version}".into(), tag_first: false, most_mb: 0, after: vec![] }
+        Self {
+            tag: "v{version}".into(),
+            tag_first: false,
+            most_mb: 0,
+            bump_type: "patch".into(),
+            require_new_commits: true,
+            min_hour: None,
+            release_paths: vec![],
+            include_app_store: false,
+            include_china_mirrors: false,
+            include_website: false,
+            after: vec![],
+        }
     }
 }
 
@@ -179,6 +205,12 @@ pub struct Growth {
     pub about: String,
     /// Folder of the shops' texts.
     pub store: String,
+    /// Relative path to an SEO/GEO topic queue JSON file (e.g. `web/seo-geo-queue.json`).
+    pub seo_queue: String,
+    /// Optional read-only analytics command (e.g. Cloudflare D1 query).
+    pub analytics_cmd: String,
+    /// Optional OG share image generator script (e.g. `node web/scripts/generate-og-images.mjs`).
+    pub og_script: String,
 }
 
 fn path(id: &str) -> Result<PathBuf> {
@@ -186,7 +218,26 @@ fn path(id: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn load(id: &str) -> Profile {
-    path(id).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).map_err(|e| log::warn!("dev work: the profile of {id} cannot be read: {e}")).ok()).unwrap_or_default()
+    path(id).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| read_saved(&t).map_err(|e| log::warn!("dev work: the profile of {id} cannot be read: {e}")).ok()).unwrap_or_default()
+}
+
+/// One saved before shops, mirrors and the website had switches of their own:
+/// what was switched on by itself then stays on.
+fn read_saved(text: &str) -> Result<Profile> {
+    let raw: Value = serde_json::from_str(text)?;
+    let mut p: Profile = serde_json::from_value(raw.clone())?;
+    let on = |ids: &[&str]| p.platforms.iter().any(|x| x.enabled && ids.contains(&x.id.as_str()));
+    let (shops, mirror, web) = (on(&["ios", "macos-mas"]), on(&["mirror"]), on(&["web-cf"]));
+    for (key, to, was) in [
+        ("include_app_store", &mut p.release.include_app_store, shops),
+        ("include_china_mirrors", &mut p.release.include_china_mirrors, mirror),
+        ("include_website", &mut p.release.include_website, web),
+    ] {
+        if raw["release"][key].is_null() {
+            *to = was;
+        }
+    }
+    Ok(p)
 }
 
 pub(super) fn save(id: &str, profile: &Profile) -> Result<()> {
@@ -242,6 +293,17 @@ fn check(p: &Profile) -> Result<()> {
     }
     if !p.release.tag.contains("{version}") {
         bail!("the tag needs {{version}} in it");
+    }
+    if !matches!(p.release.bump_type.as_str(), "" | "patch" | "minor" | "manual") {
+        bail!("invalid release bump_type: {}", p.release.bump_type);
+    }
+    if p.release.min_hour.is_some_and(|h| h > 23) {
+        bail!("release min_hour must be 0..=23");
+    }
+    for rp in &p.release.release_paths {
+        if !inside(rp) {
+            bail!("not a path of the project: {rp}");
+        }
     }
     if p.exempt.values().any(|why| why.trim().is_empty()) {
         bail!("say why a check does not count");
@@ -336,6 +398,35 @@ pub(super) fn detect(dir: &Path) -> Result<Found> {
             }
         }
     }
+    if test.is_empty() {
+        let pkg_files = named("package.json");
+        let sub = pkg_files
+            .iter()
+            .copied()
+            .find(|f| *f == "app/package.json")
+            .or_else(|| pkg_files.first().copied().filter(|f| pkg_files.len() == 1 && f.contains('/')));
+        if let Some(f) = sub {
+            if let Ok(package) = serde_json::from_str::<Value>(&read(dir, f)) {
+                let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
+                let has = |s: &str| package["scripts"][s].as_str().is_some_and(|t| !t.contains("no test specified"));
+                let with = if files.contains(&format!("{folder}/pnpm-lock.yaml").as_str()) {
+                    "pnpm"
+                } else if files.contains(&format!("{folder}/yarn.lock").as_str()) {
+                    "yarn"
+                } else {
+                    "npm"
+                };
+                if has("test") {
+                    test = format!("cd {folder} && {with} test");
+                }
+                for (script, name) in [("lint", "lint"), ("typecheck", "types"), ("type-check", "types")] {
+                    if has(script) {
+                        p.gates.push(Gate { name: name.into(), command: format!("cd {folder} && {with} run {script}"), required: false, ..Gate::default() });
+                    }
+                }
+            }
+        }
+    }
     for f in own.iter().filter(|f| f.ends_with("tauri.conf.json")) {
         kinds.insert("tauri");
         platforms.extend(["macos-dmg", "windows-msi", "linux-appimage", "linux-deb"]);
@@ -351,11 +442,15 @@ pub(super) fn detect(dir: &Path) -> Result<Found> {
         platforms.insert("ios");
         version(f, "pattern", r"MARKETING_VERSION = ([0-9][0-9A-Za-z.\-]*);");
     }
+    const ANDROID_VERSION: &str = r#"versionName\s*=?\s*"([0-9][0-9A-Za-z.\-]*)""#;
     for f in named("build.gradle").into_iter().chain(named("build.gradle.kts")) {
-        if read(dir, f).contains("versionName") {
+        let gradle = read(dir, f);
+        if gradle.contains("versionName") {
             kinds.insert("android");
             platforms.insert("android");
-            version(f, "pattern", r#"versionName\s*=?\s*"([^"]+)""#);
+            if regex::Regex::new(ANDROID_VERSION).is_ok_and(|r| r.is_match(&gradle)) {
+                version(f, "pattern", ANDROID_VERSION);
+            }
         }
     }
     for f in own.iter().filter(|f| f.ends_with(".wxs")) {
@@ -517,10 +612,8 @@ pub(super) fn look_again(id: &str, dir: &Path) -> Result<Found> {
     p.components = fresh.components;
     p.looked_at = fresh.looked_at;
     p.versions.retain(|v| dir.join(&v.file).is_file());
-    for v in fresh.versions {
-        if !p.versions.iter().any(|x| x.file == v.file && x.at == v.at) {
-            p.versions.push(v);
-        }
+    if p.versions.is_empty() {
+        p.versions = fresh.versions;
     }
     for platform in fresh.platforms {
         if !p.platforms.iter().any(|x| x.id == platform.id) {
@@ -678,6 +771,114 @@ pub(super) fn import(text: &str, profile: &mut Profile) -> Result<Value> {
             "windowsHost" | "winHost" | "verifyHost" if text.is_some() => {
                 not_used.push(format!("{key} (add the computer and the command to run on it under Other computers)"));
             }
+            "ownerLogin" if text.is_some() => {
+                project.insert("account".into(), value.clone());
+            }
+            "coAuthor" if text.is_some() => {
+                project.insert("author".into(), value.clone());
+            }
+            "rules" => {
+                if let Some(cmd) = value["localGateCommand"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    project.insert("test".into(), json!(cmd));
+                }
+                if value["rtlLogicalCssGuard"] == true {
+                    profile.i18n.rtl = true;
+                }
+            }
+            "triage" => {
+                if let Some(labels) = value["skipLabels"].as_array() {
+                    let joined: Vec<&str> = labels.iter().filter_map(Value::as_str).collect();
+                    if !joined.is_empty() {
+                        project.insert("skip_labels".into(), json!(joined.join(", ")));
+                    }
+                }
+                if let Some(h) = value["failureBackoffHours"].as_u64() {
+                    project.insert("backoff_hours".into(), json!(h));
+                }
+                if value["allowExternalPrAutoMerge"] == true {
+                    not_used.push("triage.allowExternalPrAutoMerge (merging is always yours here)".into());
+                }
+            }
+            "agy" => {
+                if let Some(sec) = value["issueTimeoutSec"].as_u64().filter(|s| *s >= 60) {
+                    project.insert("item_minutes".into(), json!((sec / 60).clamp(5, 24 * 60)));
+                }
+            }
+            "companionRepos" => {
+                for repo in value.as_array().into_iter().flatten() {
+                    let name = repo["name"].as_str().unwrap_or_default().trim();
+                    let note = repo["note"].as_str().unwrap_or_default().trim();
+                    if !name.is_empty() && !profile.companions.iter().any(|c| c.name == name) {
+                        profile.companions.push(Companion { name: name.into(), paths: vec![], what: note.into() });
+                    }
+                }
+            }
+            "windows" => {
+                if value["enabled"] == true {
+                    let required = value["offlinePolicy"].as_str() != Some("warn-and-continue");
+                    let cmds: Vec<&str> = value["commands"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let joined_cmd = cmds.join(" && ");
+                    let hosts: Vec<&str> = value["hosts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|h| verify::address_ok(h))
+                        .collect();
+                    let joined_hosts = hosts.join(", ");
+                    if !joined_hosts.is_empty() && !joined_cmd.is_empty() && !profile.hosts.iter().any(|h| h.ssh == joined_hosts) {
+                        profile.hosts.push(verify::Host {
+                            name: "Windows".into(),
+                            ssh: joined_hosts,
+                            os: "windows".into(),
+                            command: joined_cmd,
+                            required,
+                        });
+                    }
+                }
+            }
+            "growth" => {
+                for key_name in ["websiteUrl", "pluginsRegistryUrl"] {
+                    if let Some(link) = value["distribution"][key_name].as_str().map(str::trim).filter(|u| u.starts_with("https://")) {
+                        if !profile.growth.links.iter().any(|l| l == link) {
+                            profile.growth.links.push(link.into());
+                        }
+                    }
+                }
+                if let Some(og) = value["distribution"]["ogGeneratorScript"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    profile.growth.og_script = og.into();
+                }
+                if let Some(q) = value["geo"]["queueFile"].as_str().map(str::trim).filter(|s| inside(s)) {
+                    profile.growth.seo_queue = q.into();
+                }
+                if let Some(cmd) = value["geo"]["analyticsCommand"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    profile.growth.analytics_cmd = cmd.into();
+                }
+            }
+            "release" => {
+                if let Some(bt) = value["bumpType"].as_str().filter(|s| matches!(*s, "patch" | "minor" | "manual")) {
+                    profile.release.bump_type = bt.into();
+                }
+                if let Some(req) = value["requireNewCommits"].as_bool() {
+                    profile.release.require_new_commits = req;
+                }
+                if let Some(h) = value["minHour"].as_u64().filter(|h| *h <= 23) {
+                    profile.release.min_hour = Some(h as u8);
+                }
+                if let Some(paths) = value["releasePaths"].as_array() {
+                    profile.release.release_paths = paths.iter().filter_map(Value::as_str).filter(|s| inside(s)).map(str::to_string).collect();
+                }
+                if let Some(v) = value["includeAppStore"].as_bool() {
+                    profile.release.include_app_store = v;
+                }
+                if let Some(v) = value["includeChinaMirrors"].as_bool() {
+                    profile.release.include_china_mirrors = v;
+                }
+                if let Some(v) = value["includeWebsite"].as_bool() {
+                    profile.release.include_website = v;
+                }
+            }
+            "enabled" | "repoDir" | "repoSlug" | "unterm" => {}
             "$schema" | "_comment" => {}
             other => not_used.push(other.to_string()),
         }
@@ -730,6 +931,47 @@ mod tests {
     }
 
     #[test]
+    fn a_shop_that_was_on_before_there_was_a_switch_stays_on() {
+        let old = r#"{"platforms":[{"id":"ios","enabled":true}],"release":{"tag":"v{version}"}}"#;
+        let p = read_saved(old).unwrap();
+        assert!(p.release.include_app_store && !p.release.include_website);
+        let off = r#"{"platforms":[{"id":"ios","enabled":true}],"release":{"tag":"v{version}","include_app_store":false}}"#;
+        assert!(!read_saved(off).unwrap().release.include_app_store);
+    }
+
+    #[test]
+    fn subproject_and_edited_versions_are_respected() {
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let put = |name: &str, text: &str| {
+            let path = mine.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put("app/package.json", r#"{"name":"app","private":true,"version":"5.8.3","scripts":{"test":"bash scripts/run-tests.sh","lint":"eslint"}}"#);
+        put("app/pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+        put("web/package.json", r#"{"name":"web","private":true,"version":"0.1.0","scripts":{"dev":"vite"}}"#);
+        put("app/src-tauri/gen/android/app/build.gradle.kts", r#"versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")"#);
+        sh(&mine, &["add", "-A", "-f"]);
+
+        let found = detect(&mine).unwrap();
+        assert_eq!(found.test, "cd app && pnpm test");
+        assert!(found.profile.gates.iter().any(|g| g.command == "cd app && pnpm run lint"));
+        assert!(!found.profile.versions.iter().any(|v| v.file.ends_with("build.gradle.kts")));
+        assert!(found.profile.versions.iter().any(|v| v.file == "app/package.json"));
+        assert!(found.profile.versions.iter().any(|v| v.file == "web/package.json"));
+
+        // User trims versions down to just app/package.json; look_again must not re-add web/package.json.
+        look_again("p2", &mine).unwrap();
+        let mut set = load("p2");
+        set.versions.retain(|v| v.file == "app/package.json");
+        save("p2", &set).unwrap();
+        let again = look_again("p2", &mine).unwrap().profile;
+        assert_eq!(again.versions.len(), 1);
+        assert_eq!(again.versions[0].file, "app/package.json");
+    }
+
+    #[test]
     fn settings_that_reach_outside_or_hold_a_key_are_refused() {
         let version = |file: &str| Profile { versions: vec![Version { file: file.into(), how: "json".into(), at: "version".into() }], ..Profile::default() };
         assert!(check(&version("package.json")).is_ok());
@@ -753,5 +995,54 @@ mod tests {
         assert_eq!((project["tier"].as_str(), project["skip_labels"].as_str()), (Some("high"), Some("wontfix")));
         assert_eq!((p.i18n.targets.as_slice(), p.companions[0].name.as_str()), (&["de".to_string()][..], "site"));
         assert!(p.not_used.iter().any(|n| n.starts_with("allowExternalPrAutoMerge")) && p.not_used.contains(&"cooldownDays".to_string()));
+    }
+
+    #[test]
+    fn nested_agy_autopilot_solomd_config_imports_cleanly() {
+        let mut p = Profile::default();
+        let project = import(
+            r#"{
+                "name": "solomd",
+                "ownerLogin": "zhitongblog",
+                "baseBranch": "main",
+                "rules": {"localGateCommand": "cd app && npm run gate:fast", "rtlLogicalCssGuard": true},
+                "triage": {"skipLabels": ["wontfix", "blocked"], "failureBackoffHours": 4},
+                "agy": {"issueTimeoutSec": 1800},
+                "companionRepos": [{"name": "solomd-plugins", "note": "plugin registry"}],
+                "windows": {"enabled": true, "hosts": ["win11"], "offlinePolicy": "warn-and-continue", "commands": ["npm test"]},
+                "growth": {"distribution": {"websiteUrl": "https://solomd.app", "pluginsRegistryUrl": "https://plugins.solomd.app/registry.json"}}
+            }"#,
+            &mut p,
+        )
+        .unwrap();
+        assert_eq!(project["account"], "zhitongblog");
+        assert_eq!(project["test"], "cd app && npm run gate:fast");
+        assert_eq!(project["skip_labels"], "wontfix, blocked");
+        assert_eq!(project["backoff_hours"], 4);
+        assert_eq!(project["item_minutes"], 30);
+        assert!(p.i18n.rtl);
+        assert_eq!(p.companions.len(), 1);
+        assert_eq!(p.hosts.len(), 1);
+        assert_eq!(p.hosts[0].ssh, "win11");
+        assert!(!p.hosts[0].required);
+        assert_eq!(p.growth.links.len(), 2);
+    }
+
+    #[test]
+    fn release_policy_validates_and_imports_channels() {
+        let mut p = Profile::default();
+        import(
+            r#"{"release":{"bumpType":"minor","minHour":16,"releasePaths":["app/","mcp-server/"],"includeAppStore":true,"includeChinaMirrors":true,"includeWebsite":true}}"#,
+            &mut p,
+        )
+        .unwrap();
+        assert_eq!(p.release.bump_type, "minor");
+        assert_eq!(p.release.min_hour, Some(16));
+        assert_eq!(p.release.release_paths, vec!["app/", "mcp-server/"]);
+        assert!(p.release.include_app_store && p.release.include_china_mirrors && p.release.include_website);
+        assert!(check(&p).is_ok());
+
+        p.release.min_hour = Some(25);
+        assert!(check(&p).is_err());
     }
 }

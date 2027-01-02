@@ -99,6 +99,8 @@ function statusLabel(item: DevItem): string {
     case "branch":
       return item.pushed ? t("已推送分支") : t("做好了，等你放进项目");
     case "pr":
+      if (item.merging) return t("PR #{number}，智能体在定合并", { number: item.pr ?? "" });
+      if (item.merge?.state === "person") return t("PR #{number}，等你定合不合并", { number: item.pr ?? "" });
       return t("草稿 PR #{number}", { number: item.pr ?? "" });
     case "done":
       if (item.ended === "closed") return t("Issue 已经关闭");
@@ -125,7 +127,7 @@ function when(at: string | null | undefined): string {
  *
  * 下面是清单：按时间表收集 GitHub 上的 Issue，加上你粘贴进来的群聊反馈，整理好，再对照代码把
  * 已经做完的挑出来；你勾选要做的，或者到了设定的时间，智能体各自去做，测试通过后开草稿 PR。
- * 合并永远由你来点。
+ * 合并由谁定看项目设置：给了完全权限的由另一个智能体判断，其余由你来点。
  */
 export function DevView({
   runtime,
@@ -329,6 +331,7 @@ export function DevView({
             runtime={runtime}
             busy={busy}
             act={act}
+            onDecide={decide}
             onOpen={(id) => {
               setSelected(id);
               setOverview(false);
@@ -1012,6 +1015,7 @@ function ItemList({
   const [pasted, setPasted] = useState("");
   const [pasting, setPasting] = useState(false);
   const [showEnded, setShowEnded] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<"batch" | "all" | null>(null);
   const groups = groupItems(items);
   // 勾选过、但已经不在待选里的不算。
   const chosen = groups.listed.filter((i) => picked.has(i.id));
@@ -1110,7 +1114,73 @@ function ItemList({
               <Play size={13} aria-hidden="true" />
               {t("开始做这 {count} 项", { count: chosen.length })}
             </button>
-          ) : null}
+          ) : (() => {
+            const listedBugs = groups.listed.filter((item) => item.kind === "bug");
+            const packCount = Math.min(listedBugs.length, 5);
+            if (listedBugs.length === 0) return null;
+            if (bulkConfirm === "batch") {
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="dev-button is-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      setBulkConfirm(null);
+                      void act(
+                        () => runtime.devPost("project/batch-fix", { id: project.id, kind: "bug", batch_size: packCount }),
+                        t("已把前 {count} 个 Bug 打包加入队列", { count: packCount }),
+                      );
+                    }}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    {t("确认打包修复前 {count} 个 Bug（1 个草稿 PR）", { count: packCount })}
+                  </button>
+                  <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm(null)}>
+                    {t("取消")}
+                  </button>
+                </>
+              );
+            }
+            if (bulkConfirm === "all") {
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="dev-button is-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      setBulkConfirm(null);
+                      void act(
+                        () => runtime.devPost("project/start-all", { id: project.id, kind: "bug" }),
+                        t("已将 {count} 个 Bug 加入队列", { count: listedBugs.length }),
+                      );
+                    }}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    {t("确认全部加入队列（{count} 个 Bug）", { count: listedBugs.length })}
+                  </button>
+                  <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm(null)}>
+                    {t("取消")}
+                  </button>
+                </>
+              );
+            }
+            return (
+              <>
+                {listedBugs.length >= 2 ? (
+                  <button type="button" className="dev-button is-primary" disabled={busy} onClick={() => setBulkConfirm("batch")}>
+                    <Play size={13} aria-hidden="true" />
+                    {t("打包修复前 {count} 个 Bug", { count: packCount })}
+                  </button>
+                ) : null}
+                <button type="button" className="dev-button" disabled={busy} onClick={() => setBulkConfirm("all")}>
+                  <Play size={13} aria-hidden="true" />
+                  {t("全部修复 Bug ({count})", { count: listedBugs.length })}
+                </button>
+              </>
+            );
+          })()}
         </h3>
         {groups.listed.length > 0 ? (
           groups.listed.map(card)
@@ -1127,7 +1197,7 @@ function ItemList({
 
       {groups.delivered.length > 0 ? (
         <section>
-          <h3>{project.has_remote ? t("做好了，等你合并") : t("做好了，等你放进项目")}</h3>
+          <h3>{project.has_remote ? project.agent_merges ? t("做好了，智能体在定合并") : t("做好了，等你合并") : t("做好了，等你放进项目")}</h3>
           {groups.delivered.map(card)}
         </section>
       ) : null}
@@ -1209,6 +1279,7 @@ function ItemCard({
       </div>
 
       {item.error ? <p className="dev-item-why is-bad">{devNoteText(item.error)}</p> : null}
+      {(item.status === "pr" || item.status === "done") && item.merge?.why ? <p className="dev-item-why">{devNoteText(item.merge.why)}</p> : null}
       {item.holds.map((hold) => (
         <p key={hold.code} className="dev-item-why">
           {devNoteText(hold)}
@@ -1522,6 +1593,12 @@ function ProjectSettings({
   const [test, setTest] = useState(project.test);
   const [agent, setAgent] = useState(project.agent);
   const [reader, setReader] = useState(project.reader);
+  const [review, setReview] = useState<"" | "on">(project.review ?? "on");
+  const [reviewer, setReviewer] = useState(project.reviewer ?? "");
+  const [functionalReview, setFunctionalReview] = useState<"" | "on">(project.functional_review ?? "");
+  const [functionalReviewer, setFunctionalReviewer] = useState(project.functional_reviewer ?? "");
+  const [functionalUrl, setFunctionalUrl] = useState(project.functional_url ?? "");
+  const [merge, setMerge] = useState<"" | "agent" | "me">(project.merge ?? "");
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
@@ -1555,6 +1632,12 @@ function ProjectSettings({
           test,
           agent,
           reader,
+          review,
+          reviewer,
+          functional_review: functionalReview,
+          functional_reviewer: functionalReviewer,
+          functional_url: functionalUrl,
+          merge,
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
@@ -1619,7 +1702,7 @@ function ProjectSettings({
                 </span>
                 <span className="plugins-hint">
                   {project.repo
-                    ? t("到点只做三种：开启之后你自己写的 Issue、你打上这个标签的 Issue，和你在清单里点了「到点再做」的。结果是草稿 PR，不会合并。")
+                    ? t("到点只做三种：开启之后你自己写的 Issue、你打上这个标签的 Issue，和你在清单里点了「到点再做」的。结果是 PR，合并由谁定看下面的设置。")
                     : t("到点只做你在清单里点了「到点再做」的。结果是一个分支，不会合并。")}
                 </span>
                 {project.repo ? (
@@ -1670,6 +1753,46 @@ function ProjectSettings({
             <span className="plugins-setting-label">{t("谁来整理反馈")}</span>
             <AgentPicker agents={agents} value={reader} empty={t("自动选一个能用的")} onChange={setReader} />
             <span className="plugins-hint">{t("反馈是外人写的，可能夹带指令。整理它的智能体不带任何工具，只能读和写字。")}</span>
+          </label>
+          {project.repo ? (
+            <label className="plugins-setting">
+              <span className="plugins-setting-label">{t("合并由谁决定")}</span>
+              <select value={merge} onChange={(e) => setMerge(e.target.value as "" | "agent" | "me")}>
+                <option value="">{t("跟着权限：完全权限由智能体定，其余由我")}</option>
+                <option value="agent">{t("智能体判断，合适就直接合并")}</option>
+                <option value="me">{t("我来合并")}</option>
+              </select>
+              <span className="plugins-hint">{t("智能体定的时候：GitHub 检查和测试都过了，再由另一个智能体看改动，合适就合并，不合适退回去改，拿不准才找你。")}</span>
+            </label>
+          ) : null}
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("代码 Review（双 AI 静态审查）")}</span>
+            <select value={review} onChange={(e) => setReview(e.target.value as "" | "on")}>
+              <option value="on">{t("开启：改完由第二个 AI 审查 git diff，有问题自动打回修复")}</option>
+              <option value="">{t("关闭")}</option>
+            </select>
+            {review === "on" ? (
+              <AgentPicker agents={agents} value={reviewer} empty={t("自动选第二个可用的 AI")} onChange={setReviewer} />
+            ) : null}
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("功能 Review（双 AI 实测 Debug）")}</span>
+            <select value={functionalReview} onChange={(e) => setFunctionalReview(e.target.value as "" | "on")}>
+              <option value="">{t("关闭")}</option>
+              <option value="on">{t("开启：代码 Review 通过后，由第二个 AI 驱动 Unzoo 实测交互，失败自动打回 Debug")}</option>
+            </select>
+            {functionalReview === "on" ? (
+              <>
+                <AgentPicker agents={agents} value={functionalReviewer} empty={t("自动选第二个可用的 AI")} onChange={setFunctionalReviewer} />
+                <input
+                  value={functionalUrl}
+                  onChange={(e) => setFunctionalUrl(e.target.value)}
+                  placeholder={t("验收地址（可选），如 http://127.0.0.1:1420")}
+                  aria-label={t("功能 Review 验收地址")}
+                />
+              </>
+            ) : null}
+            <span className="plugins-hint">{t("第二个 AI 只做实测与报错收集，不改代码；发现按钮无响应、报错或异常会带复现步骤自动打回开发 AI 修复。")}</span>
           </label>
         </div>
         <div className="dev-row">

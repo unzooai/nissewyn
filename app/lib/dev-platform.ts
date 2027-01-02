@@ -41,7 +41,7 @@ export type DevCheck = {
 
 export type DevHealth = { at: string; checks: DevCheck[]; error?: string } | null;
 
-export type DevPart = { id: string; kind: "package" | "sums" | "publish" | "after"; state: "waiting" | "running" | "ok" | "failed" | "skipped"; detail: string; tries: number };
+export type DevPart = { id: string; kind: "package" | "sums" | "publish" | "after" | "verify"; state: "waiting" | "running" | "ok" | "failed" | "skipped"; detail: string; tries: number };
 
 export type DevRelease = {
   version: string;
@@ -100,9 +100,37 @@ export type DevPullReview = { state: "running" | "done" | "failed"; at: string; 
 
 export type DevAgent = { id: string; usable: boolean; resting: boolean; allowed: boolean };
 
-export type DevWorker = { power_only: boolean; idle_minutes: number; paused_until: string | null; digest_at: string; disk_gb: number; from?: string; until?: string };
+export type DevWorker = {
+  power_only: boolean;
+  idle_minutes: number;
+  paused_until: string | null;
+  digest_at: string;
+  disk_gb: number;
+  from?: string;
+  until?: string;
+  daily_round_enabled?: boolean;
+  daily_round_at?: string;
+  daily_round_last?: string;
+  daily_round_batch?: number;
+  daily_exclude?: string[];
+  last_round_at?: string;
+};
 
 export type DevPlatform = { id: string; enabled: boolean; paused: boolean; build: string; workflow: string; files: string[]; secrets: string[]; publish: string; checksum: boolean; queue_check: string };
+
+export type DevReleasePolicy = {
+  tag: string;
+  tag_first: boolean;
+  most_mb: number;
+  bump_type?: "" | "patch" | "minor" | "manual";
+  require_new_commits?: boolean;
+  min_hour?: number | null;
+  release_paths?: string[];
+  include_app_store?: boolean;
+  include_china_mirrors?: boolean;
+  include_website?: boolean;
+  after: { name: string; command: string }[];
+};
 
 /** 页面只改认得的几样，其余原样交回去。 */
 export type DevProfile = Record<string, unknown> & {
@@ -110,6 +138,7 @@ export type DevProfile = Record<string, unknown> & {
   components: { name: string; path: string; kind: string }[];
   versions: { file: string }[];
   platforms: DevPlatform[];
+  release?: DevReleasePolicy;
   i18n: { source: string; targets: string[]; missing: string };
   /** 除了界面还要给出的接口：mcp / cli / api。默认都不要。 */
   ways_in: string[];
@@ -286,6 +315,7 @@ export function devNeedText(what: string | undefined, count?: number | null): st
 
 export function partName(part: Pick<DevPart, "id" | "kind">): string {
   if (part.kind === "sums") return t("校验和");
+  if (part.kind === "verify") return t("线上链接与校验和验收：{name}", { name: part.id });
   if (part.kind === "publish") return t("送到商店或仓库：{name}", { name: part.id });
   if (part.kind === "after") return part.id;
   return t("安装包：{name}", { name: part.id });

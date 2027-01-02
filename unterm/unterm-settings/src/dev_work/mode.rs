@@ -1,6 +1,6 @@
 //! How far work goes by itself before the person is asked. This says when to
-//! stop, never what is allowed: approvals, secrets, budgets, merging and
-//! releases are the person's in every mode.
+//! stop, never what is allowed: approvals, secrets, budgets and releases are
+//! the person's in every mode. Who decides about merging: see [`merge`].
 
 use super::*;
 
