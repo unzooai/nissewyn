@@ -1251,6 +1251,17 @@ function ItemList({
   );
 }
 
+/** 收起来的一段，点开才画里面的东西。 */
+function Fold({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="dev-fold" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{label}</summary>
+      {open ? children : null}
+    </details>
+  );
+}
+
 function ItemCard({
   item,
   scheduled,
@@ -1298,107 +1309,10 @@ function ItemCard({
     });
   }
 
-  return (
-    <article className={`dev-item is-${item.status}`}>
-      <div className="dev-item-head">
-        {picked !== undefined ? (
-          <input type="checkbox" checked={picked} onChange={(e) => onPick(e.target.checked)} aria-label={t("选中 {title}", { title: item.title })} />
-        ) : null}
-        <button type="button" className="dev-item-title" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className={`dev-kind is-${item.kind}`}>{kindLabel(item.kind)}</span>
-          {item.urgent ? <span className="dev-kind is-urgent">{t("紧急")}</span> : null}
-          {scheduled && item.ready && item.status === "listed" ? <span className="dev-kind is-request">{t("到点开工")}</span> : null}
-          <strong>{item.title}</strong>
-        </button>
-        <span className="dev-item-status">{statusLabel(item)}</span>
-      </div>
-
-      {item.error ? <p className="dev-item-why is-bad">{devNoteText(item.error)}</p> : null}
-      {(item.status === "pr" || item.status === "done") && item.merge?.why ? <p className="dev-item-why">{devNoteText(item.merge.why)}</p> : null}
-      {item.holds.map((hold) => (
-        <p key={hold.code} className="dev-item-why">
-          {devNoteText(hold)}
-        </p>
-      ))}
-
-      {toDecide && (toDecide.tried || toDecide.on || toDecide.decide) ? (
-        <dl className="dev-decide">
-          {toDecide.tried ? (
-            <div>
-              <dt>{t("试过")}</dt>
-              <dd>{toDecide.tried}</dd>
-            </div>
-          ) : null}
-          {toDecide.on ? (
-            <div>
-              <dt>{t("卡在")}</dt>
-              <dd>{toDecide.on}</dd>
-            </div>
-          ) : null}
-          {toDecide.decide ? (
-            <div className="is-ask">
-              <dt>{t("要你定")}</dt>
-              <dd>{toDecide.decide}</dd>
-            </div>
-          ) : null}
-        </dl>
-      ) : null}
-
-      {/* 测试没过、停下来等人的，直接看到出错的地方。 */}
-      {failedTest ? <LogView text={item.test_output} label={t("测试输出")} /> : null}
-
-      <LiveWork item={item} runtime={runtime} onOpenTerminal={openTerminal} />
-
-      {item.more ? <p className="dev-item-why">{t("你插的话，它做完这一轮就看：{words}", { words: item.more })}</p> : null}
-
-      {(item.warns ?? []).map((warn, i) => (
-        <p key={`${warn.code}${i}`} className="plugins-hint">
-          {devNoteText(warn)}
-        </p>
-      ))}
-
-      {(item.status === "held" && item.goal?.look?.state === "choose") || (open && item.goal?.look?.state === "chosen") ? <Looks item={item} runtime={runtime} busy={busy} act={act} /> : null}
-      {open || item.goal?.state === "proposed" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} /> : null}
-
-      {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
-      {answered ? <MarkdownView className="dev-answer" text={item.reply} /> : null}
-
-      {open && !editing ? (
-        <div className="dev-item-body">
-          <p className="dev-brief">{item.brief || t("没有说明")}</p>
-          {picked !== undefined ? <p className="plugins-hint">{t("标题和说明会写进 PR，仓库公开的话谁都能看到。")}</p> : null}
-          {item.reply && !answered ? (
-            <details>
-              <summary>{t("智能体说")}</summary>
-              <p className="dev-brief">{item.reply}</p>
-            </details>
-          ) : null}
-          {item.test_output && !failedTest ? (
-            <details>
-              <summary>{item.test === "passed" ? t("测试通过了") : t("测试没通过")}</summary>
-              <LogView text={item.test_output} label={t("测试输出")} />
-            </details>
-          ) : null}
-          <ItemEvidence item={item} runtime={runtime} />
-          {item.sources.length === 0 ? <p className="plugins-hint">{t("你直接说的")}</p> : null}
-          <details hidden={item.sources.length === 0}>
-            <summary>{t("来自 {count} 条反馈", { count: item.sources.length })}</summary>
-            {item.sources.map((source) => (
-              <div key={source.key} className="dev-source">
-                {source.url.startsWith("https://") ? (
-                  <a href={source.url} target="_blank" rel="noreferrer">
-                    #{source.key.replace("issue-", "")}
-                  </a>
-                ) : (
-                  <span>{t("粘贴的反馈")}</span>
-                )}
-                <p>{source.text}</p>
-              </div>
-            ))}
-          </details>
-        </div>
-      ) : null}
-
+  // 做什么的按钮和它打开的东西。点开看细节时排在细节前面，不用翻到底去找；
+  // 还在等人看计划、挑设计稿、读回答的，先看内容，按钮在后面。
+  const controls = (
+    <>
       {editing ? (
         <form
           className="dev-item-body"
@@ -1557,6 +1471,127 @@ function ItemCard({
           ) : null}
         </div>
       ) : null}
+    </>
+  );
+  const readFirst = answered || item.goal?.state === "proposed" || item.goal?.look?.state === "choose";
+  const controlsFirst = open && !readFirst;
+  const stepsDone = item.goal?.state === "done" && item.goal.steps.length > 0;
+
+  return (
+    <article className={`dev-item is-${item.status}`}>
+      <div className="dev-item-head">
+        {picked !== undefined ? (
+          <input type="checkbox" checked={picked} onChange={(e) => onPick(e.target.checked)} aria-label={t("选中 {title}", { title: item.title })} />
+        ) : null}
+        <button type="button" className="dev-item-title" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className={`dev-kind is-${item.kind}`}>{kindLabel(item.kind)}</span>
+          {item.urgent ? <span className="dev-kind is-urgent">{t("紧急")}</span> : null}
+          {scheduled && item.ready && item.status === "listed" ? <span className="dev-kind is-request">{t("到点开工")}</span> : null}
+          <strong>{item.title}</strong>
+        </button>
+        <span className="dev-item-status">{statusLabel(item)}</span>
+      </div>
+
+      {item.error ? <p className="dev-item-why is-bad">{devNoteText(item.error)}</p> : null}
+      {(item.status === "pr" || item.status === "done") && item.merge?.why ? <p className="dev-item-why">{devNoteText(item.merge.why)}</p> : null}
+      {item.holds.map((hold) => (
+        <p key={hold.code} className="dev-item-why">
+          {devNoteText(hold)}
+        </p>
+      ))}
+
+      {toDecide && (toDecide.tried || toDecide.on || toDecide.decide) ? (
+        <dl className="dev-decide">
+          {toDecide.tried ? (
+            <div>
+              <dt>{t("试过")}</dt>
+              <dd>{toDecide.tried}</dd>
+            </div>
+          ) : null}
+          {toDecide.on ? (
+            <div>
+              <dt>{t("卡在")}</dt>
+              <dd>{toDecide.on}</dd>
+            </div>
+          ) : null}
+          {toDecide.decide ? (
+            <div className="is-ask">
+              <dt>{t("要你定")}</dt>
+              <dd>{toDecide.decide}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
+
+      {/* 测试没过、停下来等人的，直接看到出错的地方。 */}
+      {failedTest ? <LogView text={item.test_output} label={t("测试输出")} /> : null}
+
+      <LiveWork item={item} runtime={runtime} onOpenTerminal={openTerminal} />
+
+      {item.more ? <p className="dev-item-why">{t("你插的话，它做完这一轮就看：{words}", { words: item.more })}</p> : null}
+
+      {(item.warns ?? []).map((warn, i) => (
+        <p key={`${warn.code}${i}`} className="plugins-hint">
+          {devNoteText(warn)}
+        </p>
+      ))}
+
+      {controlsFirst ? controls : null}
+
+      {item.status === "held" && item.goal?.look?.state === "choose" ? <Looks item={item} runtime={runtime} busy={busy} act={act} /> : null}
+      {open && item.goal?.look?.state === "chosen" ? (
+        <Fold label={t("选中的设计稿")}>
+          <Looks item={item} runtime={runtime} busy={busy} act={act} />
+        </Fold>
+      ) : null}
+      {open && stepsDone ? (
+        <Fold label={t("做了哪 {count} 步", { count: item.goal?.steps.length ?? 0 })}>
+          <GoalSteps item={item} runtime={runtime} busy={busy} act={act} />
+        </Fold>
+      ) : open || item.goal?.state === "proposed" ? (
+        <GoalSteps item={item} runtime={runtime} busy={busy} act={act} />
+      ) : null}
+
+      {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
+      {answered ? <MarkdownView className="dev-answer" text={item.reply} /> : null}
+
+      {open && !editing ? (
+        <div className="dev-item-body">
+          <p className="dev-brief">{item.brief || t("没有说明")}</p>
+          {picked !== undefined ? <p className="plugins-hint">{t("标题和说明会写进 PR，仓库公开的话谁都能看到。")}</p> : null}
+          {item.reply && !answered ? (
+            <details>
+              <summary>{t("智能体说")}</summary>
+              <p className="dev-brief">{item.reply}</p>
+            </details>
+          ) : null}
+          {item.test_output && !failedTest ? (
+            <details>
+              <summary>{item.test === "passed" ? t("测试通过了") : t("测试没通过")}</summary>
+              <LogView text={item.test_output} label={t("测试输出")} />
+            </details>
+          ) : null}
+          <ItemEvidence item={item} runtime={runtime} />
+          {item.sources.length === 0 ? <p className="plugins-hint">{t("你直接说的")}</p> : null}
+          <details hidden={item.sources.length === 0}>
+            <summary>{t("来自 {count} 条反馈", { count: item.sources.length })}</summary>
+            {item.sources.map((source) => (
+              <div key={source.key} className="dev-source">
+                {source.url.startsWith("https://") ? (
+                  <a href={source.url} target="_blank" rel="noreferrer">
+                    #{source.key.replace("issue-", "")}
+                  </a>
+                ) : (
+                  <span>{t("粘贴的反馈")}</span>
+                )}
+                <p>{source.text}</p>
+              </div>
+            ))}
+          </details>
+        </div>
+      ) : null}
+
+      {controlsFirst ? null : controls}
     </article>
   );
 }

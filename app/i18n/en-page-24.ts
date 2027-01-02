@@ -262,6 +262,8 @@ export const enPage24: Record<string, string> = {
   "这份设计稿已经不在了": "This drawing is no longer there",
   "设计稿": "Design drawings",
   "选中的": "Chosen",
+  "选中的设计稿": "The chosen drawing",
+  "做了哪 {count} 步": "The {count} steps it did",
   "就照这张做，开始了": "It will be built like this one. Work has begun",
   "就用 {name}，开始做": "Use {name} and start",
   "放大看": "See it large",
