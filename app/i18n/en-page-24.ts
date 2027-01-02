@@ -194,6 +194,7 @@ export const enPage24: Record<string, string> = {
   "一键跑完剩余发布步骤": "Run all remaining release steps",
   "正在验收线上下载链接与校验和": "Verifying live download links and checksums",
   "验收线上下载链接": "Verify live download links",
+  "已移出构建缓存 {freed}（清理副本 {removed} 个），后台正在释放磁盘空间，稍后自动恢复。": "Staged {freed} of build cache for removal ({removed} worktrees removed); freeing disk space in the background.",
   "已清理构建缓存释放 {freed}（清理副本 {removed} 个），当前磁盘剩余 {free} GB。": "Cleared build cache and freed {freed} ({removed} worktrees removed); {free} GB free now.",
   "已释放磁盘空间": "Disk space freed",
   "一键自救与恢复": "Quick recovery",

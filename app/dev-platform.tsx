@@ -771,14 +771,24 @@ export function Overview({
   const needsRescue = board.waits === "disk" || board.waits === "paused" || overBudget;
   const reclaimNow = () =>
     void act(async () => {
-      const res = (await runtime.devPost("clean", { cache: true })) as { removed?: number; freed_bytes?: number; free_gb?: number | null };
+      const res = (await runtime.devPost("clean", { cache: true })) as {
+        removed?: number;
+        freed_bytes?: number;
+        free_gb?: number | null;
+        reclaiming?: boolean;
+      };
       const freed = sizeText(res?.freed_bytes ?? 0);
       setReclaimNotice(
-        t("已清理构建缓存释放 {freed}（清理副本 {removed} 个），当前磁盘剩余 {free} GB。", {
-          freed,
-          removed: res?.removed ?? 0,
-          free: res?.free_gb ?? "?",
-        }),
+        res?.reclaiming
+          ? t("已移出构建缓存 {freed}（清理副本 {removed} 个），后台正在释放磁盘空间，稍后自动恢复。", {
+              freed,
+              removed: res?.removed ?? 0,
+            })
+          : t("已清理构建缓存释放 {freed}（清理副本 {removed} 个），当前磁盘剩余 {free} GB。", {
+              freed,
+              removed: res?.removed ?? 0,
+              free: res?.free_gb ?? "?",
+            }),
       );
       await measure();
     }, t("已释放磁盘空间"));
