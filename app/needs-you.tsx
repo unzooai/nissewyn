@@ -37,7 +37,7 @@ type Props = {
   runtime: Pick<RuntimeTaskPort, "answerHandover" | "settleInbox" | "activateTab">;
   onOpenTask: (taskId: string) => void;
   /** 到软件开发里的那个项目；health：直接看它的体检。 */
-  onOpenDev: (project: string | null, health: boolean) => void;
+  onOpenDev: (project: string | null, tab: "health" | "plan" | null) => void;
   onDone: () => Promise<void>;
 };
 
@@ -55,7 +55,7 @@ export function NeedsYou({ needs, runtime, onOpenTask, onOpenDev, onDone }: Prop
             <p>{[item.view.project, item.view.title].filter(Boolean).join(" · ")}</p>
             {item.view.ask ? <p className="needs-you-text">{item.view.ask}</p> : null}
             <footer>
-              <button type="button" className="primary" onClick={() => onOpenDev(item.source.project ?? null, item.source.what === "health")}>
+              <button type="button" className="primary" onClick={() => onOpenDev(item.source.project ?? null, item.source.what === "health" ? "health" : item.source.what === "direction" || item.source.what === "ideas" ? "plan" : null)}>
                 {t("去软件开发看")}
               </button>
             </footer>

@@ -122,7 +122,8 @@ export function GoalSteps({ item, runtime, busy, act, simple = false }: Common &
   const goal = item.goal;
   const [steps, setSteps] = useState<string[] | null>(null);
   if (!goal || goal.steps.length === 0) return null;
-  const asking = goal.state === "proposed" && item.status === "held";
+  // 等挑设计稿的，挑中就是同意，不再问一次。
+  const asking = goal.state === "proposed" && item.status === "held" && goal.look?.state !== "making" && goal.look?.state !== "choose";
   const commands = new Set([...goal.steps.map((step) => step.check), goal.test ?? ""].filter(Boolean)).size;
   // 从零做的：每步只说做成什么样；怎么做、跑什么命令，点开看。
   const folded = simple && !steps;

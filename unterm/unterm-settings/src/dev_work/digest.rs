@@ -52,7 +52,7 @@ pub(super) fn render(book: &Book, day: &str) -> String {
             .unwrap_or_else(|| pid.to_string())
     };
 
-    let waiting: Vec<&Item> = book.items.iter().filter(|i| i.status == "held").collect();
+    let waiting: Vec<&Item> = book.items.iter().filter(|i| i.status == "held" && !design::drawing(i)).collect();
     if !waiting.is_empty() {
         out.push_str(if zh { "## 需要你点一下（等你拍板）\n\n" } else { "## Waiting for Your Decision\n\n" });
         for i in &waiting {

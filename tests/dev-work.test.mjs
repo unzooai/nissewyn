@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devNeedText, hasNewer, linkText, onlineStage, waitsText } from "../.test-build/dev-platform.mjs";
+import { bornFrom, devNeedText, hasNewer, linkText, onlineStage, waitsText } from "../.test-build/dev-platform.mjs";
 import { checkText, currentTalk, decision, devErrorText, devNoteText, diaryText, didText, findingText, groupFindings, groupItems, itemActions, lasted, logLines, makingOf, makingPart, modeOf, needsYou, nowText, onlyBad, whatIsWrong, willRetry } from "../.test-build/dev-work.mjs";
 
 const item = (id, status, more = {}) => ({ id, status, updated_at: id, urgent: false, worktree: "", holds: [], ...more });
@@ -229,4 +229,25 @@ test("交给智能体定合并的：它在定就不打扰人，拿不准才算�
   const groups = groupItems([pr("waiting"), pr("person"), pr("")]);
   assert.deepEqual(groups.attention.map((i) => i.id), ["person"]);
   assert.deepEqual(groups.delivered.map((i) => i.id).sort(), ["", "waiting"]);
+});
+
+test("设计稿：在画的不打扰人，画好等你挑，挑中就是同意", () => {
+  const at = (state, more = {}) => ({ id: state, status: "held", waiting: false, not_before: "", goes_on: false, updated_at: "", holds: [{ code: state === "making" ? "draw" : "choose", detail: "" }], goal: { fresh: true, state: "proposed", steps: [], look: { state, kind: "", shown: [], chosen: 0, tries: 0 } }, ...more });
+  assert.equal(needsYou(at("making")), false);
+  assert.equal(needsYou(at("choose")), true);
+  const groups = groupItems([at("making"), at("choose")]);
+  assert.deepEqual(groups.active.map((i) => i.id), ["making"], "在画的列在「正在做」，不会不见");
+  assert.deepEqual(groups.attention.map((i) => i.id), ["choose"]);
+  assert.equal(makingOf([at("making")]).stage, "drawing");
+  assert.equal(makingOf([at("choose")]).stage, "choose");
+  assert.deepEqual(itemActions(at("choose"), true), ["dismiss"], "挑图的按钮在设计稿那里，不能直接推送");
+  assert.notEqual(devErrorText("already_drawing"), "already_drawing");
+});
+
+test("规划里的依据说成人话，认不出来的不编", () => {
+  assert.equal(bornFrom(["issue-5", "issue-7", "owner-1"]), "what you said, Issue #5 #7");
+  assert.equal(bornFrom([]), "Nothing found to base it on");
+  assert.ok(!/paste|a1b2/.test(bornFrom(["paste-x", "a1b2", "others", "code"])));
+  const needs = ["direction", "ideas", "look", "plan", "held"].map((what) => devNeedText(what, 2));
+  assert.equal(new Set(needs).size, 5, "各说各的");
 });

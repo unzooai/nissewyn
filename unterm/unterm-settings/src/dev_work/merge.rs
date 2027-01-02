@@ -6,7 +6,6 @@
 //! it cannot be sure of waits for the person. Merged is exactly the commit
 //! that was looked at, or nothing.
 
-use std::time::Duration;
 
 use super::who::Role;
 use super::*;

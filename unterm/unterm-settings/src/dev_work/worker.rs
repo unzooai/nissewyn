@@ -570,7 +570,7 @@ pub(super) fn digest(book: &Book) -> Value {
         "done": count(&["done"]),
         "pulls": count(&["pr", "branch"]),
         // However long ago: it waits until the person has looked.
-        "held": book.items.iter().filter(|i| i.status == "held").filter(waits).count(),
+        "held": book.items.iter().filter(|i| i.status == "held" && !design::drawing(i)).filter(waits).count(),
         "failed": book.items.iter().filter(lately).filter(|i| i.status == "failed").filter(waits).count(),
         "tokens": ledger::view(None)["today"],
     })

@@ -467,7 +467,7 @@ fn fit(waiting: Vec<(String, Vec<Said>)>, most: usize) -> (String, Vec<(String, 
 /// What others wrote since the last time, from GitHub and from feeds, and how
 /// far each source was read with it. Pages that need a browser are left out
 /// and said.
-fn heard(project: &Project, watch: &[String], read_to: &std::collections::BTreeMap<String, String>) -> (String, Vec<(String, String)>, Vec<String>) {
+pub(super) fn heard(project: &Project, watch: &[String], read_to: &std::collections::BTreeMap<String, String>) -> (String, Vec<(String, String)>, Vec<String>) {
     let (mut waiting, mut upto, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for source in watch.iter().take(20) {
         let since = read_to.get(source).cloned().unwrap_or_default();

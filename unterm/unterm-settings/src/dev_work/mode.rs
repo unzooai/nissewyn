@@ -23,7 +23,7 @@ pub(super) fn of(project: &Project, item: &Item) -> Mode {
         "step" => Mode::Step,
         "usual" => Mode::Usual,
         // Whoever has something made from nothing wants to see it done.
-        _ if item.goal.as_ref().is_some_and(|g| g.fresh) => Mode::Go,
+        _ if item.goal.as_ref().is_some_and(|g| g.fresh || !g.planned.is_empty() || !g.look.kind.is_empty()) => Mode::Go,
         _ => Mode::Usual,
     }
 }

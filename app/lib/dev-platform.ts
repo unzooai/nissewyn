@@ -23,7 +23,70 @@ export type DevGoal = {
   left?: DevProblem[];
   /** 正在做的是最后补的那一步：改前面留下的。 */
   sweeping?: boolean;
+  /** 来自产品规划的哪一条。 */
+  planned?: string;
+  look?: DevLook;
 };
+
+/** 先画给人看再做：making 在画，choose 等人挑，chosen 选好了。kind 是主动要求重做的：ui 或 logo。 */
+export type DevLook = { state: "" | "making" | "choose" | "chosen"; kind: "" | "ui" | "logo"; shown: { title: string; why: string }[]; chosen: number; tries: number };
+
+export type DevIdea = {
+  id: string;
+  title: string;
+  what: string;
+  why: string;
+  from: string[];
+  expect: string;
+  size: string;
+  state: "" | "ask" | "going" | "no";
+  item: string;
+  status: string;
+};
+
+/** 产品规划：方向由人定，其余是智能体每周想的。 */
+export type DevProduct = {
+  direction: string;
+  agreed: boolean;
+  plan: { at: string; summary: string; next: DevIdea[]; not: { title: string; why: string }[] } | null;
+  bets: { title: string; item: string; result: string; why: string; status: string }[];
+  words: { at: string; text: string }[];
+  style: string;
+  error: string;
+  begins: boolean;
+  weekly: boolean;
+  weighing: boolean;
+};
+
+export function ideaSize(size: string): string {
+  if (size === "small") return t("小改进");
+  if (size === "feature") return t("新功能");
+  return t("方向上的事");
+}
+
+export function resultText(result: string): string {
+  if (result === "better") return t("有用");
+  if (result === "same") return t("没变化");
+  if (result === "worse") return t("变差了");
+  return t("看不出来");
+}
+
+/** 一条建议凭什么来的，说给人听。 */
+export function bornFrom(keys: string[]): string {
+  const issues = keys.filter((k) => /^issue-\d+$/.test(k)).map((k) => `#${k.slice(6)}`);
+  const has = (one: (k: string) => boolean) => keys.some(one);
+  const pasted = keys.filter((k) => k.startsWith("paste")).length;
+  const listed = keys.filter((k) => !/^(issue-|paste|owner-)/.test(k) && k !== "others" && k !== "code").length;
+  const said = [
+    has((k) => k.startsWith("owner-")) ? t("你说过的话") : "",
+    issues.length > 0 ? `Issue ${issues.slice(0, 6).join(" ")}${issues.length > 6 ? " …" : ""}` : "",
+    pasted > 0 ? t("{count} 条反馈", { count: pasted }) : "",
+    listed > 0 ? t("清单里的 {count} 项", { count: listed }) : "",
+    keys.includes("others") ? t("同类产品用户的话") : "",
+    keys.includes("code") ? t("现在的代码和说明") : "",
+  ].filter(Boolean);
+  return said.join(t("、")) || t("没有找到依据");
+}
 
 /** plain：给没写过程序的人看的一句话，以前的审查没有。 */
 export type DevProblem = { level: string; where: string; what: string; plain?: string };
@@ -302,6 +365,12 @@ export function devNeedText(what: string | undefined, count?: number | null): st
   switch (what) {
     case "plan":
       return t("步骤列好了，看看要不要这样做");
+    case "look":
+      return t("设计稿画好了，挑一张");
+    case "direction":
+      return t("产品方向要你定");
+    case "ideas":
+      return t("接下来做什么，有 {count} 件要你点头", { count: count ?? 1 });
     case "release_ready":
       return t("检查都过了，等你开始");
     case "release_blocked":

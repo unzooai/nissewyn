@@ -46,6 +46,7 @@ mod alone;
 mod bounds;
 mod check;
 mod checklist;
+mod design;
 mod digest;
 mod fresh;
 mod goal;
@@ -58,6 +59,7 @@ mod merge;
 mod mode;
 mod online;
 mod prepare;
+mod product;
 mod profile;
 mod release;
 mod removals;
@@ -197,6 +199,14 @@ pub struct Project {
     /// Optional URL opened by the functional reviewer (e.g. `http://127.0.0.1:1420`).
     #[serde(default)]
     pub functional_url: String,
+    /// What to make next: agent (weighed weekly, and begun), tell (weekly,
+    /// the person begins), off (only when asked). Empty: agent where it was
+    /// handed over, otherwise off.
+    #[serde(default)]
+    pub planning: String,
+    /// Who picks what a new page looks like: the person, or `agent`.
+    #[serde(default)]
+    pub looks: String,
     /// Who decides about merging: agent | me. Empty: as its access is.
     #[serde(default)]
     pub merge: String,
@@ -931,6 +941,12 @@ fn apply_choices(project: &mut Project, body: &Value) -> Result<()> {
     }
     if let Some(v) = one_of("access", &["", "full", "ask"])? {
         project.access = v;
+    }
+    if let Some(v) = one_of("planning", &["", "agent", "tell", "off"])? {
+        project.planning = v;
+    }
+    if let Some(v) = one_of("looks", &["", "agent"])? {
+        project.looks = v;
     }
     if let Some(v) = one_of("merge", &["", "agent", "me"])? {
         project.merge = v;
@@ -2380,6 +2396,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
         prepare::step(handler, &book, project);
         online::step(&book, project);
         growth::step(&book, project);
+        product::step(handler, &book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
             log::warn!("dev work: answering for {}: {e:#}", project.name);
         }
@@ -2434,6 +2451,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
     }
     worker::tidy_up(&book);
     merge::step(handler, &book);
+    design::step(handler, &book);
     if let Err(e) = worker::tell_digest(&book) {
         log::warn!("dev work: the day's summary: {e:#}");
     }
@@ -2598,8 +2616,8 @@ pub fn start(handler: Arc<McpHandler>) {
 pub fn has_work() -> bool {
     read().is_ok_and(|b| {
         b.worker.daily_round_enabled && !b.projects.is_empty()
-            || b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || p.round_after > 0 || !p.reading.is_empty() || online::under_way(&p.id) || prepare::under_way(&b, p))
-            || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking") || !i.not_before.is_empty() && i.status == "failed" || i.status == "pr" && i.merge.state == "waiting" || alone::will_go_on(&b, i))
+            || b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || p.round_after > 0 || !p.reading.is_empty() || online::under_way(&p.id) || prepare::under_way(&b, p) || product::under_way(p))
+            || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking") || !i.not_before.is_empty() && i.status == "failed" || i.status == "pr" && i.merge.state == "waiting" || design::drawing(i) || alone::will_go_on(&b, i))
             || b.talk.iter().any(talk::Said::unanswered)
             || b.findings.iter().any(tidy::under_way)
     })
@@ -2626,6 +2644,9 @@ fn act(body: &Value) -> Result<()> {
             allowed(item, &["listed", "failed", "held"])?;
             if item.status == "held" && !item.holds.iter().any(|h| matches!(h.code.as_str(), "budget" | "rounds" | "time")) {
                 bail!("look at why it is held first");
+            }
+            if design::from_the_start(item) {
+                return Ok(());
             }
             // The person starts it: it has its budget and its rounds again.
             item.auto = false;
@@ -2674,12 +2695,20 @@ fn act(body: &Value) -> Result<()> {
             if words.is_empty() {
                 bail!("say what to change");
             }
+            if design::to_choose(read()?.item(id)?) {
+                return design::again(id, &words);
+            }
             change(|b| {
                 let item = b.item_mut(id)?;
                 if !matches!(item.status.as_str(), "queued" | "working" | "checking") {
                     allowed(item, RESTING)?;
                 }
                 let mut words = words.clone();
+                // Said of a plan: another plan is what comes of it.
+                if let Some(goal) = item.goal.as_mut().filter(|g| g.state == "proposed") {
+                    goal.state = "planning".into();
+                    words.push_str("\n\nGive the whole plan again, in the same form as before, and change no file.");
+                }
                 if item.status == "held" {
                     let wrong = mode::still_wrong(item);
                     if !wrong.is_empty() {
@@ -2901,6 +2930,7 @@ fn view(handler: &McpHandler) -> Result<Value> {
             v["checking_health"] = json!(is_busy(&format!("health:{}", p.id)));
             v["pull_reviews"] = review::told(&p.id);
             v["agent_merges"] = json!(merge::by_agent(p));
+            v["product_asks"] = json!(product::asks(p).map(|(what, _, _)| what));
             v["bench"] = json!(worker::bench_of(handler, &p.id));
             v["folder_missing"] = json!(!p.preparing && !Path::new(&p.path).is_dir());
             v
@@ -3302,7 +3332,7 @@ fn count_waiting_decisions(book: &Book) -> usize {
     let items = book
         .items
         .iter()
-        .filter(|i| matches!(i.status.as_str(), "held" | "pr" | "branch") && i.merge.state != "waiting")
+        .filter(|i| matches!(i.status.as_str(), "held" | "pr" | "branch") && i.merge.state != "waiting" && !design::drawing(i))
         .count();
     let releases = book
         .projects
@@ -3401,6 +3431,11 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         })()
         .map(done),
         ("POST", "/api/dev/goal") => goal::create(body).map(|id| json!({"id": id})),
+        ("POST", "/api/dev/product") => product::act(handler, body),
+        ("POST", "/api/dev/looks") => design::view(id),
+        ("POST", "/api/dev/looks/ask") => design::ask_for(body).map(|id| json!({"id": id})),
+        ("POST", "/api/dev/looks/again") => design::again(id, text("say")).map(done),
+        ("POST", "/api/dev/compare") => tryout::compare(id),
         ("POST", "/api/dev/online") => online::act(body),
         ("POST", "/api/dev/release") => release::act(body).map(done),
         ("POST", "/api/dev/pull") => review::pull_now(Arc::clone(handler), id, body.get("number").and_then(Value::as_u64).unwrap_or(0)).map(|started| json!({"started": started})),
@@ -3445,11 +3480,11 @@ pub(crate) fn waiting() -> Vec<Value> {
     let Ok(book) = read() else { return vec![] };
     let mut out = Vec::new();
     let name = |id: &str| book.projects.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
-    for i in book.items.iter().filter(|i| i.status == "held" && !alone::will_go_on(&book, i)) {
-        let what = if i.goal.as_ref().is_some_and(|g| g.state == "proposed") { "plan" } else { "held" };
+    for i in book.items.iter().filter(|i| i.status == "held" && !design::drawing(i) && !alone::will_go_on(&book, i)) {
+        let what = if design::to_choose(i) { "look" } else if i.goal.as_ref().is_some_and(|g| g.state == "proposed") { "plan" } else { "held" };
         let codes: Vec<&str> = i.holds.iter().map(|h| h.code.as_str()).collect();
         // Nobody says yes to a plan they cannot read, commands included.
-        let plan = i.goal.as_ref().filter(|_| what == "plan").map(|g| {
+        let plan = i.goal.as_ref().filter(|_| what != "held").map(|g| {
             let steps: Vec<Value> = g.steps.iter().map(|s| json!({"title": s.title, "what": s.what, "check": s.check})).collect();
             json!({"summary": g.summary, "steps": steps})
         });
@@ -3460,6 +3495,9 @@ pub(crate) fn waiting() -> Vec<Value> {
         if let Some(r) = release::load(&p.id).filter(|r| stuck(r) || matches!(r.state.as_str(), "ready" | "blocked" | "draft") && !prepare::goes_on(p, r)) {
             let state = if stuck(&r) { "blocked" } else { r.state.as_str() };
             out.push(json!({"id": format!("dev:{}:{}:{state}", p.id, r.version), "what": format!("release_{state}"), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
+        }
+        if let Some((what, count, at)) = product::asks(p) {
+            out.push(json!({"id": format!("dev:{}:{what}:{at}", p.id), "what": what, "project": p.id, "name": p.name, "count": count, "at": at}));
         }
         let profile = profile::load(&p.id);
         if let Some((at, count)) = checklist::failed_last(&p.id, &profile) {

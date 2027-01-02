@@ -122,22 +122,81 @@ fn address(screen: &str) -> Option<String> {
 
 // ---- a page, served to this computer only ---------------------------------
 
-type Sites = Mutex<HashMap<String, (u16, Arc<Mutex<PathBuf>>)>>;
+/// Where pages are read: a folder, or a folder's project as it was at a commit.
+#[derive(Clone)]
+enum From {
+    Folder(PathBuf),
+    Commit(PathBuf, String),
+}
+
+impl From {
+    fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        match self {
+            From::Folder(dir) => inside(dir, rel).and_then(|f| std::fs::read(f).ok()),
+            From::Commit(dir, commit) => {
+                // The same rule as for a folder: nothing hidden, nothing outside.
+                let plain = Path::new(rel).components().all(|c| matches!(c, Component::Normal(name) if !name.to_string_lossy().starts_with('.') && !name.to_string_lossy().contains(':')));
+                plain.then(|| shown(dir, commit, rel)).flatten()
+            }
+        }
+    }
+}
+
+/// A file as it was, byte for byte.
+fn shown(dir: &Path, commit: &str, rel: &str) -> Option<Vec<u8>> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(["show", &format!("{commit}:{}", rel.replace('\\', "/"))]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.output().ok().filter(|o| o.status.success()).map(|o| o.stdout)
+}
+
+/// A page before and after a piece of work, each at an address of its own.
+/// Nothing is started for it, so only what is a page as it lies there.
+pub(super) fn compare(id: &str) -> Result<Value> {
+    let book = read()?;
+    let item = book.item(id)?;
+    let project = book.project(&item.project)?;
+    let dir = place(project, Some(item));
+    let told = item.goal.as_ref().map(|g| g.open.as_str()).filter(|t| !t.is_empty()).unwrap_or(&project.serve);
+    let Some(How::Page(rel)) = how(&dir, told) else { bail!("nothing_to_open") };
+    if item.base_commit.is_empty() {
+        bail!("nothing_to_open");
+    }
+    let repo = PathBuf::from(&project.path);
+    let was = From::Commit(repo.clone(), item.base_commit.clone());
+    let is = if dir == repo { From::Commit(repo, item.head.clone()) } else { From::Folder(dir) };
+    if is.read(&rel).is_none() {
+        bail!("nothing_to_open");
+    }
+    let at = |key: &str, from: From| -> Result<String> { Ok(format!("http://127.0.0.1:{}/{}", site_of(&format!("{}-{key}", project.id), from)?, in_address(&rel))) };
+    let before = if was.read(&rel).is_some() { Some(at("before", was)?) } else { None };
+    Ok(json!({"before": before, "after": at("after", is)?}))
+}
+
+type Sites = Mutex<HashMap<String, (u16, Arc<Mutex<From>>)>>;
 
 /// The port the project's pages are on. The same one every time where that
 /// can be had: what a page keeps in the browser belongs to its address, and
 /// would seem lost under another.
 pub(super) fn site(project: &str, dir: &Path) -> Result<u16> {
+    site_of(project, From::Folder(dir.to_path_buf()))
+}
+
+fn site_of(project: &str, from: From) -> Result<u16> {
     static OPEN: OnceLock<Sites> = OnceLock::new();
     let mut open = OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some((port, folder)) = open.get(project) {
-        *folder.lock().unwrap_or_else(|e| e.into_inner()) = dir.to_path_buf();
+        *folder.lock().unwrap_or_else(|e| e.into_inner()) = from;
         return Ok(*port);
     }
     let usual = 21_000 + (project.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % 9_000) as u16;
     let listener = TcpListener::bind(("127.0.0.1", usual)).or_else(|_| TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
-    let folder = Arc::new(Mutex::new(dir.to_path_buf()));
+    let folder = Arc::new(Mutex::new(from));
     open.insert(project.to_string(), (port, folder.clone()));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -150,7 +209,7 @@ pub(super) fn site(project: &str, dir: &Path) -> Result<u16> {
     Ok(port)
 }
 
-fn answer(mut stream: TcpStream, dir: &Path, port: u16) -> std::io::Result<()> {
+fn answer(mut stream: TcpStream, dir: &From, port: u16) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut head = Vec::new();
     let mut part = [0u8; 2048];
@@ -172,7 +231,7 @@ fn answer(mut stream: TcpStream, dir: &Path, port: u16) -> std::io::Result<()> {
 /// Only reads, only for this computer (a page elsewhere may point its own
 /// name here, so the name asked for has to be ours), only what lies in the
 /// folder, and nothing hidden: `.git` and `.env` are in there too.
-fn reply(head: &str, dir: &Path, port: u16) -> (&'static str, &'static str, Vec<u8>) {
+fn reply(head: &str, dir: &From, port: u16) -> (&'static str, &'static str, Vec<u8>) {
     let no = |status: &'static str| (status, "text/plain; charset=utf-8", status.as_bytes().to_vec());
     let mut lines = head.lines();
     let mut first = lines.next().unwrap_or_default().split(' ');
@@ -189,7 +248,7 @@ fn reply(head: &str, dir: &Path, port: u16) -> (&'static str, &'static str, Vec<
     if rel.is_empty() || rel.ends_with('/') {
         rel.push_str("index.html");
     }
-    match inside(dir, &rel).and_then(|f| std::fs::read(&f).ok()) {
+    match dir.read(&rel) {
         Some(body) => ("200 OK", kind_of(&rel), body),
         None => no("404 Not Found"),
     }
@@ -286,7 +345,7 @@ mod tests {
             std::fs::write(top.path().join(name), text).unwrap();
         }
         let ask = |line: &str, host: &str| {
-            let (status, kind, body) = reply(&format!("{line} HTTP/1.1\r\nHost: {host}\r\n\r\n"), &dir, 21_000);
+            let (status, kind, body) = reply(&format!("{line} HTTP/1.1\r\nHost: {host}\r\n\r\n"), &From::Folder(dir.clone()), 21_000);
             (status[..3].to_string(), kind, String::from_utf8(body).unwrap())
         };
         let here = "127.0.0.1:21000";

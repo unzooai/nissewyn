@@ -27,9 +27,10 @@ pub(super) fn tell(item: &mut Item, code: &str, detail: impl Into<String>) {
     item.diary.drain(..over);
 }
 
-/// Goes on without the person: something made from nothing, in that mode.
+/// Goes on without the person: something made from nothing, or begun from the
+/// plan for the product, in that mode.
 pub(super) fn goes_on(project: &Project, item: &Item) -> bool {
-    !item.talk && item.goal.as_ref().is_some_and(|g| g.fresh) && mode::of(project, item) == mode::Mode::Go
+    !item.talk && item.goal.as_ref().is_some_and(|g| g.fresh || (!g.planned.is_empty() || !g.look.kind.is_empty()) && everything(project)) && mode::of(project, item) == mode::Mode::Go
 }
 
 /// Whether the person handed it over: nothing about it is asked. For this
