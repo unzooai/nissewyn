@@ -1152,6 +1152,11 @@ impl WindowState {
             font,
             chrome_font,
             drawn_confirmation: None,
+            last_focused_confirmation: None,
+            confirm_card_rect: None,
+            confirm_hitboxes: Vec::new(),
+            waiting_agent_alert: None,
+            waiting_alert_rect: None,
             drawn_suggestions: 0,
             startup_first_frame_marked: false,
             startup_terminal_content_marked: false,
@@ -1391,6 +1396,18 @@ struct WindowState {
     /// Which agent-write banner was on screen when we last drew, so one
     /// appearing or being answered is itself a reason to draw again.
     drawn_confirmation: Option<u64>,
+    /// Confirmation id we already auto-switched focus/tab to, so we switch once
+    /// when a new approval arrives without fighting manual user tab switches.
+    last_focused_confirmation: Option<u64>,
+    /// Pixel bounds `(left, top, right, bottom)` of the visible confirmation alert card.
+    confirm_card_rect: Option<(f32, f32, f32, f32)>,
+    /// Clickable button hitboxes on the confirmation alert card.
+    confirm_hitboxes: Vec<((f32, f32, f32, f32), unterm_mcp::handler::ConfirmationDecision)>,
+    /// Clickable amber jump pill when a background tab's CLI agent enters WaitingForUser:
+    /// `(pane_id, agent_name, expires_at)`.
+    waiting_agent_alert: Option<(usize, String, std::time::Instant)>,
+    /// Pixel bounds `(left, top, right, bottom)` of the visible waiting-agent jump pill.
+    waiting_alert_rect: Option<(f32, f32, f32, f32)>,
     /// Pending suggestions drawn in the last frame.
     drawn_suggestions: usize,
     /// Startup trace should record only the first presented frame.
@@ -2864,57 +2881,539 @@ impl App {
         self.append_mono(&line, [1.0, 0.94, 0.92, 1.0], (pen, text_top), quads);
     }
 
+    fn confirmation_agent_matches(asking: &str, running: &str) -> bool {
+        let a = asking.trim().to_ascii_lowercase();
+        let r = running.trim().to_ascii_lowercase();
+        if a.is_empty() || r.is_empty() || a == "anonymous" {
+            return false;
+        }
+        if a == r || a.contains(&r) || r.contains(&a) {
+            return true;
+        }
+        fn norm(s: &str) -> &str {
+            if s.contains("claude") {
+                "claude"
+            } else if s.contains("codex") {
+                "codex"
+            } else if s.contains("antigravity") || s == "agy" {
+                "agy"
+            } else if s.contains("gemini") {
+                "gemini"
+            } else if s.contains("opencode") {
+                "opencode"
+            } else if s.contains("kimi") {
+                "kimi"
+            } else if s.contains("qwen") {
+                "qwen"
+            } else if s.contains("cursor") {
+                "cursor"
+            } else if s.contains("windsurf") {
+                "windsurf"
+            } else if s.contains("aider") {
+                "aider"
+            } else {
+                s
+            }
+        }
+        norm(&a) == norm(&r)
+    }
+
+    fn resolve_confirmation_pane(
+        &self,
+        view: &unterm_mcp::handler::ConfirmationView,
+    ) -> Option<usize> {
+        let direct = view.pane_id as usize;
+        if direct != 0 && self.window.tabs.tab_of_pane(direct).is_some() {
+            return Some(direct);
+        }
+        let statuses = unterm_services::cockpit::status::snapshot();
+        // Prefer an agent pane matching `view.agent` that is currently waiting or working.
+        let mut best: Option<(u8, usize)> = None;
+        for st in &statuses {
+            let pid = st.pane_id as usize;
+            if self.window.tabs.tab_of_pane(pid).is_none() {
+                continue;
+            }
+            if !Self::confirmation_agent_matches(&view.agent, &st.agent) {
+                continue;
+            }
+            let rank = match st.state {
+                unterm_services::cockpit::status::AgentState::WaitingForUser => 0,
+                unterm_services::cockpit::status::AgentState::Working => 1,
+                _ => 2,
+            };
+            if best.map(|(r, _)| rank < r).unwrap_or(true) {
+                best = Some((rank, pid));
+            }
+        }
+        best.map(|(_, pid)| pid)
+    }
+
+    fn focus_confirmation_agent(&mut self, view: &unterm_mcp::handler::ConfirmationView) {
+        self.sync_tabs();
+        if let Some(pane_id) = self.resolve_confirmation_pane(view) {
+            if let Some(tab_id) = self.window.tabs.tab_of_pane(pane_id) {
+                self.window.tabs.set_active_tab(tab_id);
+                self.window.tab_id = Some(tab_id);
+                let _ = self.window.tabs.set_active_pane(pane_id);
+                if let Some(live) = self.window.state.as_mut() {
+                    live.session_id = pane_id;
+                }
+                self.resize_panes();
+            }
+        }
+        if let Some(live) = self.window.state.as_ref() {
+            live.window.set_minimized(false);
+            crate::win_chrome::bring_to_front(&live.window);
+            live.window.focus_window();
+            live.window
+                .request_user_attention(Some(winit::window::UserAttentionType::Critical));
+            live.window.request_redraw();
+        }
+        self.window.occluded = false;
+        self.window.quiet_since = None;
+        self.window.drawn_revision = None;
+    }
+
     fn append_confirmation_banner(
         &mut self,
         window_width: f32,
         quads: &mut unterm_render::quads::FrameQuads,
     ) {
+        self.window.confirm_card_rect = None;
+        self.window.confirm_hitboxes.clear();
+        self.window.waiting_alert_rect = None;
+
         let Some(view) = unterm_mcp::handler::pending_confirmation_view() else {
+            self.append_waiting_agent_alert(window_width, quads);
             return;
         };
+        let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
         let metrics = self.window.font.metrics();
+        let chrome_metrics = self.window.chrome_font.metrics();
         let height = self.window.state.as_ref().map(|live| live.height).unwrap_or(600) as f32;
-        // Its own strip, laid over the last row rather than taken out
-        // of the grid: a question that reflows the shell underneath it
-        // moves the cursor away from where the program left it, and
-        // every row after that is drawn a line off.
         let pt = self.chrome_pt();
-        let pad = (crate::ui_tokens::STATUS_BAR_VERTICAL_PADDING * pt)
+        let dock_left = self.dock_width(metrics);
+        let avail_width = (window_width - dock_left).max(0.0);
+        if avail_width < 120.0 {
+            return;
+        }
+
+        let margin_x = (14.0 * pt).round().min(avail_width * 0.08);
+        let card_left = dock_left + margin_x;
+        let card_width = (avail_width - margin_x * 2.0).max(120.0);
+        let pad_x = (14.0 * pt).round();
+        let pad_y = (10.0 * pt).round();
+        let row_gap = (8.0 * pt).round();
+        let row1_h = (chrome_metrics.height + 6.0 * pt).round().max(22.0 * pt);
+        let row2_h = (metrics.height.max(chrome_metrics.height) + 10.0 * pt)
             .round()
-            .max(2.0);
-        let bar_height = (metrics.height + pad * 2.0).round().max(1.0);
-        let top = height - bar_height - self.status_bar_height();
-        // Starts where the terminal does. Run full-bleed and it lies across
-        // the dock's own footer controls, leaving "new session" and settings
-        // sliced in half -- and the question belongs to the grid anyway, not
-        // to the strip listing the tabs.
-        let left = self.dock_width(metrics);
-        let strip_width = (window_width - left).max(0.0);
-        let columns = (strip_width / metrics.width.max(1.0)).floor().max(0.0) as usize;
-        // Less the inset the pen starts at, or the last hint runs off the edge.
-        let line = crate::confirm::status_line(
-            &view.agent,
-            &view.method,
-            &view.input_preview,
-            columns.saturating_sub(3),
+            .max(28.0 * pt);
+        let card_height = pad_y * 2.0 + row1_h + row_gap + row2_h;
+        let bottom_gap = (self.status_bar_height().max(10.0 * pt) + 6.0 * pt).round();
+        let card_top = (height - card_height - bottom_gap).max(self.top_bar_height() + 8.0 * pt);
+        let radius = (10.0 * pt).round().max(6.0);
+
+        self.window.confirm_card_rect = Some((
+            card_left,
+            card_top,
+            card_left + card_width,
+            card_top + card_height,
+        ));
+
+        let is_light = self.window.colors.background[0]
+            + self.window.colors.background[1]
+            + self.window.colors.background[2]
+            > 1.5;
+        let is_high_risk = matches!(
+            view.risk.as_str(),
+            "destructive" | "financial" | "credential_access"
         );
 
-        // Inverted, so the row cannot be mistaken for the facts it replaces.
-        let foreground = self.window.colors.foreground;
-        let background = self.window.colors.background;
+        let accent: [f32; 4] = if is_high_risk {
+            [0.96, 0.36, 0.24, 1.0] // Vivid coral-ember for nuclear/high risk
+        } else {
+            [0.96, 0.62, 0.07, 1.0] // Vivid amber for general approval
+        };
+        let glow_outer: [f32; 4] = [accent[0], accent[1], accent[2], 0.34];
+        let card_bg: [f32; 4] = if is_light {
+            [1.0, 0.96, 0.90, 0.99]
+        } else {
+            [0.14, 0.08, 0.05, 0.98]
+        };
+        let cmd_bg: [f32; 4] = if is_light {
+            [0.96, 0.90, 0.82, 1.0]
+        } else {
+            [0.07, 0.05, 0.04, 0.96]
+        };
+        let primary_ink: [f32; 4] = if is_light {
+            [0.14, 0.08, 0.04, 1.0]
+        } else {
+            [0.99, 0.96, 0.92, 1.0]
+        };
+        let muted_ink: [f32; 4] = if is_light {
+            [0.42, 0.28, 0.16, 1.0]
+        } else {
+            [0.94, 0.78, 0.58, 1.0]
+        };
+
+        // Soft outer glow + bright 2px ember border + solid high-contrast card.
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            card_left - 4.0,
+            card_top - 4.0,
+            card_width + 8.0,
+            card_height + 8.0,
+            radius + 4.0,
+            glow_outer,
+        ));
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            card_left - 2.0,
+            card_top - 2.0,
+            card_width + 4.0,
+            card_height + 4.0,
+            radius + 2.0,
+            accent,
+        ));
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            card_left,
+            card_top,
+            card_width,
+            card_height,
+            radius,
+            card_bg,
+        ));
+        // Bold left accent stripe so the eye snaps to it immediately.
+        let stripe_w = (5.0 * pt).round().max(4.0);
         quads.backgrounds.push(unterm_render::quads::Quad {
-            left,
-            top,
-            width: strip_width,
-            height: bar_height,
-            color: foreground,
+            left: card_left + 1.0,
+            top: card_top + radius * 0.5,
+            width: stripe_w,
+            height: (card_height - radius).max(8.0),
+            color: accent,
         });
-        let text_top = top
-            + ((bar_height - metrics.height) / 2.0
+
+        let content_left = card_left + stripe_w + pad_x;
+        let content_right = card_left + card_width - pad_x;
+        let row1_top = card_top + pad_y;
+        let row2_top = row1_top + row1_h + row_gap;
+        let baseline_nudge = crate::ui_tokens::CHROME_TEXT_BASELINE_NUDGE * pt;
+
+        // --- Row 1: Risk Badge Pill + Agent & Target Tab/Pane Identity + Pending Count ---
+        let badge_text = crate::confirm::risk_badge_label(&view.risk, is_zh);
+        let badge_pad_x = (8.0 * pt).round();
+        let badge_w = (self.chrome_width(badge_text) + badge_pad_x * 2.0).round();
+        let badge_h = (chrome_metrics.height + 4.0 * pt).round();
+        let badge_top = row1_top + ((row1_h - badge_h) / 2.0).max(0.0);
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            content_left,
+            badge_top,
+            badge_w,
+            badge_h,
+            (badge_h / 2.0).min(6.0 * pt),
+            accent,
+        ));
+        let badge_text_top =
+            badge_top + ((badge_h - chrome_metrics.height) / 2.0 + baseline_nudge).max(0.0);
+        self.append_chrome(
+            badge_text,
+            [1.0, 1.0, 1.0, 1.0],
+            (content_left + badge_pad_x, badge_text_top),
+            quads,
+        );
+
+        // Identify which agent & pane/tab this prompt belongs to.
+        let target_pane = self
+            .resolve_confirmation_pane(&view)
+            .unwrap_or(view.pane_id as usize);
+        let location = if target_pane != 0 {
+            let tab_num = self
+                .window
+                .tabs
+                .tab_of_pane(target_pane)
+                .and_then(|tid| {
+                    self.window
+                        .tabs
+                        .tab_ids()
+                        .iter()
+                        .position(|&t| t == tid)
+                        .map(|idx| idx + 1)
+                });
+            let facts = crate::statsbar::known_facts(target_pane);
+            let pane_label = if !facts.title.trim().is_empty() {
+                Some(facts.title)
+            } else if !facts.agent.trim().is_empty() {
+                Some(facts.agent)
+            } else {
+                None
+            };
+            match (tab_num, pane_label) {
+                (Some(n), Some(label)) => {
+                    if is_zh {
+                        format!("已切至 Tab {n}「{label}」#{target_pane}")
+                    } else {
+                        format!("Switched to Tab {n} · {label} #{target_pane}")
+                    }
+                }
+                (Some(n), None) => {
+                    if is_zh {
+                        format!("已切至 Tab {n} · Pane #{target_pane}")
+                    } else {
+                        format!("Switched to Tab {n} · Pane #{target_pane}")
+                    }
+                }
+                _ => format!("Pane #{target_pane}"),
+            }
+        } else if is_zh {
+            "外部 Agent 请求".to_string()
+        } else {
+            "External Agent Request".to_string()
+        };
+
+        let pending_total = unterm_mcp::handler::pending_confirmation_count();
+        let queue_label = if pending_total > 1 {
+            if is_zh {
+                format!("待审批 1/{pending_total}")
+            } else {
+                format!("1/{pending_total} pending")
+            }
+        } else {
+            String::new()
+        };
+        let queue_text_w = if queue_label.is_empty() {
+            0.0
+        } else {
+            self.chrome_width(&queue_label)
+        };
+        let queue_w = if queue_label.is_empty() {
+            0.0
+        } else {
+            queue_text_w + 10.0 * pt
+        };
+        if !queue_label.is_empty() {
+            let q_top =
+                row1_top + ((row1_h - chrome_metrics.height) / 2.0 + baseline_nudge).max(0.0);
+            self.append_chrome(
+                &queue_label,
+                accent,
+                (content_right - queue_text_w, q_top),
+                quads,
+            );
+        }
+
+        let agent_header = format!(
+            "\u{1F916} {}  ·  {}  ({})",
+            view.agent, location, view.method
+        );
+        let header_left = content_left + badge_w + (10.0 * pt).round();
+        let header_max_w = (content_right - queue_w - header_left).max(40.0);
+        let header_max_chars = (header_max_w / (chrome_metrics.width.max(6.0))).floor().max(8.0) as usize;
+        let header_clipped = crate::statusbar::middle(&agent_header, header_max_chars);
+        let header_top =
+            row1_top + ((row1_h - chrome_metrics.height) / 2.0 + baseline_nudge).max(0.0);
+        self.append_chrome(&header_clipped, primary_ink, (header_left, header_top), quads);
+
+        // --- Row 2: Action Pill Buttons (Right) + Highlighted Command Preview (Left) ---
+        use unterm_mcp::handler::ConfirmationDecision;
+        let buttons: [(&str, [f32; 4], ConfirmationDecision); 3] = if is_zh {
+            [
+                ("Enter 允许", [0.09, 0.64, 0.45, 1.0], ConfirmationDecision::Allow),
+                ("A 本会话自动批", [0.85, 0.48, 0.05, 1.0], ConfirmationDecision::AlwaysAllow),
+                ("Esc 拒绝", [0.82, 0.22, 0.22, 1.0], ConfirmationDecision::Block),
+            ]
+        } else {
+            [
+                ("Enter Allow", [0.09, 0.64, 0.45, 1.0], ConfirmationDecision::Allow),
+                ("A Auto (session)", [0.85, 0.48, 0.05, 1.0], ConfirmationDecision::AlwaysAllow),
+                ("Esc Refuse", [0.82, 0.22, 0.22, 1.0], ConfirmationDecision::Block),
+            ]
+        };
+        let btn_pad_x = (10.0 * pt).round();
+        let btn_gap = (7.0 * pt).round();
+        let btn_h = (chrome_metrics.height + 8.0 * pt).round().min(row2_h);
+        let btn_top = row2_top + ((row2_h - btn_h) / 2.0).max(0.0);
+        let btn_widths: Vec<f32> = buttons
+            .iter()
+            .map(|(label, _, _)| (self.chrome_width(label) + btn_pad_x * 2.0).round())
+            .collect();
+        let total_btns_w: f32 =
+            btn_widths.iter().sum::<f32>() + btn_gap * (buttons.len().saturating_sub(1) as f32);
+
+        let mut btn_x = (content_right - total_btns_w).max(content_left);
+        let btns_start_x = btn_x;
+        for ((label, bg, decision), bw) in buttons.iter().zip(btn_widths.iter()) {
+            quads.backgrounds.extend(unterm_render::rounded::panel(
+                btn_x,
+                btn_top,
+                *bw,
+                btn_h,
+                (6.0 * pt).round(),
+                *bg,
+            ));
+            let label_top =
+                btn_top + ((btn_h - chrome_metrics.height) / 2.0 + baseline_nudge).max(0.0);
+            self.append_chrome(
+                label,
+                [1.0, 1.0, 1.0, 1.0],
+                (btn_x + btn_pad_x, label_top),
+                quads,
+            );
+            self.window
+                .confirm_hitboxes
+                .push(((btn_x, btn_top, btn_x + *bw, btn_top + btn_h), *decision));
+            btn_x += *bw + btn_gap;
+        }
+
+        // Highlighted monospace command preview box on the left of row 2.
+        let cmd_right = (btns_start_x - (10.0 * pt).round()).max(content_left);
+        let cmd_w = (cmd_right - content_left).max(0.0);
+        if cmd_w > 32.0 {
+            quads.backgrounds.extend(unterm_render::rounded::panel(
+                content_left,
+                row2_top,
+                cmd_w,
+                row2_h,
+                (6.0 * pt).round(),
+                cmd_bg,
+            ));
+            let cmd_pad = (8.0 * pt).round();
+            let max_cols = ((cmd_w - cmd_pad * 2.0) / metrics.width.max(1.0))
+                .floor()
+                .max(4.0) as usize;
+            let preview_clean = view.input_preview.trim();
+            let preview_clipped = crate::statusbar::middle(preview_clean, max_cols);
+            let cmd_text_top =
+                row2_top + ((row2_h - metrics.height) / 2.0 + baseline_nudge).max(0.0);
+            self.append_mono(
+                &preview_clipped,
+                muted_ink,
+                (content_left + cmd_pad, cmd_text_top),
+                quads,
+            );
+        }
+    }
+
+    fn append_waiting_agent_alert(
+        &mut self,
+        window_width: f32,
+        quads: &mut unterm_render::quads::FrameQuads,
+    ) {
+        let Some((pane_id, agent_name, expires_at)) = self.window.waiting_agent_alert.clone()
+        else {
+            return;
+        };
+        if expires_at <= std::time::Instant::now()
+            || self.focused_session() == pane_id
+            || self.window.tabs.tab_of_pane(pane_id).is_none()
+        {
+            self.window.waiting_agent_alert = None;
+            return;
+        }
+        let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
+        let metrics = self.window.font.metrics();
+        let chrome_metrics = self.window.chrome_font.metrics();
+        let height = self.window.state.as_ref().map(|live| live.height).unwrap_or(600) as f32;
+        let pt = self.chrome_pt();
+        let dock_left = self.dock_width(metrics);
+        let strip_width = (window_width - dock_left).max(0.0);
+        if strip_width < 120.0 {
+            return;
+        }
+
+        let tab_num = self
+            .window
+            .tabs
+            .tab_of_pane(pane_id)
+            .and_then(|tid| {
+                self.window
+                    .tabs
+                    .tab_ids()
+                    .iter()
+                    .position(|&t| t == tid)
+                    .map(|idx| idx + 1)
+            });
+        let label = match tab_num {
+            Some(n) if is_zh => {
+                format!("\u{1F514} {agent_name} (Tab {n}) 正在等待确认  ·  点击切至该 Agent \u{2192}")
+            }
+            Some(n) => {
+                format!("\u{1F514} {agent_name} (Tab {n}) needs approval  ·  Click to switch \u{2192}")
+            }
+            None if is_zh => {
+                format!("\u{1F514} {agent_name} (#{pane_id}) 正在等待确认  ·  点击切至该 Agent \u{2192}")
+            }
+            None => {
+                format!("\u{1F514} {agent_name} (#{pane_id}) needs approval  ·  Click to switch \u{2192}")
+            }
+        };
+
+        let pad_x = (14.0 * pt).round();
+        let pill_h = (chrome_metrics.height + 12.0 * pt).round().max(30.0 * pt);
+        let text_w = self.chrome_width(&label);
+        let pill_w = (text_w + pad_x * 2.0)
+            .round()
+            .min((strip_width - 24.0 * pt).max(80.0));
+        let pill_left = (dock_left + (strip_width - pill_w) / 2.0).round();
+        let bottom_gap = (self.status_bar_height().max(12.0 * pt) + 8.0 * pt).round();
+        let pill_top = (height - pill_h - bottom_gap).max(self.top_bar_height() + 8.0 * pt);
+        let pill_r = pill_h / 2.0;
+
+        self.window.waiting_alert_rect = Some((
+            pill_left,
+            pill_top,
+            pill_left + pill_w,
+            pill_top + pill_h,
+        ));
+
+        let amber: [f32; 4] = [0.96, 0.62, 0.07, 1.0];
+        let amber_glow: [f32; 4] = [0.96, 0.62, 0.07, 0.30];
+        let is_light = self.window.colors.background[0]
+            + self.window.colors.background[1]
+            + self.window.colors.background[2]
+            > 1.5;
+        let bg: [f32; 4] = if is_light {
+            [1.0, 0.96, 0.88, 0.99]
+        } else {
+            [0.18, 0.11, 0.04, 0.97]
+        };
+        let fg: [f32; 4] = if is_light {
+            [0.24, 0.12, 0.02, 1.0]
+        } else {
+            [1.0, 0.95, 0.84, 1.0]
+        };
+
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            pill_left - 3.0,
+            pill_top - 3.0,
+            pill_w + 6.0,
+            pill_h + 6.0,
+            pill_r + 3.0,
+            amber_glow,
+        ));
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            pill_left - 1.5,
+            pill_top - 1.5,
+            pill_w + 3.0,
+            pill_h + 3.0,
+            pill_r + 1.5,
+            amber,
+        ));
+        quads.backgrounds.extend(unterm_render::rounded::panel(
+            pill_left,
+            pill_top,
+            pill_w,
+            pill_h,
+            pill_r,
+            bg,
+        ));
+        let max_chars = ((pill_w - pad_x * 2.0) / chrome_metrics.width.max(6.0))
+            .floor()
+            .max(12.0) as usize;
+        let clipped = crate::statusbar::middle(&label, max_chars);
+        let text_top = pill_top
+            + ((pill_h - chrome_metrics.height) / 2.0
                 + crate::ui_tokens::CHROME_TEXT_BASELINE_NUDGE * pt)
                 .max(0.0);
-        let pen = left + (crate::ui_tokens::CHROME_PANEL_INSET * pt).round();
-        self.append_mono(&line, background, (pen, text_top), quads);
+        self.append_chrome(&clipped, fg, (pill_left + pad_x, text_top), quads);
     }
 
     fn append_status_bar(
@@ -7467,6 +7966,15 @@ impl App {
                         _ => None,
                     };
                     if let Some(text) = msg {
+                        if matches!(status.state, AgentState::WaitingForUser)
+                            && status.pane_id != focused_pane
+                        {
+                            self.window.waiting_agent_alert = Some((
+                                status.pane_id as usize,
+                                status.agent.clone(),
+                                std::time::Instant::now() + std::time::Duration::from_secs(12),
+                            ));
+                        }
                         if !self.window.focused {
                             let _ = unterm_services::toast::notify(&unterm_protocol::product_name(), &text);
                             crate::updates::notify(text.clone());
@@ -8163,22 +8671,26 @@ impl App {
         }
         unterm_services::ghost_text::cancel_input(session_id as u64);
         self.window.preedit = crate::ime::Preedit::default();
+        self.window.active_selection = None;
         let facts = crate::statsbar::known_facts(session_id);
         let shell_type = unterm_engine::SessionEngine::shell(&self.engine, session_id)
             .ok()
             .map(|s| s.shell_type)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let is_plain_win_shell = facts.agent_id.is_none()
+        let is_plain_win_shell = !is_ai_cli_pane(&facts)
             && (shell_type.contains("powershell")
                 || shell_type.contains("pwsh")
                 || shell_type == "cmd");
-        let seq = if is_plain_win_shell {
-            "\x1b"
-        } else {
-            "\x15\x0b"
-        };
-        let _ = self.engine.write_input(session_id, seq);
+        let modes = self.engine.pane_modes(session_id).unwrap_or_default();
+        let screen_rows = self
+            .engine
+            .styled_screen(session_id)
+            .ok()
+            .map(|s| s.lines.len())
+            .unwrap_or(24);
+        let seq = build_clear_input_sequence(is_plain_win_shell, modes, screen_rows);
+        let _ = self.engine.write_input(session_id, &seq);
         let is_zh = unterm_services::i18n::current_locale().starts_with("zh");
         self.show_notice(if is_zh {
             "\u{2713} 已清除输入框内容".to_string()
@@ -10056,49 +10568,59 @@ impl App {
         None
     }
 
-    /// A press on the confirmation banner strip when a prompt is waiting.
-    /// Returns true whenever the press landed on the strip so it never leaks
-    /// into the terminal underneath; clicking one of the three action labels
+    /// A press on the confirmation alert card when a prompt is waiting.
+    /// Returns true whenever the press landed inside the card so it never leaks
+    /// into the terminal underneath; clicking one of the three pill buttons
     /// resolves the confirmation immediately.
     fn click_confirmation_banner(&mut self) -> bool {
         let Some(view) = unterm_mcp::handler::pending_confirmation_view() else {
             return false;
         };
-        let Some(live) = self.window.state.as_ref() else {
+        let Some((left, top, right, bottom)) = self.window.confirm_card_rect else {
             return false;
         };
-        let window_width = live.width as f32;
-        let height = live.height as f32;
-        let metrics = self.window.font.metrics();
-        let pt = self.chrome_pt();
-        let pad = (crate::ui_tokens::STATUS_BAR_VERTICAL_PADDING * pt)
-            .round()
-            .max(2.0);
-        let bar_height = (metrics.height + pad * 2.0).round().max(1.0);
-        let top = height - bar_height - self.status_bar_height();
-        let left = self.dock_width(metrics);
-        if self.window.pointer.0 < left
-            || self.window.pointer.1 < top
-            || self.window.pointer.1 >= top + bar_height
-        {
+        let (px, py) = self.window.pointer;
+        if px < left || px > right || py < top || py > bottom {
             return false;
         }
-        let strip_width = (window_width - left).max(0.0);
-        let columns = (strip_width / metrics.width.max(1.0)).floor().max(0.0) as usize;
-        let line = crate::confirm::status_line(
-            &view.agent,
-            &view.method,
-            &view.input_preview,
-            columns.saturating_sub(3),
-        );
-        let pen = left + (crate::ui_tokens::CHROME_PANEL_INSET * pt).round();
-        let col = ((self.window.pointer.0 - pen) / metrics.width.max(1.0))
-            .floor()
-            .max(0.0) as usize;
-        if let Some(decision) = crate::confirm::decision_at_column(&line, col) {
+        if let Some((_, decision)) = self
+            .window
+            .confirm_hitboxes
+            .iter()
+            .find(|((l, t, r, b), _)| px >= *l && px <= *r && py >= *t && py <= *b)
+            .copied()
+        {
             unterm_mcp::handler::resolve_confirmation(view.id, decision);
             if let Some(live) = self.window.state.as_ref() {
                 live.window.request_redraw();
+            }
+        }
+        self.window.drawn_revision = None;
+        true
+    }
+
+    /// Click on the floating amber waiting-agent jump pill: switches straight to
+    /// the background tab & pane where that CLI agent is waiting for input.
+    fn click_waiting_agent_alert(&mut self) -> bool {
+        let Some((left, top, right, bottom)) = self.window.waiting_alert_rect else {
+            return false;
+        };
+        let (px, py) = self.window.pointer;
+        if px < left || px > right || py < top || py > bottom {
+            return false;
+        }
+        let target = self.window.waiting_agent_alert.take();
+        self.window.waiting_alert_rect = None;
+        if let Some((pane_id, _, _)) = target {
+            if let Some(tab_id) = self.window.tabs.tab_of_pane(pane_id) {
+                self.window.tabs.set_active_tab(tab_id);
+                self.window.tab_id = Some(tab_id);
+                let _ = self.window.tabs.set_active_pane(pane_id);
+                if let Some(live) = self.window.state.as_mut() {
+                    live.session_id = pane_id;
+                    live.window.request_redraw();
+                }
+                self.resize_panes();
             }
         }
         self.window.drawn_revision = None;
@@ -12461,25 +12983,25 @@ impl App {
         };
         let entries = vec![
             item(
-                Autonomy::Cautious,
-                "保守模式 · 写操作与命令执行前均需审批",
-                "Ask before file writes and shell commands",
-            ),
-            item(
                 Autonomy::Balanced,
-                "平衡模式 (推荐) · 普通读写放行，高危破坏操作拦截",
-                "Recommended · Allow safe work, gate destructive actions",
+                "智能自动批准 (默认开 · 推荐) · 日常开发自动放行，仅拦截删根目录/强推/凭证/付款等红线",
+                "Smart Auto-Approve (Default ON) · Auto-approve daily dev, gate only catastrophic red lines",
             ),
             item(
                 Autonomy::Autonomous,
-                "全自主模式 · 自动放行，适合沙盒或无人值守任务",
-                "Auto-approve all tool calls for unattended runs",
+                "全部自动放行 · 所有命令自动批准并记入审计日志，适合沙盒或无人值守",
+                "Full Auto · Auto-approve all shell commands & tools for unattended runs",
+            ),
+            item(
+                Autonomy::Cautious,
+                "严格审批 · 写文件与执行命令前均弹窗确认",
+                "Strict · Ask before file writes and shell commands",
             ),
         ];
         let title = if is_zh {
-            "AI 自主权与安全防线级别 (Autonomy Level)".to_string()
+            "AI 自动批准与安全防线 (Auto-Approve & Autonomy)".to_string()
         } else {
-            "AI Autonomy & Safety Guardrail Level".to_string()
+            "AI Auto-Approve & Safety Guardrail Level".to_string()
         };
         self.open_named_palette(entries, title);
     }
@@ -12491,12 +13013,26 @@ impl App {
         };
         let mut settings = unterm_settings::run_settings();
         settings.autonomy = autonomy;
+        settings.auto_approve = !matches!(autonomy, unterm_services::tool_risk::Autonomy::Cautious);
         if let Err(err) = unterm_settings::set_run_settings(settings) {
             self.show_notice(format!("Failed to save autonomy: {err}"));
             return;
         }
         self.show_notice(if is_zh {
-            format!("\u{2713} AI 安全级别已切换为: {}", autonomy.label())
+            match autonomy {
+                unterm_services::tool_risk::Autonomy::Balanced => {
+                    "\u{2713} AI 自动批准已开启：智能自动批准（仅拦截高危红线）".to_string()
+                }
+                unterm_services::tool_risk::Autonomy::Autonomous => {
+                    "\u{2713} AI 自动批准已切换为：全部自动放行（无弹窗）".to_string()
+                }
+                unterm_services::tool_risk::Autonomy::Full => {
+                    "\u{2713} AI 自动批准已切换为：完全权限".to_string()
+                }
+                unterm_services::tool_risk::Autonomy::Cautious => {
+                    "\u{2713} AI 自动批准已关闭：严格审批模式".to_string()
+                }
+            }
         } else {
             format!("\u{2713} AI Autonomy set to: {}", autonomy.label())
         });
@@ -17661,6 +18197,16 @@ impl App {
                 self.window.drawn_revision = None;
             }
         }
+        if let Some(view) = unterm_mcp::handler::pending_confirmation_view() {
+            if self.window.last_focused_confirmation != Some(view.id) {
+                self.window.last_focused_confirmation = Some(view.id);
+                self.focus_confirmation_agent(&view);
+            }
+        } else {
+            self.window.last_focused_confirmation = None;
+            self.window.confirm_card_rect = None;
+            self.window.confirm_hitboxes.clear();
+        }
         if self.window.occluded
             && self.window.drawn_confirmation
                 != unterm_mcp::handler::pending_confirmation_view().map(|v| v.id)
@@ -18206,7 +18752,15 @@ impl ApplicationHandler for App {
                         self.window.drawn_revision = None;
                     }
                     Ime::Commit(text) => {
-                        self.commit_ime_text(&text);
+                        let suppressed = self.window.state.as_ref().is_some_and(|live| {
+                            crate::win_chrome::should_suppress_winit_ime_commit(&live.window, &text)
+                        });
+                        if suppressed {
+                            self.window.preedit = crate::ime::Preedit::default();
+                            self.window.drawn_revision = None;
+                        } else {
+                            self.commit_ime_text(&text);
+                        }
                     }
                     Ime::Enabled => self.place_ime_candidates(),
                     Ime::Disabled => {
@@ -18958,7 +19512,7 @@ impl ApplicationHandler for App {
                 if state == ElementState::Pressed
                     && button == MouseButton::Left
                     && !secondary
-                    && self.click_confirmation_banner()
+                    && (self.click_confirmation_banner() || self.click_waiting_agent_alert())
                 {
                     return;
                 }
@@ -22067,9 +22621,140 @@ pub(crate) fn fallback_ascii_for_windows_vkey(
     Some(winit::keyboard::SmolStr::from(ch.encode_utf8(&mut buf)))
 }
 
+pub(crate) fn is_ai_cli_pane(facts: &crate::statsbar::Facts) -> bool {
+    if facts.agent_id.is_some() {
+        return true;
+    }
+    let title = facts.title.to_ascii_lowercase();
+    let proc_name = facts.process.to_ascii_lowercase();
+    const KNOWN: &[&str] = &[
+        "agy",
+        "antigravity",
+        "claude",
+        "codex",
+        "gemini",
+        "opencode",
+        "aider",
+        "cursor",
+    ];
+    KNOWN
+        .iter()
+        .any(|k| title.contains(k) || proc_name.contains(k))
+}
+
+/// Build the PTY keystroke sequence that clears the entire (possibly
+/// multi-line) active input buffer without sending `Ctrl+C` (which would abort
+/// running commands or streaming AI responses) or `Ctrl+D` (which exits an
+/// empty shell).
+pub(crate) fn build_clear_input_sequence(
+    is_plain_win_shell: bool,
+    modes: unterm_engine::PaneModesSnapshot,
+    screen_rows: usize,
+) -> String {
+    if is_plain_win_shell {
+        // PSReadLine (`RevertLine`) and `cmd.exe` both clear the entire
+        // (including multi-line) input buffer on a single Escape.
+        return "\x1b".to_string();
+    }
+    let kb_modes = key_encoding::KeyboardModes {
+        kitty: modes.kitty_keyboard,
+        modify_other_keys: modes.modify_other_keys,
+    };
+    let ctrl_e = key_encoding::encode_key_with(
+        termwiz::input::KeyCode::Char('e'),
+        termwiz::input::Modifiers::CTRL,
+        kb_modes,
+    )
+    .unwrap_or_else(|| "\x05".to_string());
+    let ctrl_k = key_encoding::encode_key_with(
+        termwiz::input::KeyCode::Char('k'),
+        termwiz::input::Modifiers::CTRL,
+        kb_modes,
+    )
+    .unwrap_or_else(|| "\x0b".to_string());
+    let ctrl_u = key_encoding::encode_key_with(
+        termwiz::input::KeyCode::Char('u'),
+        termwiz::input::Modifiers::CTRL,
+        kb_modes,
+    )
+    .unwrap_or_else(|| "\x15".to_string());
+    let down = if modes.application_cursor_keys {
+        "\x1bOB"
+    } else {
+        "\x1b[B"
+    };
+
+    // Sweep enough rows to clear every visible line of a multi-line prompt
+    // (hard `\n` newlines as well as soft-wrapped TUI visual rows) regardless
+    // of whether the cursor starts on the top, middle, or bottom line:
+    // 1. Move down to the bottom line of the input buffer (no-op at bottom).
+    // 2. Jump to end-of-line (`Ctrl+E`) and kill any remaining trailing lines
+    //    (`Ctrl+K` repeated) for editors where Down does not cross soft wraps.
+    // 3. Repeatedly kill the current line (`Ctrl+U`) and backspace across the
+    //    preceding newline/wrap (`\x7f`), finishing with a final `Ctrl+K` sweep.
+    let sweep = screen_rows.clamp(12, 48);
+    let mut seq = String::with_capacity(
+        sweep * (down.len() + ctrl_k.len() + ctrl_u.len() + 1) + ctrl_e.len() + ctrl_k.len(),
+    );
+    for _ in 0..sweep {
+        seq.push_str(down);
+    }
+    seq.push_str(&ctrl_e);
+    for _ in 0..sweep {
+        seq.push_str(&ctrl_k);
+    }
+    for _ in 0..sweep {
+        seq.push_str(&ctrl_u);
+        seq.push('\x7f');
+    }
+    seq.push_str(&ctrl_k);
+    seq
+}
+
 #[cfg(test)]
 mod ime_tests {
     use super::*;
+
+    #[test]
+    fn clear_input_sequence_uses_escape_for_plain_windows_shells() {
+        let seq = build_clear_input_sequence(true, unterm_engine::PaneModesSnapshot::default(), 30);
+        assert_eq!(seq, "\x1b");
+    }
+
+    #[test]
+    fn clear_input_sequence_sweeps_multiline_and_respects_terminal_modes() {
+        let legacy = build_clear_input_sequence(false, unterm_engine::PaneModesSnapshot::default(), 24);
+        assert_eq!(legacy.matches("\x1b[B").count(), 24);
+        assert!(legacy.contains("\x05"));
+        assert_eq!(legacy.matches("\x15\x7f").count(), 24);
+        assert!(!legacy.contains('\x03'), "must never send Ctrl+C");
+        assert!(!legacy.contains('\x04'), "must never send Ctrl+D");
+        assert!(!legacy.contains("\x1b[3~"), "must not send Delete (prints ~ in bare zsh)");
+
+        let mut modes = unterm_engine::PaneModesSnapshot::default();
+        modes.application_cursor_keys = true;
+        modes.kitty_keyboard = 1;
+        let kitty = build_clear_input_sequence(false, modes, 80);
+        // Clamped to 48 rows max.
+        assert_eq!(kitty.matches("\x1bOB").count(), 48);
+        assert!(kitty.contains("\x1b[101;5u")); // Ctrl+E under Kitty
+        assert!(kitty.contains("\x1b[107;5u")); // Ctrl+K under Kitty
+        assert_eq!(kitty.matches("\x1b[117;5u\x7f").count(), 48); // Ctrl+U + BS
+    }
+
+    #[test]
+    fn is_ai_cli_pane_detects_agents_even_without_agent_id() {
+        let mut facts = crate::statsbar::Facts::default();
+        assert!(!is_ai_cli_pane(&facts));
+        facts.title = "agy".to_string();
+        assert!(is_ai_cli_pane(&facts));
+        facts.title.clear();
+        facts.process = "claude-code".to_string();
+        assert!(is_ai_cli_pane(&facts));
+        facts.process.clear();
+        facts.agent_id = Some("codex".to_string());
+        assert!(is_ai_cli_pane(&facts));
+    }
 
     #[test]
     fn unidentified_windows_vkey_recovers_ascii_letters_and_digits() {

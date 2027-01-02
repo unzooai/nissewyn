@@ -1,5 +1,78 @@
 # Changelog
 
+## v0.76.7 — 2027-01-02
+
+### Fixed
+
+- **Eliminate Silent Windows Memory & Kernel Pool Creep (`unterm-app/src/git.rs`, `statsbar.rs`, `unterm-render/src/gpu.rs`, `unterm-services/src/cockpit/review.rs`, `unterm-engine/src/next_core/process_tree.rs`).**
+  - **Adaptive Git Polling (#91 + panel backoff):** backs off idle status-bar `git status` polling from 2 s up to 30 s (and 10 s while the Git side panel is open), watching `.git/HEAD`, `.git/index`, and `.git/logs/HEAD` mtimes (including worktrees) to catch commits, checkouts, amends, resets, and `git add` without spawning Windows `git` + child + `conhost.exe` triples — stopping drivers that leak kernel pool per process start from consuming gigabytes over days.
+  - **Reusable DX12/GPU Buffers:** `unterm-render` now reuses a persistent uniform buffer, a grow-only vertex buffer, a cached `blank_image_view`, and a CPU vertex scratch vector via `queue.write_buffer` instead of allocating and destroying fresh DX12 buffers on every frame.
+  - **Idle Auto-Checkpoint Deduplication & Backoff:** `cockpit::review::record_auto_checkpoint` resolves repository roots in pure Rust without spawning `git`, deduplicates by **tree SHA** (fixing the bug where timestamped commit SHAs never matched and wrote a fresh dangling commit + 6 `git` spawns every 60 s on idle agent panes), and backs off up to 5 minutes while unchanged.
+  - **Persistent Background Worker Threads:** replaced per-second / per-2 s OS thread creation in `statsbar`, `process_tree`, and `git` polling with single persistent channel-fed worker threads, eliminating ~100k daily OS thread creations (`DLL_THREAD_ATTACH/DETACH` churn on Windows) and keeping `procinfo`'s thread-local Windows process snapshot cache warm.
+- **API Agent Key Storage (`unterm-settings/src/api_agent.rs`, #89).**
+  - Stores API agent credentials in the OS credential store instead of plain config files.
+
+### Added
+
+- **Automated Dev Maintenance Workflow (`unterm-settings/src/dev_work.rs`, #90).**
+  - Collects feedback, runs coding agents in isolated branches, and opens draft PRs automatically.
+
+## v0.76.6 — 2026-12-26
+
+### Fixed
+
+- **Eliminate Repeated High-Risk Approval Prompts From External `agent.trust` / `agent.untrust` Calls (`unterm-mcp/src/handler.rs`).**
+  - Refuses `agent.trust` and `agent.untrust` from self-identified external MCP clients *before* entering `gate_risky`, logging the refusal to the audit trail instead of popping up a pointless `Risk::Destructive` confirmation card that would still be rejected even after the user clicked Allow (preventing background polling clients from triggering minute-by-minute approval storms).
+
+## v0.76.5 — 2026-12-26
+
+### Fixed
+
+- **1-Click Clear Input Now Clears Full Multi-Line Prompts (`unterm-app/src/window.rs`).**
+  - Upgraded `clear_input_box` (both the hover-reveal `⌫ 清空输入` pill and the `ClearInput` command/shortcut) from a single-line `Ctrl+U`/`Ctrl+K` to a safe, screen-height-adaptive multi-line sweep (`Down` → `Ctrl+E` → `Ctrl+K` → `Ctrl+U` + `Backspace`) that clears every line of multi-line pastes, `Shift+Enter` prompts, and soft-wrapped CJK paragraphs regardless of cursor row — without sending `Ctrl+C` (never aborts running commands/generations), `Ctrl+D` (never exits empty shells), or bare `Delete` (never prints `~` in default `zsh`).
+  - Automatically adapts to Kitty keyboard protocol (`CSI u`, used by `agy` and modern AI CLIs) and `application_cursor_keys` (`DECCKM`), while preserving single-key `Esc` (`RevertLine`) for plain Windows PowerShell / `cmd.exe` and preventing AI CLIs running inside PowerShell from being misclassified as plain shells.
+- **Windows IME Stale `GCS_RESULTSTR` Replay & Duplicate Commit Fix (`unterm-app/src/win_chrome.rs`, `window.rs`).**
+  - Eliminated the Windows IMM32 / `winit-0.30` bug where cancelling a pinyin composition (`Backspace` / `Esc` / `Shift` / focus change) or ending a partial composition (`GCS_RESULTSTR | GCS_COMPSTR` in WeType / Sogou) caused `WM_IME_ENDCOMPOSITION` to re-read IMM32's uncleared `GCS_RESULTSTR` buffer and re-insert previously processed Chinese text into the input box.
+  - Added a unified `ImeDedupState` state machine in the Win32 subclass that snapshots `GCS_RESULTSTR` at `WM_IME_STARTCOMPOSITION`, tracks active commits, suppresses stale `WM_IME_ENDCOMPOSITION` replays (while preserving intentional repeat phrases and genuine Hangul end-only commits), and deduplicates trailing `WM_IME_CHAR` and orphan `WM_IME_COMPOSITION` messages.
+
+## v0.76.4 — 2026-12-25
+
+### Improved
+
+- **Smart Auto-Approve On by Default & Unified Across All Surfaces (`unterm-gateway`, `unterm-services`, `unterm-mcp`, `unterm-settings`, `unterm-app`).**
+  - Enabled Smart Auto-Approve (`auto_approve = true` under `Balanced`) by default across external MCP clients, native GUI, Web Settings, and hosted Console sessions (fixing the gap where Unterm itself did not wire `set_client_autonomy` for external MCP clients).
+  - Separated everyday development commands (workspace `rm`/`del`/`Remove-Item`, `kill`/`pkill`/`taskkill`, non-force `git push`/`git reset`/`git checkout`/`git clean`, `ssh`, `curl -X POST`, `gh pr/issue`, `brew`/`winget`/`apt` installs) from genuine catastrophic red lines (`is_catastrophic_command`: root/home/system deletion, disk format/shutdown, `sudo`/`runas`/`curl | sh`/`reg delete`, `git push --force`/`--delete`, `terraform destroy`, `kubectl delete`, cloud deletions, `npm`/`cargo` publish, credentials, payments, and browser send/publish commits).
+  - Made `[A] Auto (session)` (`本会话自动批`) genuinely suppress repeat shell prompts for that agent during the current session, and fixed Web Settings `/api/console/run-settings` reading `.settings` so autonomy changes persist cleanly on refresh.
+- **High-Contrast Alert Card, Auto-Switch to Asking Agent & Clickable Waiting-Agent Jump Pill (`unterm-app/src/window.rs`, `confirm.rs`, `unterm-mcp/src/handler.rs`).**
+  - Replaced the thin monochrome confirmation strip with a prominent 2-row floating ember/amber alert card featuring an outer glow, 5px warning stripe, risk badge (`⚠ 高危破坏拦截` / `🔐 敏感凭证审批` / `💳 资金操作审批` / `🌐 外部发布审批`), explicit agent + Tab/Pane location, highlighted monospace command box, and pixel-accurate colored action pills (`Enter 允许` / `A 本会话自动批` / `Esc 拒绝`).
+  - Automatically switches focus to the asking agent's Tab & Pane (resolving `pane_id` directly or via connection caller pane / Cockpit agent snapshot) and triggers OS attention (`UserAttentionType::Critical`) so users never confuse which agent is asking.
+  - Added a clickable amber floating jump pill when a background tab's CLI agent enters `WaitingForUser`, jumping straight to that agent's tab and pane on click.
+
+### Fixed
+
+- **Windows Elevated Instance Visibility & Stale `PATH` Shadowing Diagnostics (`unterm-cli/src/instance.rs`, `client.rs`, `setup_ai.rs`, #88).**
+  - `unterm-cli instance list` on Windows now inspects live `unterm.exe` processes via native Win32 Toolhelp32 and reports a clear note whenever an elevated (Administrator) Unterm instance is running outside non-elevated UIPI reach.
+  - `product_version_mismatch` errors now display both the active CLI path and any detected official install path, and `unterm-cli setup-ai` explicitly warns when an older `unterm-cli` earlier on `PATH` (such as `~/.cargo/bin`) shadows the installed binary.
+
+## v0.76.3 — 2026-12-23
+
+### Added
+
+- **Built-In Agent Skill Auto-Distribution (`assets/skills/unterm/SKILL.md`, `unterm-cli/src/setup_ai.rs`).**
+  - Ships a canonical `SKILL.md` teaching AI agents when and how to drive Unterm via MCP and the 18 core `unterm-cli` commands, including `$UNTERM_PANE` self-pane safety rules.
+  - `unterm-cli setup-ai` automatically installs it into the shared standard path (`~/.agents/skills/unterm/SKILL.md`) and into every detected agent's skills directory across all 9 supported agents (Claude Code, Antigravity CLI, Codex CLI, Gemini CLI, Kimi Code, Qwen Code, Cursor `.cursor/skills` + `.cursor/rules/unterm.mdc`, Windsurf, and OpenCode). Managed files are idempotent, never overwrite user-authored skills, and uninstall cleanly with `--remove`.
+- **Automatic Cross-Platform CLI `PATH` Setup & One-Line Installer Readiness (`unterm-cli/src/setup_ai.rs`, `web/public/install.sh`, `web/public/install.ps1`).**
+  - On macOS and Linux, `setup-ai` generates managed `~/.local/bin/{unterm-cli,unterm}` wrappers and ensures `~/.local/bin` is on login shell `PATH` (`~/.zshrc`, `~/.bashrc`, `~/.profile`); on Windows, it ensures the `unterm-cli.exe` directory is on user `HKCU\Environment\Path` (covering portable ZIP installs as well as MSI).
+  - `install.sh` and `install.ps1` automatically run `unterm-cli setup-ai` at the end of installation so MCP, Skills, and CLI `PATH` are ready immediately.
+  - Upgraded `setup-ai.stamp` in `unterm-mcp/src/server.rs` with a fast detected-agent fingerprint so newly installed agents auto-sync on the next Unterm launch.
+- **IDE External Terminal Integration & `--prefer-unterm` Agent Takeover Mode (`unterm-cli/src/setup_ai.rs`, `cockpit_hooks.rs`, `agent.rs`).**
+  - Automatically wires `terminal.external.*Exec` to Unterm for Cursor, Windsurf, VS Code, and Antigravity IDE (respecting existing custom user terminals unless `--prefer-unterm` is passed).
+  - Adds `unterm-cli setup-ai --prefer-unterm` for stronger agent routing instructions plus an optional non-blocking Claude Code `PreToolUse(Bash)` hook (`unterm-cli agent prefer-unterm-hook`) that nudges Bash calls to Unterm while Unterm is running, supports `UNTERM_STRICT_TAKEOVER=1` for strict blocking, and passes through transparently whenever Unterm is offline.
+- **OS-Level Default Terminal Across Windows 11, macOS & Linux (`unterm-cli/src/default_terminal.rs`, `defterm_bridge.rs`, `unterm-app/src/win_defterm.rs`, `args.rs`, `installer/Unterm.wxs`, `ci/deploy.sh`).**
+  - **Windows 11**: Full Microsoft `ITerminalHandoff` / `ITerminalHandoff2` / `ITerminalHandoff3` COM `LocalServer32` (`CLSID {9D4E7B62-8C3A-4E15-B4F1-7A2E9C0D5812}`) with 256-bit authenticated localhost raw-VT/resize bridge (`_defterm-bridge`), native Win32 Registry `HKCU\Console\%%Startup` (`DelegationTerminal` + `PackagedCom`-aware `OpenConsole` `DelegationConsole`) with backup/restore, and MSI CLSID + `App Paths` pre-registration.
+  - **macOS**: Direct CoreServices LaunchServices FFI registering `ai.unzoo.unterm` as the default handler for `.command` shell scripts (`com.apple.terminal.shell-script`) with backup/restore.
+  - **Linux**: Writes `~/.config/xdg-terminals.list` (`ai.unzoo.unterm.desktop`), updates GNOME `gsettings` and KDE `kdeglobals`, registers `/usr/bin/x-terminal-emulator` via `.deb` `DEBIAN/postinst` & `prerm` (`update-alternatives`), and adds `-e` / `-x` / `--working-directory` / `-Embedding` CLI compatibility in `unterm`.
+
 ## v0.76.2 — 2026-12-21
 
 ### Fixed
