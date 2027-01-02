@@ -749,7 +749,7 @@ export function Overview({
   onDecide,
 }: Common & {
   board: DevBoard;
-  onOpen: (project: string) => void;
+  onOpen: (project: string, tab?: "list" | "release" | "settings" | "plan" | "health") => void;
   onDecide?: (sessionId: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
 }) {
   const { got: used } = useAsked<{ today: unknown; projects: Sum[]; agents: Sum[]; cost_unknown: number }>(() => runtime.devPost("ledger", {}), "all");
@@ -1013,7 +1013,7 @@ export function Overview({
                     <strong>[{p.name}]</strong> {t("发版 {version}", { version: p.release?.version ?? "" })} ·{" "}
                     <span className="plugins-hint">{releaseText(p.release!.state)}</span>
                   </div>
-                  <button type="button" className="dev-button is-primary" onClick={() => onOpen(p.id)}>
+                  <button type="button" className="dev-button is-primary" onClick={() => onOpen(p.id, "release")}>
                     {t("去项目确认发版")}
                   </button>
                 </div>

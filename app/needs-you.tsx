@@ -56,7 +56,7 @@ export function NeedsYou({ needs, runtime, onOpenTask, onOpenDev, onDone }: Prop
             {item.view.ask ? <p className="needs-you-text">{item.view.ask}</p> : null}
             <footer>
               <button type="button" className="primary" onClick={() => onOpenDev(item.source.project ?? null, item.source.what === "health" ? "health" : item.source.what === "direction" || item.source.what === "ideas" ? "plan" : null)}>
-                {t("去软件开发看")}
+                {t("去工坊看")}
               </button>
             </footer>
           </section>

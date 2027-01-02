@@ -306,7 +306,7 @@ export function PluginsView({ runtime, notify }: { runtime: Port; notify: (messa
         ))}
         {data && data.plugins.length === 0 ? (
           <p className="plugins-empty">
-            {t("还没有插件。插件是一个带 unzoo-plugin.json 的文件夹：有自己的控制页面、状态，以及给智能体用的工具。")}
+            {t("还没有小应用。小应用是基于 Unterm 内核与 AI 订阅运行的独立应用（含 unzoo-plugin.json）：有自己的控制页面、常驻状态以及给智能体用的工具。")}
           </p>
         ) : null}
         {adding ? (
@@ -321,8 +321,8 @@ export function PluginsView({ runtime, notify }: { runtime: Port; notify: (messa
               autoFocus
               value={dir}
               onChange={(event) => setDir(event.target.value)}
-              placeholder={t("插件文件夹的路径")}
-              aria-label={t("插件文件夹的路径")}
+              placeholder={t("小应用文件夹的路径")}
+              aria-label={t("小应用文件夹的路径")}
             />
             <div className="plugins-add-actions">
               {inDesktopApp() && (
@@ -342,7 +342,7 @@ export function PluginsView({ runtime, notify }: { runtime: Port; notify: (messa
         ) : (
           <button type="button" className="plugins-add-open" onClick={() => setAdding(true)}>
             <FolderPlus size={14} aria-hidden="true" />
-            {t("添加插件")}
+            {t("添加小应用")}
           </button>
         )}
       </aside>
@@ -360,7 +360,7 @@ export function PluginsView({ runtime, notify }: { runtime: Port; notify: (messa
                   {statusLabel(plugin)}
                 </span>
               </div>
-              <nav className="plugins-tabs" aria-label={t("插件")}>
+              <nav className="plugins-tabs" aria-label={t("小应用")}>
                 {plugin.hasPage ? (
                   <button type="button" className={effectiveTab === "page" ? "is-active" : ""} onClick={() => setTab("page")}>
                     <Puzzle size={14} aria-hidden="true" />
@@ -459,7 +459,7 @@ function PluginSettings({
         <section className="plugins-card">
           <h3>{t("账号与模型")}</h3>
           <p className="plugins-card-intro">
-            {t("每个角色单独指定：浏览器角色用哪个浏览器身份（登录的是哪个账号），智能体角色用哪个智能体和模型。改了之后插件会重启来读取。")}
+            {t("每个角色单独指定：浏览器角色用哪个浏览器身份（登录的是哪个账号），智能体角色用哪个智能体和模型。改了之后小应用会重启来读取。")}
           </p>
           {plugin.roles.map((role) => (
             <RoleRow key={role.name} plugin={plugin} role={role} profiles={profiles} busy={busy} act={act} runtime={runtime} />

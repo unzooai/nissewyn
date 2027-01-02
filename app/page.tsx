@@ -4781,7 +4781,7 @@ export default function HomePage() {
       meta: artifact.type,
       icon: artifactIconMap[artifact.type],
     }));
-    const viewResults: SearchResult[] = navItems.map((item) => ({
+    const viewResults: SearchResult[] = (runtimeMode ? runtimeNavItems : navItems).map((item) => ({
       key: `view-${item.id}`,
       kind: "view",
       id: item.id,
@@ -4862,6 +4862,7 @@ export default function HomePage() {
     deferredApprovalCount,
     query,
     recentSearchKeys,
+    runtimeMode,
     tasks,
   ]);
 
@@ -11392,7 +11393,13 @@ export default function HomePage() {
               </div>
             )}
             <NeedsYou
-              needs={needs}
+              needs={needs.filter(
+                (item) =>
+                  item.source.type !== "dev" ||
+                  item.source.what === "health" ||
+                  item.source.what === "direction" ||
+                  item.source.what === "ideas",
+              )}
               runtime={workspaceProvider.runtime}
               onOpenTask={openTask}
               onOpenDev={(project, tab) => {
@@ -12275,7 +12282,13 @@ export default function HomePage() {
         {activeView === "approvals" && (
           <section className="approvals-view">
             <NeedsYou
-              needs={needs}
+              needs={needs.filter(
+                (item) =>
+                  item.source.type !== "dev" ||
+                  item.source.what === "health" ||
+                  item.source.what === "direction" ||
+                  item.source.what === "ideas",
+              )}
               runtime={workspaceProvider.runtime}
               onOpenTask={openTask}
               onOpenDev={(project, tab) => {
@@ -12789,7 +12802,9 @@ export default function HomePage() {
                 <CheckCircle2 size={34} />
                 <h2>{t("所有操作都处理完了")}</h2>
                 <p>{t("任务会继续在后台运行，有新的决定需要你处理时会再次提醒。")}</p>
-                <button type="button" onClick={() => openView("home")}>{t("返回首页")}</button>
+                <button type="button" onClick={() => openView(runtimeMode ? "workbench" : "home")}>
+                  {runtimeMode ? t("返回总台") : t("返回首页")}
+                </button>
               </div>
             )}
           </section>

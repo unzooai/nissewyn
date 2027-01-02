@@ -419,4 +419,11 @@ export const enPage24: Record<string, string> = {
   "{activeApprovalCount} 项操作等待你确认": "{activeApprovalCount} actions waiting for your approval",
   "高风险命令或外部操作需要你点头后才会继续执行。": "High-risk commands or external actions wait for your confirmation before running.",
   "去处理审批": "Review approvals",
+  "返回总台": "Back to Workbench",
+  "去工坊看": "Open in Workshop",
+  "工坊交来的": "From Workshop",
+  "还没有小应用。小应用是基于 Unterm 内核与 AI 订阅运行的独立应用（含 unzoo-plugin.json）：有自己的控制页面、常驻状态以及给智能体用的工具。": "No mini-apps yet. A mini-app is a standalone app powered by the Unterm kernel and your AI subscriptions (with unzoo-plugin.json), with its own control page, state, and agent tools.",
+  "小应用文件夹的路径": "Path to the mini-app folder",
+  "添加小应用": "Add mini-app",
+  "每个角色单独指定：浏览器角色用哪个浏览器身份（登录的是哪个账号），智能体角色用哪个智能体和模型。改了之后小应用会重启来读取。": "Set each role on its own: a browser role uses a browser identity (the account signed in there), and an agent role uses an agent and model. The mini-app restarts to pick up changes.",
 };

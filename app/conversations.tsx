@@ -182,8 +182,8 @@ export function Conversations(props: ConversationsProps) {
                     <span className="conversation-list-copy">
                       <strong>{task.title}</strong>
                       <small>
-                        {/* 软件开发的一轮做完了，不等于软件做好了。 */}
-                        {status === "done" && task.id.startsWith("dev-item-") ? t("软件开发") : conversationStatusLabel(status)}
+                        {/* 软件工坊的一轮做完了，不等于软件做好了。 */}
+                        {status === "done" && task.id.startsWith("dev-item-") ? t("软件工坊") : conversationStatusLabel(status)}
                         {latest?.startedAt ? ` · ${shortTime(latest.startedAt)}` : ""}
                       </small>
                     </span>
@@ -306,7 +306,7 @@ function NewConversation({ onStart, onSelect, newNonce, newText, notice, agentNa
               }}
             >
               {one === "task" ? <MessageSquarePlus size={14} aria-hidden="true" /> : <Code2 size={14} aria-hidden="true" />}
-              {one === "task" ? t("日常任务") : t("软件开发")}
+              {one === "task" ? t("日常任务") : t("软件工坊")}
             </button>
           ))}
         </div>
@@ -1219,7 +1219,7 @@ function Turn({
 
   return (
     <div className="conversation-turn">
-      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("软件开发交来的") : undefined} />}
+      {prompt && <UserMessage text={prompt} note={scheduled ? t("定时运行") : watched ? t("有变化时运行") : delegated ? t("另一个智能体交来的") : maintaining ? t("工坊交来的") : undefined} />}
       {askingAgain && <p className="conversation-quiet">{t("后台服务重启过，刚才的问题没等到你回答，它接着问。")}</p>}
       <AttachedChips items={turn.attached ?? []} />
       {turn.taken_over && (

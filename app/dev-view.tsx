@@ -261,13 +261,13 @@ export function DevView({
             busy={busy}
             act={act}
             onDecide={decide}
-            onOpen={(id) => {
+            onOpen={(id, nextTab) => {
               if (onOpenProject) {
-                onOpenProject(id, "list");
+                onOpenProject(id, nextTab ?? "list");
               } else {
                 setSelected(id);
                 setOverview(false);
-                setTab("list");
+                setTab(nextTab ?? "list");
               }
             }}
           />
@@ -372,10 +372,10 @@ export function DevView({
             busy={busy}
             act={act}
             onDecide={decide}
-            onOpen={(id) => {
+            onOpen={(id, nextTab) => {
               setSelected(id);
               setOverview(false);
-              setTab("list");
+              setTab(nextTab ?? "list");
             }}
           />
         ) : project && board ? (
