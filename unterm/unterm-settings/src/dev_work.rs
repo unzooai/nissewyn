@@ -2121,18 +2121,34 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
     Ok(())
 }
 
-/// A conversation goes on for days: while nothing is changed in its copy, the
-/// copy follows the project.
+/// Keep an idle worktree aligned with the project's latest base branch:
+/// - If nothing was changed yet, fast-forward directly.
+/// - If there are clean local commits not yet pushed to a PR, rebase cleanly
+///   onto the newer base (aborting safely on any conflict) so upstream CI/test
+///   fixes on `main` are picked up automatically.
 fn bring_up_to_date(project: &Project, item: &mut Item) -> Result<()> {
     let dir = Path::new(&item.worktree);
-    if !git(dir, &["status", "--porcelain"])?.is_empty() || git(dir, &["rev-parse", "HEAD"])? != item.base_commit {
+    if !git(dir, &["status", "--porcelain"])?.is_empty() {
         return Ok(());
     }
+    let head = git(dir, &["rev-parse", "HEAD"])?;
     let commit = newest_base(project)?;
-    if commit != item.base_commit {
+    if commit == item.base_commit {
+        return Ok(());
+    }
+    if head == item.base_commit {
         git(dir, &["reset", "--hard", &commit])?;
         update_item(&item.id, |i| (i.base_commit, i.head) = (commit.clone(), commit.clone()))?;
         item.base_commit = commit;
+    } else if !item.pushed {
+        if git(dir, &["rebase", &commit]).is_ok() {
+            let new_head = git(dir, &["rev-parse", "HEAD"])?;
+            update_item(&item.id, |i| (i.base_commit, i.head) = (commit.clone(), new_head.clone()))?;
+            item.base_commit = commit;
+            item.head = new_head;
+        } else {
+            let _ = git(dir, &["rebase", "--abort"]);
+        }
     }
     Ok(())
 }
@@ -4642,6 +4658,22 @@ mod tests {
         let project = read().unwrap().project(&p).unwrap().clone();
         bring_up_to_date(&project, &mut i).unwrap();
         assert!(Path::new(&dir).join("later.txt").exists() && now_it_is().base_commit == i.base_commit);
+
+        // An unpushed committed branch also rebases cleanly onto newer main.
+        std::fs::write(Path::new(&dir).join("branch-only.txt"), "local\n").unwrap();
+        sh(Path::new(&dir), &["add", "-A"]);
+        sh(Path::new(&dir), &["commit", "-q", "-m", "local work"]);
+        std::fs::write(mine.join("upstream-fix.txt"), "fix\n").unwrap();
+        sh(&mine, &["add", "-A"]);
+        sh(&mine, &["commit", "-q", "-m", "upstream fix"]);
+        sh(&mine, &["push", "-q", "origin", "main"]);
+        bring_up_to_date(&project, &mut i).unwrap();
+        assert!(Path::new(&dir).join("upstream-fix.txt").exists(), "unpushed branch picked up upstream fix");
+        assert!(Path::new(&dir).join("branch-only.txt").exists(), "local commit preserved across rebase");
+        assert_eq!(now_it_is().base_commit, i.base_commit);
+        // Reset branch-only commit before testing dirty-worktree protection below.
+        sh(Path::new(&dir), &["reset", "--hard", &i.base_commit]);
+
         std::fs::write(Path::new(&dir).join("a.txt"), "two\n").unwrap();
         std::fs::write(Path::new(&dir).join("new.txt"), "n\n").unwrap();
         bring_up_to_date(&project, &mut i).unwrap();
