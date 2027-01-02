@@ -463,10 +463,11 @@ fn subcommand<'a>(words: &'a [String]) -> Option<&'a str> {
 }
 
 /// Non-recursive removal of named scratch files strictly inside `/tmp/`
-/// (or `/private/tmp/`, `/var/tmp/`), with no globs, no path traversal,
-/// and no variable expansion — e.g. `rm -f /tmp/qg_out.txt` after capturing
-/// test output. Recursive deletes, globs, or anything outside temp dirs
-/// remain `Risk::Destructive`.
+/// (or `/private/tmp/`, `/var/tmp/`) or an agent's own governed scratch folder
+/// (`/.nissewyn/governed/.../scratch/<file>`), with no globs, no path
+/// traversal, and no variable expansion — e.g. `rm -f /tmp/qg_out.txt` or
+/// cleaning up a one-off helper script after running it. Recursive deletes,
+/// globs, or anything outside temp/scratch dirs remain `Risk::Destructive`.
 fn is_safe_tmp_file_delete(words: &[String]) -> bool {
     if has_short(words, 'r') || has(words, &["--recursive"]) {
         return false;
@@ -487,11 +488,17 @@ fn is_safe_tmp_file_delete(words: &[String]) -> bool {
         return false;
     }
     targets.into_iter().all(|t| {
-        let Some(rest) = t
+        let rest = t
             .strip_prefix("/tmp/")
             .or_else(|| t.strip_prefix("/private/tmp/"))
             .or_else(|| t.strip_prefix("/var/tmp/"))
-        else {
+            .or_else(|| {
+                let norm = t.replace('\\', "/");
+                norm.contains("/.nissewyn/governed/")
+                    .then(|| t.rsplit_once("/scratch/").map(|(_, tail)| tail))
+                    .flatten()
+            });
+        let Some(rest) = rest else {
             return false;
         };
         !rest.is_empty()
@@ -876,6 +883,7 @@ mod tests {
             "rm -f /tmp/qg_out.txt",
             "rm /tmp/build.log",
             "rm -f /var/tmp/test_run.log /private/tmp/out.txt",
+            "rm -f /Users/alex/.nissewyn/governed/agy-agent-1/antigravity-cli/brain/abc/scratch/apply_i18n.mjs",
             r#"cd app && node scripts/quality-gate.mjs --fast > /tmp/qg_out.txt 2>&1; rm -f /tmp/qg_out.txt"#,
         ] {
             assert_eq!(risk(command), Risk::Exec, "tmp file cleanup should not stall autonomous work: {command}");
