@@ -4480,6 +4480,9 @@ pub fn note_console_watching() {
 static CLIENT_AUTONOMY: std::sync::OnceLock<fn() -> unterm_services::tool_risk::Autonomy> =
     std::sync::OnceLock::new();
 
+/// Whether Smart Auto-Approve is enabled for external MCP clients (default ON).
+static CLIENT_AUTO_APPROVE: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
 /// Judge a terminal write by an agent connected from outside -- the user's
 /// own Claude Code, Cursor, Codex -- the way the agents the product runs are
 /// judged: by how risky this write is, against how much the user lets agents
@@ -4493,8 +4496,17 @@ pub fn set_client_autonomy(source: fn() -> unterm_services::tool_risk::Autonomy)
     let _ = CLIENT_AUTONOMY.set(source);
 }
 
+/// Wire the Smart Auto-Approve toggle (default ON) for external MCP clients.
+pub fn set_client_auto_approve(source: fn() -> bool) {
+    let _ = CLIENT_AUTO_APPROVE.set(source);
+}
+
 fn client_autonomy() -> Option<unterm_services::tool_risk::Autonomy> {
     CLIENT_AUTONOMY.get().map(|source| source())
+}
+
+fn client_auto_approve() -> bool {
+    CLIENT_AUTO_APPROVE.get().is_some_and(|source| source())
 }
 
 /// How risky a terminal write is: what the method may do, raised by what the
@@ -4778,6 +4790,7 @@ pub struct ConfirmationView {
     pub input_preview: String,
     pub pane_id: u64,
     pub method: String,
+    pub risk: String,
     pub requested_at: String,
 }
 
@@ -4990,6 +5003,7 @@ pub fn pending_confirmation_view() -> Option<ConfirmationView> {
             input_preview: p.input_preview.clone(),
             pane_id: p.pane_id,
             method: p.method.clone(),
+            risk: p.risk.clone(),
             requested_at: p.requested_at.clone(),
         })
 }
@@ -6058,6 +6072,22 @@ impl McpHandler {
         //
         // Central on purpose: a per-method check is one somebody forgets to
         // add to the next destructive method, and the failure is silent.
+        // `agent.trust` / `agent.untrust` are unconditionally refused for
+        // self-identified external agents. Reject before `gate_risky` so
+        // callers cannot trigger a pointless Destructive confirmation banner
+        // that would still be refused even if the user clicked Allow.
+        if matches!(method, "agent.trust" | "agent.untrust")
+            && !crate::approvals::is_internal(ctx)
+            && current_agent_label() != "anonymous"
+        {
+            let msg = if method == "agent.trust" {
+                "refused: an agent cannot grant trust to itself; manage trust from Settings or CLI"
+            } else {
+                "refused: an agent cannot modify trust settings; manage trust from Settings or CLI"
+            };
+            self.audit(method, None, &format!("failed: {msg}"));
+            return Err(anyhow!("{msg}"));
+        }
         if let Err(refusal) = self.gate_risky(ctx, method, params) {
             return Err(refusal);
         }
@@ -7368,7 +7398,9 @@ impl McpHandler {
         {
             return Ok(());
         }
-        if let Some(level) = client_autonomy().filter(|level| level.allows(risk)) {
+        if let Some(level) =
+            client_autonomy().filter(|level| level.allows_command(risk, None, client_auto_approve()))
+        {
             self.audit(
                 "mcp.confirm.autonomy",
                 None,
@@ -7377,6 +7409,17 @@ impl McpHandler {
             return Ok(());
         }
         let preview = risky_preview(method, risk, params);
+        let focus_pane_id: u64 = params
+            .get("id")
+            .or_else(|| params.get("pane_id"))
+            .and_then(|v| v.as_u64())
+            .filter(|&id| id != 0)
+            .unwrap_or_else(|| {
+                CURRENT_CONN_ID
+                    .with(|cell| *cell.borrow())
+                    .and_then(|cid| mcp_state().lock().panes_by_connection.get(&cid).copied())
+                    .unwrap_or(0) as u64
+            });
 
         // Nobody to ask means no. An action performed because there was no
         // window to raise the question is the exact outcome this gate exists
@@ -7406,7 +7449,7 @@ impl McpHandler {
                     request_id: format!("cfm_{id}"),
                     agent: agent.clone(),
                     method: method.to_string(),
-                    pane_id: 0,
+                    pane_id: focus_pane_id,
                     window_id: None,
                     input_preview: preview.clone(),
                     risk: risk.as_str().to_string(),
@@ -7422,7 +7465,7 @@ impl McpHandler {
                     "id": confirm_id,
                     "agent": agent,
                     "method": method,
-                    "pane_id": 0,
+                    "pane_id": focus_pane_id,
                     "input_preview": preview,
                     "timeout_ms": timeout_ms,
                     "risk": risk.as_str(),
@@ -7605,12 +7648,22 @@ impl McpHandler {
         let needs_banner = if trusted_static {
             false
         } else if let Some(level) = ceiling {
-            // Each write on its own merits. Having said yes to one command
-            // is not having said yes to the next, so the session set does
-            // not count here: an "always allow" is a grant at its risk.
+            // Each write on its own merits, using Smart Auto-Approve (default ON)
+            // when enabled. If the user explicitly clicked "[A] Auto-approve
+            // this agent for session" on a banner, honor that session trust
+            // for shell writes (never silently bypassing Financial/CredentialAccess).
             if matches!(policy, unterm_services::settings::McpInputConfirmation::Never) {
                 false
-            } else if level.may(risk, Some(input)) && !reaches_out {
+            } else if client_auto_approve()
+                && already_confirmed
+                && !reaches_out
+                && !matches!(
+                    risk,
+                    unterm_gateway::Risk::CredentialAccess | unterm_gateway::Risk::Financial
+                )
+            {
+                false
+            } else if level.allows_command(risk, Some(input), client_auto_approve()) && !reaches_out {
                 self.audit(
                     "mcp.confirm.autonomy",
                     Some(&pane_id.to_string()),
@@ -7673,6 +7726,14 @@ impl McpHandler {
         // forwards the question to the attached window, which answers it
         // from *its* copy of the same queue. The window's own UI code
         // never learns the difference.
+        let focus_pane_id = if pane_id != 0 {
+            pane_id
+        } else {
+            CURRENT_CONN_ID
+                .with(|cell| *cell.borrow())
+                .and_then(|cid| mcp_state().lock().panes_by_connection.get(&cid).copied())
+                .unwrap_or(0)
+        };
         let timeout_ms = cfg.mcp_confirmation_timeout_ms.max(1000);
         let confirm_id = {
             let mut state = mcp_state().lock();
@@ -7685,7 +7746,7 @@ impl McpHandler {
                     request_id: format!("cfm_{id}"),
                     agent: agent.clone(),
                     method: method.to_string(),
-                    pane_id: pane_id as u64,
+                    pane_id: focus_pane_id as u64,
                     window_id: None,
                     input_preview: preview.clone(),
                     risk: risk.as_str().to_string(),
@@ -7701,7 +7762,7 @@ impl McpHandler {
                     "id": confirm_id,
                     "agent": agent,
                     "method": method,
-                    "pane_id": pane_id,
+                    "pane_id": focus_pane_id,
                     "input_preview": preview,
                     "timeout_ms": timeout_ms,
                     // So "always allow" grants exactly what was on screen.

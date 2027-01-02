@@ -91,6 +91,12 @@ pub struct RunSettings {
     /// for exactly that (see `TaskContext::unattended`).
     #[serde(default)]
     pub unattended: bool,
+    /// Smart Auto-Approve (the terminal's own setting, default ON there; a
+    /// product built on this console never uses it): lets everyday dev commands flow
+    /// unasked while still prompting on catastrophic red lines (root/home
+    /// deletion, force push, disk format, credentials, payments).
+    #[serde(default = "smart_default")]
+    pub auto_approve: bool,
     /// The Unzoo Browser profile the agents browse in. Empty: their own
     /// (`browser::RESERVED_PROFILE`).
     #[serde(default)]
@@ -129,6 +135,11 @@ fn yes() -> bool {
     true
 }
 
+/// Whether Smart Auto-Approve exists here at all: only in the terminal itself.
+pub(crate) fn smart_default() -> bool {
+    unterm_protocol::product_name() == "Unterm"
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
@@ -137,6 +148,7 @@ impl Default for RunSettings {
             governed: true,
             autonomy: Autonomy::default(),
             unattended: false,
+            auto_approve: smart_default(),
             browser_profile: String::new(),
             limits: super::usage::Limits::default(),
             fallback_agent: String::new(),
@@ -4142,6 +4154,24 @@ mod tests {
 
     fn at(text: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    /// The terminal may let pushes and deletions through by itself; a product
+    /// built on this console leaves that to the level the person picked.
+    #[test]
+    fn a_product_never_gets_smart_auto_approve() {
+        let _env = crate::test_env::EnvGuard::new();
+        std::env::set_var("UNTERM_PRODUCT_NAME", "Nissewyn");
+        let (product, settings) = (smart_default(), RunSettings::default());
+        std::env::remove_var("UNTERM_PRODUCT_NAME");
+        assert!(!product && !settings.auto_approve);
+        assert!(smart_default());
+        for (risk, command) in [
+            (unterm_gateway::Risk::ExternalSideEffect, "git push origin main"),
+            (unterm_gateway::Risk::Destructive, "rm -rf dist"),
+        ] {
+            assert!(!Autonomy::Balanced.allows_command(risk, Some(command), false), "{command}");
+        }
     }
 
     #[test]

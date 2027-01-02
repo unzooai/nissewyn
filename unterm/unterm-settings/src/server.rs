@@ -82,7 +82,14 @@ pub fn start_web_settings_server(auth_token: String) -> u16 {
                 level => level,
             }
         });
+    } else {
+        unterm_mcp::handler::set_client_autonomy(|| crate::console_tasks::run_settings().autonomy);
     }
+    // Smart Auto-Approve is the terminal's own setting. A product built on
+    // this console has levels the person picks and does not widen them.
+    unterm_mcp::handler::set_client_auto_approve(|| {
+        crate::console_tasks::smart_default() && crate::console_tasks::run_settings().auto_approve
+    });
     // An update may have changed the built-in skills: refresh the copies in
     // the clients the person connected.
     let _ = thread::Builder::new().name("skills-sync".into()).spawn(|| {
