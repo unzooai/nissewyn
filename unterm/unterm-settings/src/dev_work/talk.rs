@@ -60,7 +60,7 @@ impl Said {
 /// One thing an answer did, or asks to do.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Did {
-    /// develop | add | start | later | first | stop | dismiss | revise | collect | check | kept | not_kept
+    /// develop | add | redesign | logo | start | later | first | stop | dismiss | revise | collect | check | kept | not_kept
     pub what: String,
     #[serde(default)]
     pub item: String,
@@ -316,6 +316,9 @@ another one\", \"put it on the list\", several unrelated things at once). words:
 asks for it, copied exactly, character for character; leave it out to use the whole new message.\n\
 - revise: more to say to the agent of one particular item that is queued, working, held, failed, branch or pr. words \
 as for add.\n\
+- redesign: the person wants the whole interface to look different or better (\"redo the UI\", \"make it prettier\"), not one button or one fault. \
+Drawings are made and they pick one before anything is changed. words as for add.\n\
+- logo: the same for the logo or the icon.\n\
 - start: start an item that is listed or failed.\n",
         name = project.name,
     );
@@ -433,6 +436,14 @@ fn carry_out(said: &Said, answer: Answer) -> Result<Vec<Did>> {
             }
             let item = change(|b| Ok(add(b, &said.project, &words)))?;
             out.push(Did { what: "add".into(), item: item.id, title: item.title, state: "done".into(), ..Did::default() });
+            continue;
+        }
+        if let Some(kind) = [("redesign", "ui"), ("logo", "logo")].iter().find(|(w, _)| *w == what).map(|(_, k)| *k) {
+            let asked = design::ask_for(&json!({"id": said.project, "kind": kind, "say": own_words(&book, said, asked.words.as_deref())}));
+            out.push(match asked {
+                Ok(item) => Did { what: what.into(), item, state: "done".into(), ..Did::default() },
+                Err(e) => Did { what: what.into(), state: "refused".into(), why: format!("{e:#}"), ..Did::default() },
+            });
             continue;
         }
         if what == "collect" {

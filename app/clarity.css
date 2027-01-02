@@ -28231,6 +28231,27 @@ body {
 .dev-points .link-button { font-size: 12px; }
 .dev-view .plugins-setting > input[type="checkbox"] { justify-self: start; align-self: flex-start; width: 16px; height: 16px; }
 .dev-brief a { color: var(--clarity-blue); }
+.dev-list section > .link-button, .dev-points .link-button { align-self: flex-start; font-size: 13px; }
+.dev-list h3 { font-weight: 600; }
+.dev-looks { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dev-look-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.dev-look-tabs button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px 6px 7px; border: 1px solid var(--clarity-line-strong); border-radius: 10px; background: var(--clarity-panel); color: var(--clarity-ink); font: inherit; font-size: 13px; cursor: pointer; }
+.dev-look-tabs b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--clarity-panel-soft); font-size: 12px; }
+.dev-look-tabs button.is-active { border-color: var(--clarity-blue); background: var(--clarity-blue-soft); }
+.dev-look-tabs button.is-active b { background: var(--clarity-blue); color: #fff; }
+.dev-look-frame { position: relative; overflow: hidden; border: 1px solid var(--clarity-line-strong); border-radius: 10px; background: #fff; }
+.dev-look-frame iframe { display: block; border: 0; transform-origin: 0 0; }
+.dev-look-large { width: 96vw; max-width: none; height: 94vh; max-height: none; padding: 0; border: 0; border-radius: 14px; background: var(--clarity-panel); color: var(--clarity-ink); }
+.dev-look-large::backdrop { background: rgba(18, 26, 46, 0.55); }
+.dev-look-large[open] { display: flex; flex-direction: column; }
+.dev-look-large header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--clarity-line); }
+.dev-look-large iframe { flex: 1; width: 100%; margin: 0 auto; border: 0; background: #fff; }
+.dev-compare { display: grid; flex-basis: 100%; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; width: 100%; }
+.dev-compare figure { min-width: 0; margin: 0; }
+.dev-compare figcaption { margin-bottom: 6px; color: var(--clarity-soft); font-size: 12px; }
+.dev-colours { display: flex; flex-wrap: wrap; gap: 8px; }
+.dev-colours i { width: 34px; height: 34px; border: 1px solid var(--clarity-line-strong); border-radius: 8px; }
+.dev-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--clarity-amber); }
 @media (max-width: 720px) { .dev-inline { white-space: normal; } .dev-table { display: block; position: relative; overflow-x: auto; white-space: nowrap; } .dev-view .plugins-tabs { flex-wrap: wrap; } }
 
 /* ---- 终端页：一整块夜色，上面是标签，下面是状态栏 ------------------------- */

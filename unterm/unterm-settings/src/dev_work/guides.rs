@@ -88,6 +88,10 @@ pub(super) fn for_project(project: &Project, profile: &Profile) -> String {
         ));
     }
     out.extend(ways_in(profile).map(|told| format!("- {told}")));
+    let style = product::style(&project.id);
+    if !style.is_empty() {
+        out.push(format!("- How its pages look, as the person chose; what you add to a page looks like this too:\n{style}"));
+    }
     let most = bounds::Size::of(project);
     let lines = if most.lines > 0 { format!(" and {} lines, added and removed together", most.lines) } else { String::new() };
     out.push(format!("- Change no more than {} files{lines}. If it takes more, stop and say what the parts would be.", most.files));

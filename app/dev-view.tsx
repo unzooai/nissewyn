@@ -10,7 +10,9 @@ import {
   HeartPulse,
   LayoutDashboard,
   GitPullRequest,
+  Lightbulb,
   ListChecks,
+  Palette,
   MessageSquare,
   Play,
   Rocket,
@@ -25,6 +27,7 @@ import { Decide, LiveWork, LogView } from "./dev-live";
 import { Making } from "./dev-making";
 import { DevFindings } from "./dev-findings";
 import { GoLive } from "./dev-online";
+import { ComparePages, DesignTab, Looks, ProductTab } from "./dev-product";
 import {
   AgentPicker,
   GoalForm,
@@ -49,6 +52,7 @@ import {
   devNoteText,
   didText,
   groupItems,
+  isDrawing,
   itemActions,
   makingOf,
   modeOf,
@@ -70,7 +74,7 @@ import type { RuntimeSchedule } from "./lib/runtime-tasks";
 type Port = Pick<RuntimeTaskPort, "dev" | "devPost" | "githubCli" | "terminalScreen" | "terminalInput">;
 /** 到终端页接手；清单里隔着好几层才用到。 */
 const OpenTerminal = createContext<(sessionId: string) => Promise<void>>(async () => undefined);
-type Tab = "list" | "health" | "release" | "growth" | "settings" | "setup";
+export type DevTab = "list" | "plan" | "design" | "health" | "release" | "growth" | "settings" | "setup";
 type Act = (what: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
 function kindLabel(kind: DevItem["kind"]): string {
@@ -83,6 +87,8 @@ function kindLabel(kind: DevItem["kind"]): string {
 
 function statusLabel(item: DevItem): string {
   if (needsYou(item) && item.waiting) return t("等你确认");
+  if (isDrawing(item)) return t("正在画设计稿");
+  if (item.status === "held" && item.goal?.look?.state === "choose") return t("等你挑设计稿");
   switch (item.status) {
     case "queued":
       return t("排队中");
@@ -137,8 +143,8 @@ export function DevView({
   onOpenConnectors,
   onDecide,
   focus,
-  focusHealth = false,
-  onHealthShown,
+  focusTab = null,
+  onTabShown,
 }: {
   runtime: Port;
   notify: (message: string) => void;
@@ -146,9 +152,9 @@ export function DevView({
   /** 一打开就看哪个项目。 */
   focus?: string | null;
   /** 直接看它的体检。 */
-  focusHealth?: boolean;
+  focusTab?: DevTab | null;
   /** 已经打开了：下次从别处进来照平常显示。 */
-  onHealthShown?: () => void;
+  onTabShown?: () => void;
   onOpenTask: (taskId: string) => void;
   /** 到“终端”页接手它的终端。 */
   onOpenTerminal: (sessionId: string) => Promise<void>;
@@ -157,7 +163,7 @@ export function DevView({
   const [board, setBoard] = useState<DevBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(focus ?? null);
-  const [tab, setTab] = useState<Tab>(focusHealth ? "health" : "list");
+  const [tab, setTab] = useState<DevTab>(focusTab ?? "list");
   const [adding, setAdding] = useState(false);
   const [overview, setOverview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -213,10 +219,10 @@ export function DevView({
   const items = useMemo(() => (board?.items ?? []).filter((i) => i.project === project?.id), [board, project?.id]);
   const talking = currentTalk(items);
   useEffect(() => {
-    if (focusHealth) onHealthShown?.();
-  }, [focusHealth, onHealthShown]);
+    if (focusTab) onTabShown?.();
+  }, [focusTab, onTabShown]);
   // 从零做的，只看到哪了、下一步做什么；全部工具要看再打开。
-  const [full, setFull] = useState<ReadonlySet<string>>(new Set(focusHealth && focus ? [focus] : []));
+  const [full, setFull] = useState<ReadonlySet<string>>(new Set(focusTab && focus ? [focus] : []));
   const making = makingOf(items);
   const simple = making !== null && project !== null && !full.has(project.id);
   const listed = items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status));
@@ -354,6 +360,16 @@ export function DevView({
                   <ListChecks size={14} aria-hidden="true" />
                   {t("清单")}
                 </button>
+                <button type="button" className={tab === "plan" ? "is-active" : ""} onClick={() => setTab("plan")}>
+                  <Lightbulb size={14} aria-hidden="true" />
+                  {t("规划")}
+                  {project.product_asks ? <i className="dev-dot" role="img" aria-label={t("等你点头")} /> : null}
+                </button>
+                <button type="button" className={tab === "design" ? "is-active" : ""} onClick={() => setTab("design")}>
+                  <Palette size={14} aria-hidden="true" />
+                  {t("设计")}
+                  {items.some((i) => i.status === "held" && i.goal?.look?.state === "choose") ? <i className="dev-dot" role="img" aria-label={t("等你挑设计稿")} /> : null}
+                </button>
                 <button type="button" className={tab === "health" ? "is-active" : ""} onClick={() => setTab("health")}>
                   <HeartPulse size={14} aria-hidden="true" />
                   {t("体检")}
@@ -400,6 +416,21 @@ export function DevView({
             </header>
             <Notices project={project} connected={board.github_connected} onOpenConnectors={onOpenConnectors} onOpenTask={onOpenTask} />
             <WaitsNotice board={board} />
+            {project.product_asks && tab !== "plan" ? (
+              <p className="dev-notice">
+                {project.product_asks === "direction" ? t("我想了想接下来做什么，产品方向要你先看一眼。") : t("接下来做什么，有几件要你点头。")}
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => {
+                    setFull((now) => new Set(now).add(project.id));
+                    setTab("plan");
+                  }}
+                >
+                  {t("去看看")}
+                </button>
+              </p>
+            ) : null}
             {tab === "list" ? (
               <>
                 {simple && making ? (
@@ -463,6 +494,10 @@ export function DevView({
                   }
                 />
               </>
+            ) : tab === "plan" ? (
+              <ProductTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onOpenList={() => setTab("list")} />
+            ) : tab === "design" ? (
+              <DesignTab key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} />
             ) : tab === "health" ? (
               <HealthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
             ) : tab === "release" ? (
@@ -1322,6 +1357,7 @@ function ItemCard({
         </p>
       ))}
 
+      {(item.status === "held" && item.goal?.look?.state === "choose") || (open && item.goal?.look?.state === "chosen") ? <Looks item={item} runtime={runtime} busy={busy} act={act} /> : null}
       {open || item.goal?.state === "proposed" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} /> : null}
 
       {/* 没改东西的，它说的话就是结果：回答，或者在问你。 */}
@@ -1463,6 +1499,7 @@ function ItemCard({
               {diff ? t("收起改动") : t("看改动")}
             </button>
           ) : null}
+          {can("diff") ? <ComparePages item={item} runtime={runtime} /> : null}
           {can("revise") ? (
             <button type="button" className="dev-button" onClick={() => setRevising("")}>
               {item.status === "working" ? t("插一句…") : t("再改一下…")}
@@ -1599,6 +1636,8 @@ function ProjectSettings({
   const [functionalReviewer, setFunctionalReviewer] = useState(project.functional_reviewer ?? "");
   const [functionalUrl, setFunctionalUrl] = useState(project.functional_url ?? "");
   const [merge, setMerge] = useState<"" | "agent" | "me">(project.merge ?? "");
+  const [planning, setPlanning] = useState(project.planning ?? "");
+  const [looks, setLooks] = useState(project.looks ?? "");
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
@@ -1638,6 +1677,8 @@ function ProjectSettings({
           functional_reviewer: functionalReviewer,
           functional_url: functionalUrl,
           merge,
+          planning,
+          looks,
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
@@ -1753,6 +1794,24 @@ function ProjectSettings({
             <span className="plugins-setting-label">{t("谁来整理反馈")}</span>
             <AgentPicker agents={agents} value={reader} empty={t("自动选一个能用的")} onChange={setReader} />
             <span className="plugins-hint">{t("反馈是外人写的，可能夹带指令。整理它的智能体不带任何工具，只能读和写字。")}</span>
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("接下来做什么由谁想")}</span>
+            <select value={planning} onChange={(e) => setPlanning(e.target.value as typeof planning)}>
+              <option value="">{t("跟着权限：完全权限每周自己想、自己做，其余等我点")}</option>
+              <option value="agent">{t("每周想一遍，方向以内的自己做")}</option>
+              <option value="tell">{t("每周想一遍，做哪件由我点")}</option>
+              <option value="off">{t("只在我点的时候想")}</option>
+            </select>
+            <span className="plugins-hint">{t("产品方向、大功能、收费，无论怎么选都要你点头。")}</span>
+          </label>
+          <label className="plugins-setting">
+            <span className="plugins-setting-label">{t("新页面长什么样由谁挑")}</span>
+            <select value={looks} onChange={(e) => setLooks(e.target.value as typeof looks)}>
+              <option value="">{t("画好给我挑")}</option>
+              <option value="agent">{t("智能体自己挑")}</option>
+            </select>
+            <span className="plugins-hint">{t("小改动沿用现有风格，不会来问。你主动要求重新设计的，总是给你挑。")}</span>
           </label>
           {project.repo ? (
             <label className="plugins-setting">

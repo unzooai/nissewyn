@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LiveWork } from "./dev-live";
 import { GoLive } from "./dev-online";
 import { GoalSteps } from "./dev-platform";
+import { AskLook, Looks } from "./dev-product";
 import { locale, t } from "./i18n";
 import { MarkdownView } from "./markdown-view";
 import { inDesktopApp, openLocal, revealPath } from "./lib/core-connection";
@@ -56,7 +57,7 @@ export function Making({
   // 它忙着的时候，随时能插一句。
   const listening = stage === "making" || stage === "planning" || stage === "retry";
   const left = goal?.state === "done" ? (goal.left ?? []) : [];
-  const yours = stage === "agree" || stage === "asks" || stage === "stuck" || stage === "look" || stage === "ready";
+  const yours = stage === "agree" || stage === "choose" || stage === "asks" || stage === "stuck" || stage === "look" || stage === "ready";
 
   return (
     <section className={`dev-making${yours ? " is-yours" : ""}`} aria-label={t("做到哪了")}>
@@ -77,8 +78,9 @@ export function Making({
         </div>
       </div>
 
-      {stage === "agree" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} simple /> : null}
-      {stage === "stuck" ? <Stuck item={item} project={project} runtime={runtime} busy={busy} send={send} onSay={() => setAsking("")} onOpenTerminal={onOpenTerminal}>{children}</Stuck> : stage === "retry" || stage === "look" ? null : <LiveWork item={item} runtime={runtime} onOpenTerminal={onOpenTerminal} />}
+      {stage === "choose" ? <Looks item={item} runtime={runtime} busy={busy} act={act} /> : null}
+      {stage === "agree" || stage === "choose" ? <GoalSteps item={item} runtime={runtime} busy={busy} act={act} simple /> : null}
+      {stage === "stuck" ? <Stuck item={item} project={project} runtime={runtime} busy={busy} send={send} onSay={() => setAsking("")} onOpenTerminal={onOpenTerminal}>{children}</Stuck> : stage === "retry" || stage === "look" || stage === "drawing" || stage === "choose" ? null : <LiveWork item={item} runtime={runtime} onOpenTerminal={onOpenTerminal} />}
 
       {steps.length > 0 && (stage === "making" || stage === "asks" || stage === "look" || stage === "retry") ? (
         <ol className="dev-making-steps">
@@ -91,7 +93,7 @@ export function Making({
         </ol>
       ) : null}
 
-      {diary.length > 0 && stage !== "agree" ? (
+      {diary.length > 0 && stage !== "agree" && stage !== "choose" ? (
         <div className="dev-making-diary">
           <strong>{t("我自己处理的事")}</strong>
           <Diary all={diary} />
@@ -177,6 +179,7 @@ export function Making({
         </div>
       ) : null}
 
+      {stage === "taken" ? <AskLook project={project} runtime={runtime} busy={busy} act={act} /> : null}
       {stage === "taken" ? <GoLive project={project} runtime={runtime} busy={busy} act={act} /> : null}
 
       {left.length > 0 && stage === "ready" ? (
@@ -313,6 +316,10 @@ function told(stage: MakingStage, project: DevProject, at: number, all: number, 
         t("我在想怎么做"),
         alone ? t("过几分钟列好步骤，我就直接开工，做好了叫你。你去忙别的就行。") : t("过几分钟给你看分几步做，你点头我才动手。好了会提醒你。"),
       ];
+    case "drawing":
+      return [t("步骤想好了，正在画它长什么样"), t("要几分钟，画两三张给你挑。好了会提醒你。")];
+    case "choose":
+      return [t("轮到你了：挑一个喜欢的样子"), t("挑中了我就照它做。都不喜欢就说说想要什么感觉，我重画。")];
     case "agree":
       return [t("轮到你了：这样做行吗？"), alone ? t("本来会直接开工，但这里面有要你先点头的命令。看一眼，行就点「同意，开始做」。") : t("看一眼下面的步骤。行就点「同意，开始做」，不合适的可以改。")];
     case "making":

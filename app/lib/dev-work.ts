@@ -62,6 +62,12 @@ export type DevProject = {
   merge?: "" | "agent" | "me";
   /** 算下来现在是不是智能体定。 */
   agent_merges?: boolean;
+  /** 产品规划：空的跟着权限。 */
+  planning?: "" | "agent" | "tell" | "off";
+  /** 新页面长什么样由谁挑：空的是人。 */
+  looks?: "" | "agent";
+  /** 规划里在等人：direction 或 ideas。 */
+  product_asks?: string | null;
   fallback?: string;
   hooks?: boolean;
   repairs?: number | null;
@@ -134,7 +140,7 @@ export type DevSaid = {
 };
 
 export type DevDid = {
-  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "collect" | "check" | "kept" | "not_kept";
+  what: "add" | "start" | "later" | "first" | "stop" | "dismiss" | "revise" | "redesign" | "logo" | "collect" | "check" | "kept" | "not_kept";
   item: string;
   title: string;
   /** asking：要你点头才做。 */
@@ -310,6 +316,7 @@ export function itemActions(item: Pick<DevItem, "status" | "worktree" | "holds" 
     case "held": {
       // 什么都没改的，没有东西可推。
       const empty = item.holds.some((hold) => hold.code === "no_change");
+      if (item.holds.some((hold) => hold.code === "draw" || hold.code === "choose")) return ["dismiss"];
       // 等你同意计划的，还没有东西可推；用完了限额的，再开始就是。
       if (item.holds.some((hold) => hold.code === "plan")) return ["revise", "open", "dismiss"];
       if (item.holds.some((hold) => hold.code === "time")) return ["start", "revise", "open", ...copy, "dismiss"];
@@ -339,7 +346,7 @@ export function decision(item: Pick<DevItem, "status" | "holds" | "error" | "rep
   if (item.status !== "held" && item.status !== "failed") return null;
   const codes = item.status === "failed" ? [item.error?.code ?? ""] : item.holds.map((hold) => hold.code);
   // 等你看计划的，步骤就在下面。
-  if (codes.includes("plan") && item.status === "held") return null;
+  if (["plan", "draw", "choose"].some((code) => codes.includes(code)) && item.status === "held") return null;
   const minutes = Math.round((item.worked ?? 0) / 60);
   // 太大的数是运行时的记号，不是次数。
   const repairs = (item.repairs ?? 0) < 100 ? (item.repairs ?? 0) : 0;
@@ -393,8 +400,13 @@ export function whatIsWrong(item: Pick<DevItem, "holds" | "review" | "status" | 
 }
 
 /** 停在人这里的。 */
-export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before" | "goes_on"> & Partial<Pick<DevItem, "merge">>): boolean {
-  if (item.goes_on) return false;
+/** 正在画设计稿：不用人管。 */
+export function isDrawing(item: Pick<DevItem, "status"> & Partial<Pick<DevItem, "goal">>): boolean {
+  return item.status === "held" && item.goal?.look?.state === "making";
+}
+
+export function needsYou(item: Pick<DevItem, "status" | "waiting" | "not_before" | "goes_on"> & Partial<Pick<DevItem, "merge" | "goal">>): boolean {
+  if (item.goes_on || isDrawing(item)) return false;
   // 交给智能体定的，它拿不准才轮到人。
   if (item.status === "pr" && item.merge?.state === "person") return true;
   return item.status === "held" || (item.status === "failed" && !willRetry(item)) || ((item.status === "working" || item.status === "checking") && item.waiting === true);
@@ -407,14 +419,14 @@ export function groupItems(items: DevItem[]) {
     attention: items.filter(needsYou).sort(newest),
     // 代码里已经有了的，列在「可以收尾的」里。紧急的在前，其余按进来的顺序。
     listed: is("listed").filter((item) => item.check?.verdict !== "done").sort((a, b) => Number(b.urgent) - Number(a.urgent)),
-    active: is("queued", "working", "checking", "talking").filter((item) => !needsYou(item)),
+    active: items.filter((item) => ["queued", "working", "checking", "talking"].includes(item.status) || isDrawing(item)).filter((item) => !needsYou(item)),
     delivered: is("branch", "pr").filter((item) => !needsYou(item)).sort(newest),
     ended: is("done", "dismissed").sort(newest),
   };
 }
 
 /** 从零做一个软件走到哪了。 */
-export type MakingStage = "planning" | "agree" | "making" | "retry" | "look" | "asks" | "stuck" | "ready" | "taken";
+export type MakingStage = "planning" | "drawing" | "choose" | "agree" | "making" | "retry" | "look" | "asks" | "stuck" | "ready" | "taken";
 
 /** 从零做的那一项，和它走到哪了；不是从零做的项目没有。 */
 export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" | "holds" | "not_before" | "goes_on">>(items: T[]): { item: T; stage: MakingStage } | null {
@@ -432,6 +444,8 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" |
         // 一步刚存好、下一步还没开始的那一两秒，不算做好了。
         return item.goal?.state === "going" ? "making" : "ready";
       case "held":
+        if (item.goal?.look?.state === "making") return "drawing";
+        if (item.goal?.look?.state === "choose") return "choose";
         if (item.goal?.state === "proposed") return "agree";
         return item.holds?.some((hold) => hold.code === "look") ? "look" : "stuck";
       case "failed":
@@ -449,7 +463,7 @@ export function makingOf<T extends Pick<DevItem, "goal" | "status" | "waiting" |
 /** 前四步里的第几步（从 0 数）：说想法、看步骤、它来做、打开看看；都走完是 4，后面是给别人用、听反馈。还在列步骤时停下来问人或者卡住的，仍算在「看步骤」。 */
 export function makingPart(stage: MakingStage, planning = false): number {
   if (planning) return 1;
-  return { planning: 1, agree: 1, making: 2, retry: 2, look: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
+  return { planning: 1, drawing: 1, choose: 1, agree: 1, making: 2, retry: 2, look: 2, asks: 2, stuck: 2, ready: 3, taken: 4 }[stage];
 }
 
 /** 正在和你一起开发的那一项：你说的话都交给它。 */
@@ -507,6 +521,10 @@ export function didText(did: DevDid): string {
   const title = did.title;
   if (did.what === "check") {
     return did.state === "refused" ? t("没能检查：{why}", { why: did.why }) : t("正在对照代码检查，已经做完的会列在「可以收尾的」里");
+  }
+  if (did.what === "redesign" || did.what === "logo") {
+    if (did.state === "refused") return t("没能开始画：{why}", { why: devErrorText(did.why) });
+    return did.what === "logo" ? t("在画新 logo，几分钟后给你挑") : t("在画新界面，几分钟后给你挑");
   }
   if (did.state === "refused") return t("没能做到（{title}）：{why}", { title, why: did.why });
   if (did.state === "no") return t("没有动：{title}", { title });
@@ -638,6 +656,12 @@ export function devNoteText(note: DevNote): string {
       return t("做了 {detail} 分钟还没做完，先停下", { detail });
     case "plan":
       return detail ? t("没列出能用的步骤：{detail}", { detail }) : t("步骤列好了，看看要不要这样做");
+    case "draw":
+      return t("正在画设计稿，几分钟就好，画好会提醒你");
+    case "choose":
+      return t("设计稿画好了，挑一张");
+    case "no_looks":
+      return t("设计稿没画成：{detail}", { detail });
     case "look":
       return t("第 {step} 步做好了，等你看一眼", { step: Number(detail) + 1 });
     case "rounds":
@@ -773,6 +797,7 @@ export function devErrorText(failure: unknown): string {
   if (NO_GIT.test(raw)) return t("这台电脑上没有 git。先从 git-scm.com 安装，再试一次。");
   const told = /note:([a-z_]+):([\s\S]*)/.exec(raw);
   if (told) return devNoteText({ code: told[1], detail: told[2] });
+  if (/\balready_drawing\b/.test(raw)) return t("已经有一份在画，或者在等你挑了");
   if (/not on GitHub/.test(raw)) return t("这个项目不在 GitHub 上");
   if (/\bnot_git\b/.test(raw)) return t("这个文件夹不是 git 项目");
   if (/\bunsaved_changes\b/.test(raw)) return t("项目文件夹里有你没提交的改动。先提交或者撤掉，再放进去。");
