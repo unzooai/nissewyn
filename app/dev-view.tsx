@@ -8,7 +8,6 @@ import {
   FolderOpen,
   FolderPlus,
   HeartPulse,
-  LayoutDashboard,
   GitPullRequest,
   Lightbulb,
   ListChecks,
@@ -145,6 +144,8 @@ export function DevView({
   focus,
   focusTab = null,
   onTabShown,
+  overviewOnly = false,
+  onOpenProject,
 }: {
   runtime: Port;
   notify: (message: string) => void;
@@ -155,6 +156,10 @@ export function DevView({
   focusTab?: DevTab | null;
   /** 已经打开了：下次从别处进来照平常显示。 */
   onTabShown?: () => void;
+  /** 仅渲染总台概览（不重复渲染左侧项目栏）。 */
+  overviewOnly?: boolean;
+  /** 总台点击项目时跳转到工坊并选中该项目。 */
+  onOpenProject?: (projectId: string, tab?: DevTab | null) => void;
   onOpenTask: (taskId: string) => void;
   /** 到“终端”页接手它的终端。 */
   onOpenTerminal: (sessionId: string) => Promise<void>;
@@ -165,8 +170,23 @@ export function DevView({
   const [selected, setSelected] = useState<string | null>(focus ?? null);
   const [tab, setTab] = useState<DevTab>(focusTab ?? "list");
   const [adding, setAdding] = useState(false);
-  const [overview, setOverview] = useState(false);
+  const [overview, setOverview] = useState(overviewOnly);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (focus) {
+      setSelected(focus);
+      setAdding(false);
+      if (!overviewOnly) setOverview(false);
+    }
+  }, [focus, overviewOnly]);
+
+  useEffect(() => {
+    if (focusTab) {
+      setTab(focusTab);
+      if (!overviewOnly) setOverview(false);
+    }
+  }, [focusTab, overviewOnly]);
 
   const load = useCallback(async () => {
     try {
@@ -228,33 +248,47 @@ export function DevView({
   const listed = items.filter((i) => i !== talking || !["queued", "working", "talking"].includes(i.status));
   const showAdd = adding || (board !== null && projects.length === 0);
 
+  if (overviewOnly) {
+    return (
+      <OpenTerminal.Provider value={onOpenTerminal}>
+      <Decide.Provider value={decide}>
+      <section className="workbench-overview-host" aria-label={t("工坊总台")}>
+        {error ? <p className="plugins-error">{error}</p> : null}
+        {board ? (
+          <Overview
+            board={board}
+            runtime={runtime}
+            busy={busy}
+            act={act}
+            onDecide={decide}
+            onOpen={(id) => {
+              if (onOpenProject) {
+                onOpenProject(id, "list");
+              } else {
+                setSelected(id);
+                setOverview(false);
+                setTab("list");
+              }
+            }}
+          />
+        ) : (
+          <p className="plugins-hint">{t("正在读取工坊状态…")}</p>
+        )}
+      </section>
+      </Decide.Provider>
+      </OpenTerminal.Provider>
+    );
+  }
+
   return (
     <OpenTerminal.Provider value={onOpenTerminal}>
     <Decide.Provider value={decide}>
-    <section className="plugins-view dev-view" aria-label={t("软件开发")}>
+    <section className="plugins-view dev-view" aria-label={t("工坊")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
-          <span>{t("项目")}</span>
+          <span>{t("工坊项目")}</span>
         </div>
         {error ? <p className="plugins-error">{error}</p> : null}
-        {projects.length > 0 ? (
-          <button
-            type="button"
-            className={`plugins-item${overview && !showAdd ? " is-active" : ""}`}
-            onClick={() => {
-              setOverview(true);
-              setAdding(false);
-            }}
-          >
-            <span className="plugins-item-icon">
-              <LayoutDashboard size={15} aria-hidden="true" />
-            </span>
-            <span className="plugins-item-text">
-              <span className="plugins-item-name">{t("总览")}</span>
-              <span className="plugins-item-state">{t("用量、订阅、什么时候开工")}</span>
-            </span>
-          </button>
-        ) : null}
         {projects.map((p) => {
           const mine = (board?.items ?? []).filter((i) => i.project === p.id);
           const running = mine.filter((i) => i.status === "working" || i.status === "checking").length;
@@ -358,33 +392,34 @@ export function DevView({
               <nav className="plugins-tabs" aria-label={project.name} hidden={simple}>
                 <button type="button" className={tab === "list" ? "is-active" : ""} onClick={() => setTab("list")}>
                   <ListChecks size={14} aria-hidden="true" />
-                  {t("清单")}
+                  {t("生产")}
                 </button>
-                <button type="button" className={tab === "plan" ? "is-active" : ""} onClick={() => setTab("plan")}>
+                <button
+                  type="button"
+                  className={tab === "plan" || tab === "design" ? "is-active" : ""}
+                  onClick={() => setTab(items.some((i) => i.status === "held" && i.goal?.look?.state === "choose") && !project.product_asks ? "design" : "plan")}
+                >
                   <Lightbulb size={14} aria-hidden="true" />
-                  {t("规划")}
-                  {project.product_asks ? <i className="dev-dot" role="img" aria-label={t("等你点头")} /> : null}
+                  {t("策划")}
+                  {project.product_asks || items.some((i) => i.status === "held" && i.goal?.look?.state === "choose") ? (
+                    <i className="dev-dot" role="img" aria-label={t("等你点头")} />
+                  ) : null}
                 </button>
-                <button type="button" className={tab === "design" ? "is-active" : ""} onClick={() => setTab("design")}>
-                  <Palette size={14} aria-hidden="true" />
-                  {t("设计")}
-                  {items.some((i) => i.status === "held" && i.goal?.look?.state === "choose") ? <i className="dev-dot" role="img" aria-label={t("等你挑设计稿")} /> : null}
-                </button>
-                <button type="button" className={tab === "health" ? "is-active" : ""} onClick={() => setTab("health")}>
-                  <HeartPulse size={14} aria-hidden="true" />
-                  {t("体检")}
-                </button>
-                <button type="button" className={tab === "release" ? "is-active" : ""} onClick={() => setTab("release")}>
+                <button
+                  type="button"
+                  className={tab === "release" || tab === "growth" ? "is-active" : ""}
+                  onClick={() => setTab("release")}
+                >
                   <Rocket size={14} aria-hidden="true" />
-                  {t("发版")}
+                  {t("发版与官网")}
                 </button>
-                <button type="button" className={tab === "growth" ? "is-active" : ""} onClick={() => setTab("growth")}>
-                  <TrendingUp size={14} aria-hidden="true" />
-                  {t("增长")}
-                </button>
-                <button type="button" className={tab === "settings" ? "is-active" : ""} onClick={() => setTab("settings")}>
+                <button
+                  type="button"
+                  className={tab === "settings" || tab === "health" ? "is-active" : ""}
+                  onClick={() => setTab("settings")}
+                >
                   <Settings2 size={14} aria-hidden="true" />
-                  {t("设置")}
+                  {t("配置与体检")}
                 </button>
               </nav>
               <div className="plugins-actions">
@@ -494,36 +529,80 @@ export function DevView({
                   }
                 />
               </>
-            ) : tab === "plan" ? (
-              <ProductTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onOpenList={() => setTab("list")} />
-            ) : tab === "design" ? (
-              <DesignTab key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} />
-            ) : tab === "health" ? (
-              <HealthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
-            ) : tab === "release" ? (
+            ) : tab === "plan" || tab === "design" ? (
               <>
-                <GoLive key={`online-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
-                <ReleaseTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+                <div className="dev-subtabs" role="tablist" aria-label={t("策划")}>
+                  <button type="button" role="tab" aria-selected={tab === "plan"} className={tab === "plan" ? "is-active" : ""} onClick={() => setTab("plan")}>
+                    <Lightbulb size={13} aria-hidden="true" />
+                    {t("规划")}
+                    {project.product_asks ? <i className="dev-dot" role="img" aria-label={t("等你点头")} /> : null}
+                  </button>
+                  <button type="button" role="tab" aria-selected={tab === "design"} className={tab === "design" ? "is-active" : ""} onClick={() => setTab("design")}>
+                    <Palette size={13} aria-hidden="true" />
+                    {t("设计")}
+                    {items.some((i) => i.status === "held" && i.goal?.look?.state === "choose") ? <i className="dev-dot" role="img" aria-label={t("等你挑设计稿")} /> : null}
+                  </button>
+                </div>
+                {tab === "plan" ? (
+                  <ProductTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onOpenList={() => setTab("list")} />
+                ) : (
+                  <DesignTab key={project.id} project={project} items={items} runtime={runtime} busy={busy} act={act} />
+                )}
               </>
-            ) : tab === "growth" ? (
-              <GrowthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} />
+            ) : tab === "release" || tab === "growth" ? (
+              <>
+                <div className="dev-subtabs" role="tablist" aria-label={t("发版与官网")}>
+                  <button type="button" role="tab" aria-selected={tab === "release"} className={tab === "release" ? "is-active" : ""} onClick={() => setTab("release")}>
+                    <Rocket size={13} aria-hidden="true" />
+                    {t("发版与官网")}
+                  </button>
+                  <button type="button" role="tab" aria-selected={tab === "growth"} className={tab === "growth" ? "is-active" : ""} onClick={() => setTab("growth")}>
+                    <TrendingUp size={13} aria-hidden="true" />
+                    {t("增长")}
+                  </button>
+                </div>
+                {tab === "release" ? (
+                  <>
+                    <GoLive key={`online-${project.id}`} project={project} runtime={runtime} busy={busy} act={act} />
+                    <ReleaseTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+                  </>
+                ) : (
+                  <GrowthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} />
+                )}
+              </>
             ) : tab === "setup" ? (
               <Setup key={project.id} project={project} board={board} runtime={runtime} busy={busy} act={act} onDone={() => setTab("list")} />
             ) : (
               <>
-                <ProjectSettings
-                  key={project.id}
-                  project={project}
-                  fresh={Boolean(making)}
-                  agents={board.agents ?? []}
-                  connected={board.github_connected}
-                  runtime={runtime}
-                  busy={busy}
-                  act={act}
-                />
-                <MoreSettings key={`more-${project.id}`} project={project} agents={board.agents ?? []} runtime={runtime} busy={busy} act={act} />
-                <ProfileSettings key={`profile-${project.id}`} project={project} platforms={board.platforms ?? []} runtime={runtime} busy={busy} act={act} />
-                <RemoveProject project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
+                <div className="dev-subtabs" role="tablist" aria-label={t("配置与体检")}>
+                  <button type="button" role="tab" aria-selected={tab === "settings"} className={tab === "settings" ? "is-active" : ""} onClick={() => setTab("settings")}>
+                    <Settings2 size={13} aria-hidden="true" />
+                    {t("项目配置")}
+                  </button>
+                  <button type="button" role="tab" aria-selected={tab === "health"} className={tab === "health" ? "is-active" : ""} onClick={() => setTab("health")}>
+                    <HeartPulse size={13} aria-hidden="true" />
+                    {t("体检")}
+                  </button>
+                </div>
+                {tab === "health" ? (
+                  <HealthTab key={project.id} project={project} runtime={runtime} busy={busy} act={act} onSettings={() => setTab("settings")} />
+                ) : (
+                  <>
+                    <ProjectSettings
+                      key={project.id}
+                      project={project}
+                      fresh={Boolean(making)}
+                      agents={board.agents ?? []}
+                      connected={board.github_connected}
+                      runtime={runtime}
+                      busy={busy}
+                      act={act}
+                    />
+                    <MoreSettings key={`more-${project.id}`} project={project} agents={board.agents ?? []} runtime={runtime} busy={busy} act={act} />
+                    <ProfileSettings key={`profile-${project.id}`} project={project} platforms={board.platforms ?? []} runtime={runtime} busy={busy} act={act} />
+                    <RemoveProject project={project} connected={board.github_connected} runtime={runtime} busy={busy} act={act} />
+                  </>
+                )}
               </>
             )}
           </>

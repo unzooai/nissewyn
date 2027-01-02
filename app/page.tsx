@@ -32,6 +32,7 @@ import {
   HardDrive,
   History,
   Home,
+  LayoutDashboard,
   ListChecks,
   Link2,
   MessagesSquare,
@@ -275,7 +276,7 @@ import { SpacesPanel } from "./spaces-panel";
 import { explainRuntime, type Attached, type Space } from "./lib/runtime-more";
 import { ProxyPanel } from "./proxy-panel";
 import { ConnectorsPanel } from "./connectors-panel";
-import { DevView } from "./dev-view";
+import { DevView, type DevTab } from "./dev-view";
 import { NeedsYou, useNeeds } from "./needs-you";
 import { PluginsView } from "./plugins-view";
 import { TerminalPage } from "./terminal-page";
@@ -1132,16 +1133,17 @@ const navItems: Array<{
 ];
 
 /**
- * 装好的产品：首页就是对话（任务就是一段对话），没有单独的任务页；运行记录
- * 是演示版的本地日志，这里也不要。
+ * 超级软件工厂 & AI 工坊主导航：
+ * 总台（默认首页，统一收口全局总览与待我拍板）→ 工坊（软件工厂）→
+ * 任务（Unterm + Unzoo 通用办事与定时自动化）→ 小应用（基于 Unterm 内核与订阅的独立应用）→
+ * 终端 → 设置。旧的 approvals / artifacts 仍可通过深链与入口直达。
  */
 const runtimeNavItems: typeof navItems = [
+  { id: "workbench", label: t("总台"), mobileLabel: t("总台"), icon: LayoutDashboard },
+  { id: "dev", label: t("工坊"), mobileLabel: t("工坊"), icon: GitPullRequest },
   { id: "home", label: t("任务"), mobileLabel: t("任务"), icon: MessagesSquare },
+  { id: "plugins", label: t("小应用"), mobileLabel: t("应用"), icon: Puzzle },
   { id: "terminal", label: t("终端"), mobileLabel: t("终端"), icon: SquareTerminal },
-  { id: "approvals", label: t("待确认的操作"), mobileLabel: t("确认"), icon: ShieldCheck },
-  { id: "artifacts", label: t("成果"), mobileLabel: t("成果"), icon: Files },
-  { id: "dev", label: t("软件开发"), mobileLabel: t("开发"), icon: GitPullRequest },
-  { id: "plugins", label: t("插件"), mobileLabel: t("插件"), icon: Puzzle },
   { id: "settings", label: t("设置"), mobileLabel: t("设置"), icon: Settings2 },
 ];
 
@@ -1476,6 +1478,11 @@ const artifactFilters: ArtifactFilter[] = [
 const activityFilters: ActivityFilter[] = ["全部", "任务", "审批", "系统"];
 
 const viewTitles: Record<ViewId, { eyebrow: string; title: string; description: string }> = {
+  workbench: {
+    eyebrow: t("总台"),
+    title: t("工坊总台"),
+    description: t("全局调度、待我拍板、每日自动运行与资源状态一屏掌握。"),
+  },
   home: {
     eyebrow: t("今天"),
     title: t("你好，今天有需要你处理的事项"),
@@ -1507,14 +1514,14 @@ const viewTitles: Record<ViewId, { eyebrow: string; title: string; description: 
     description: t("在 Nissewyn 里直接开终端、输入命令；智能体用过的终端也在这里接手。"),
   },
   dev: {
-    eyebrow: t("软件开发"),
-    title: t("软件开发"),
-    description: t("收集用户反馈，挑出要做的交给智能体，改好后开草稿 PR。"),
+    eyebrow: t("工坊"),
+    title: t("软件工坊"),
+    description: t("托管项目与从零造产品：收集反馈、双 AI 审查实测、跨端验证并自动发版。"),
   },
   plugins: {
-    eyebrow: t("插件"),
-    title: t("插件"),
-    description: t("有自己的控制页面和状态，也给智能体提供工具；每个角色可以单独指定账号和模型。"),
+    eyebrow: t("小应用"),
+    title: t("小应用"),
+    description: t("基于 Unterm 内核与 AI 订阅运行的独立小应用；每个角色可单独绑定账号与模型。"),
   },
   settings: {
     eyebrow: t("设置"),
@@ -1703,11 +1710,19 @@ export default function HomePage() {
     ? settingsSections
         .filter((section) => section.id !== "team" && (section.id !== "organization" || desktopApp))
         .map((section) =>
-          section.id === "usage"
-            ? { ...section, description: t("智能体 token") }
-            : section.id === "connectors"
-              ? { ...section, label: t("能力"), description: t("终端、浏览器与智能体") }
-              : section,
+          section.id === "overview"
+            ? { ...section, label: t("工作区"), description: t("资料与状态") }
+            : section.id === "usage"
+              ? { ...section, label: t("AI 与用量"), description: t("预算与用量保护") }
+              : section.id === "agents"
+                ? { ...section, label: t("引擎与规则"), description: t("智能体、工作目录与规则") }
+                : section.id === "connectors"
+                  ? { ...section, label: t("连接服务"), description: t("GitHub、浏览器与工具") }
+                  : section.id === "security"
+                    ? { ...section, label: t("安全与边界"), description: t("审批边界与审计") }
+                    : section.id === "data"
+                      ? { ...section, label: t("数据与高级"), description: t("备份、清理与恢复") }
+                      : section,
         )
     : settingsSections.filter((section) => section.id !== "organization");
   const runtimeSent = useRef(new Map<string, string>());
@@ -1783,7 +1798,8 @@ export default function HomePage() {
   const [conversationSeed, setConversationSeed] = useState<string | undefined>(undefined);
   /** 从新任务里开始的软件项目，“软件开发”页打开就看它。 */
   const [devFocus, setDevFocus] = useState<string | null>(null);
-  const [devTab, setDevTab] = useState<"health" | "plan" | null>(null);
+  const [devTab, setDevTab] = useState<DevTab | null>(null);
+  const defaultedRuntimeWorkbench = useRef(false);
   const tabShown = useCallback(() => setDevTab(null), []);
   const [inspectedRunTaskId, setInspectedRunTaskId] =
     useState<string | null>(null);
@@ -10093,6 +10109,17 @@ export default function HomePage() {
       </div>
     ) : null;
 
+  // 装好的产品初次进入且 URL 未指定具体页面时，默认落在「总台」。
+  useEffect(() => {
+    if (!runtimeMode || defaultedRuntimeWorkbench.current) return;
+    defaultedRuntimeWorkbench.current = true;
+    const requestedView =
+      typeof window !== "undefined" ? new URL(window.location.href).searchParams.get("view") : null;
+    if (!requestedView && activeView === "home") {
+      setActiveView("workbench");
+    }
+  }, [runtimeMode, activeView]);
+
   // 别处（收件箱、成果、通知）打开某个任务时，装好的产品里打开的是那段对话。
   useEffect(() => {
     if (!runtimeMode) return;
@@ -10459,7 +10486,7 @@ export default function HomePage() {
           className="clarity-brand"
           type="button"
           aria-label={t("返回首页")}
-          onClick={() => openView("home")}
+          onClick={() => openView(runtimeMode ? "workbench" : "home")}
         >
           <span className="clarity-brand-mark">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -10469,7 +10496,7 @@ export default function HomePage() {
             <strong>
               <span className="clarity-wordmark-name">Nissewyn</span>
             </strong>
-            <small>{t("你的 AI 小帮手")}</small>
+            <small>{t("你的 AI 软件工坊")}</small>
           </div>
         </button>
 
@@ -10487,9 +10514,10 @@ export default function HomePage() {
               <item.icon size={18} />
               <span>{item.label}</span>
               <small>{item.mobileLabel}</small>
-              {item.id === "approvals" && activeApprovalCount + needs.length > 0 && (
-                <em>{activeApprovalCount + needs.length}</em>
-              )}
+              {(item.id === "workbench" || (!runtimeMode && item.id === "approvals")) &&
+                activeApprovalCount + needs.length > 0 && (
+                  <em>{activeApprovalCount + needs.length}</em>
+                )}
             </button>
           ))}
         </nav>
@@ -10512,7 +10540,7 @@ export default function HomePage() {
             className="clarity-mobile-brand"
             type="button"
             aria-label={t("返回首页")}
-            onClick={() => openView("home")}
+            onClick={() => openView(runtimeMode ? "workbench" : "home")}
           >
             <span className="clarity-mobile-brand-mark">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -10539,7 +10567,7 @@ export default function HomePage() {
           </button>
         </div>
 
-        <header className={`clarity-header${activeView === "plugins" || activeView === "dev" || activeView === "terminal" ? " is-compact" : ""}`}>
+        <header className={`clarity-header${activeView === "workbench" || activeView === "plugins" || activeView === "dev" || activeView === "terminal" ? " is-compact" : ""}`}>
           <div className="clarity-page-title">
             <span>{pageTitle.eyebrow}</span>
             <h1>{pageTitle.title}</h1>
@@ -11345,6 +11373,53 @@ export default function HomePage() {
             onContinue={restoreRecoveredArtifactDraft}
             onDiscard={discardRecoveredArtifactDraft}
           />
+        )}
+
+        {activeView === "workbench" && runtimeMode && (
+          <section className="workbench-view" aria-label={t("工坊总台")}>
+            {activeApprovalCount > 0 && (
+              <div className="workbench-approvals-banner" role="status">
+                <div className="workbench-approvals-copy">
+                  <ShieldCheck size={18} aria-hidden="true" />
+                  <div>
+                    <strong>{t("{activeApprovalCount} 项操作等待你确认", { activeApprovalCount })}</strong>
+                    <small>{t("高风险命令或外部操作需要你点头后才会继续执行。")}</small>
+                  </div>
+                </div>
+                <button type="button" className="dev-button is-primary" onClick={() => openView("approvals")}>
+                  {t("去处理审批")}
+                </button>
+              </div>
+            )}
+            <NeedsYou
+              needs={needs}
+              runtime={workspaceProvider.runtime}
+              onOpenTask={openTask}
+              onOpenDev={(project, tab) => {
+                setDevFocus(project);
+                setDevTab(tab);
+                openView("dev");
+              }}
+              onDone={refreshNeeds}
+            />
+            <DevView
+              overviewOnly
+              runtime={workspaceProvider.runtime}
+              notify={setNotice}
+              onDecide={decideInConversation}
+              onOpenProject={(projectId, tab) => {
+                setDevFocus(projectId);
+                setDevTab(tab ?? "list");
+                openView("dev");
+              }}
+              onOpenTask={(taskId) => {
+                setConversationId(taskId);
+                openView("home");
+              }}
+              onOpenTerminal={openAgentTerminal}
+              onOpenConnectors={() => openSettingsSection("connectors")}
+            />
+          </section>
         )}
 
         {activeView === "home" && runtimeMode && tasksReady && (

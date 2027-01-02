@@ -1,6 +1,7 @@
 import type { Bell, Globe2, Search, Send } from "lucide-react";
 
 export type ViewId =
+  | "workbench"
   | "home"
   | "tasks"
   | "approvals"

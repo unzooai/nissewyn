@@ -266,10 +266,10 @@ export function PluginsView({ runtime, notify }: { runtime: Port; notify: (messa
   const effectiveTab = plugin && tab === "page" && !plugin.hasPage ? "settings" : tab;
 
   return (
-    <section className="plugins-view" aria-label={t("插件")}>
+    <section className="plugins-view" aria-label={t("小应用")}>
       <aside className="plugins-list">
         <div className="plugins-list-header">
-          <span>{t("插件")}</span>
+          <span>{t("小应用")}</span>
           <button
             type="button"
             className="plugins-refresh-btn"
