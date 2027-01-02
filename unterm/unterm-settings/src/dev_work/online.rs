@@ -799,6 +799,18 @@ fn ship_at(dir: &Path, commit: &str) -> Result<Option<Ship>> {
     Ok(Some(s))
 }
 
+/// What the server does with what it is sent. All of it has to have arrived
+/// before anything there is touched. `dir` has passed [`folder_of_its_own`].
+fn unpack_there(dir: &str) -> String {
+    let dir = dir.trim_end_matches('/');
+    format!(
+        "set -e; d='{dir}'; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; tar -xzf - -C \"$t\"; test -n \"$(ls -A \"$t\")\"; \
+chmod -R u=rwX,go=rX \"$t\"; mkdir -p \"$d\"; \
+if command -v rsync >/dev/null 2>&1; then rsync -a --delete \"$t\"/ \"$d\"/; \
+else find \"$d\" -mindepth 1 -delete; cp -R \"$t\"/. \"$d\"/; fi"
+    )
+}
+
 fn deploy_server(built_dir: &Path, cfg: &Ship) -> Result<String> {
     validate_ship(cfg)?;
     let srv = cfg
@@ -806,22 +818,30 @@ fn deploy_server(built_dir: &Path, cfg: &Ship) -> Result<String> {
         .as_ref()
         .and_then(|d| d.server.as_ref())
         .context("note:online_hosting:missing server config")?;
-    // It takes `C:` for the name of another computer.
-    if cfg!(windows) || !std::env::var_os("PATH").iter().flat_map(std::env::split_paths).any(|d| d.join("rsync").is_file()) {
-        bail!("note:online_rsync:");
-    }
-    let mut rsync = Command::new("rsync");
-    rsync
-        .args(["-az", "--delete"])
-        .arg(format!("{}/", built_dir.display()))
-        .arg(format!("{}:{}/", srv.ssh, srv.remote_dir.trim_end_matches('/')));
-    let ran = exec(rsync, UPLOAD)?;
+    let ssh = std::env::var("UNTERM_SSH").unwrap_or_else(|_| "ssh".into());
+    let packed = state("dev/tmp")?.join(format!("{}.tgz", short_id()));
+    std::fs::create_dir_all(packed.parent().context("no folder")?)?;
+    // Windows has one of its own; another on the way may take `C:` for the
+    // name of a computer.
+    let tar = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map_or_else(|| PathBuf::from("tar"), |r| PathBuf::from(r).join("System32/tar.exe"));
+    let mut pack = Command::new(tar);
+    pack.arg("-czf").arg(&packed).arg("-C").arg(built_dir).arg(".");
+    let sent = exec(pack, UPLOAD).and_then(|ran| {
+        if !ran.ok {
+            bail!("note:online_hosting:{}", told(&ran));
+        }
+        let mut ssh = Command::new(&ssh);
+        ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-T", &srv.ssh, &unpack_there(&srv.remote_dir)]);
+        exec_from(ssh, Some(std::fs::File::open(&packed)?), UPLOAD)
+    });
+    let _ = std::fs::remove_file(&packed);
+    let ran = sent?;
     if !ran.ok {
         bail!("note:online_hosting:{}", told(&ran));
     }
     if !srv.post_cmd.trim().is_empty() {
-        let mut ssh = Command::new("ssh");
-        ssh.args(["-o", "BatchMode=yes", &srv.ssh, srv.post_cmd.trim()]);
+        let mut ssh = Command::new(&ssh);
+        ssh.args(["-o", "BatchMode=yes", "-T", &srv.ssh, srv.post_cmd.trim()]);
         let ran = exec(ssh, ANSWER)?;
         if !ran.ok {
             bail!("note:online_hosting:{}", told(&ran));
@@ -1287,7 +1307,7 @@ pub(super) fn act(body: &Value) -> Result<Value> {
 // ---- by itself --------------------------------------------------------------------
 
 /// Whether it is time again, for things nothing outside tells us of.
-fn due(what: &str, every: u64) -> bool {
+pub(super) fn due(what: &str, every: u64) -> bool {
     static LAST: Mutex<Option<std::collections::HashMap<String, Instant>>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let last = last.get_or_insert_with(Default::default);

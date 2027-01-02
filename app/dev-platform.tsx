@@ -453,7 +453,9 @@ function PullCard({ project, pull, told, runtime, busy, act }: Common & { projec
 export function ReleaseTab({ project, onSettings, ...common }: Common & { project: DevProject; onSettings: () => void }) {
   const { runtime, busy, act } = common;
   const release = project.release;
-  const [version, setVersion] = useState("");
+  const { got } = useAsked<{ next_version: string | null; prepares: boolean }>(() => runtime.devPost("profile", { id: project.id }), `${project.id}${release?.state ?? ""}`);
+  const [typed, setVersion] = useState<string | null>(null);
+  const version = typed ?? got?.next_version ?? "";
   const [notes, setNotes] = useState<string | null>(null);
   const send = (action: string, more: Record<string, unknown> = {}, done?: string) => act(() => runtime.devPost("release", { id: project.id, action, ...more }), done);
   const confirmed = (words: string) => window.prompt(words)?.trim() ?? "";
@@ -477,7 +479,7 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
               {t("准备")}
             </button>
           </form>
-          <p className="plugins-hint">{t("先把各处的版本号改好开 PR，再做发版前的检查。打包和公开都要你点头。")}</p>
+          <p className="plugins-hint">{got?.prepares ? t("有值得发的改动时，智能体会自己改好版本号、跑完检查、写好更新说明、打好安装包，停在草稿等你点「公开」。也可以现在自己开始。") : t("先把各处的版本号改好开 PR，再做发版前的检查。打包和公开都要你点头。")}</p>
         </section>
       ) : null}
       {release ? (
@@ -491,7 +493,9 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
               </a>
             ) : null}
           </h3>
-          {release.error ? <p className="dev-item-why is-bad">{release.error.detail}</p> : null}
+          {release.prepared && ["raising", "gate", "ready", "making"].includes(release.state) ? <p className="plugins-hint">{t("智能体正在准备这一版，准备好了等你公开。")}</p> : null}
+          {release.prepared && release.state === "draft" ? <p className="dev-notice">{t("这一版准备好了。看一眼更新说明，点「公开」就发出去。")}</p> : null}
+          {release.error ? <p className="dev-item-why is-bad">{release.error.code === "prepare" ? devNoteText(release.error) : release.error.detail}</p> : null}
           {release.checks.length > 0 && ["blocked", "ready"].includes(release.state) ? <Checks checks={release.checks} project={project} onSettings={onSettings} {...common} /> : null}
           {release.parts.length > 0 ? (
             <ul className="dev-points">
@@ -578,8 +582,9 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
                 className="dev-button is-primary"
                 disabled={busy}
                 onClick={() => {
-                  const confirm = confirmed(t("公开之后谁都能下载。输入版本号 {version} 确认：", { version: release.version }));
-                  if (confirm) void send("publish", { confirm }, t("已公开"));
+                  const after = release.parts.filter((p) => ["after", "publish", "verify"].includes(p.kind) && p.state === "waiting").map(partName);
+                  const words = [t("公开 {version}？公开之后谁都能下载。", { version: release.version }), release.prepared && after.length > 0 ? t("接着会自动做完：{steps}", { steps: after.join("、") }) : ""].filter(Boolean).join("\n\n");
+                  if (window.confirm(words)) void send("publish", { confirm: release.version }, t("已公开"));
                 }}
               >
                 {t("公开")}
@@ -1636,6 +1641,15 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
       </div>
       <h4>{t("发版策略")}</h4>
       <div className="plugins-config-grid">
+        <label className="plugins-setting">
+          <span className="plugins-setting-label">{t("新版本由谁准备")}</span>
+          <select value={releasePolicy.prepare ?? ""} onChange={(e) => setReleasePolicy({ prepare: e.target.value as "" | "agent" | "me" })}>
+            <option value="">{t("跟着权限：完全权限由智能体准备，其余由我")}</option>
+            <option value="agent">{t("智能体准备好，我点一下公开")}</option>
+            <option value="me">{t("我自己一步步来")}</option>
+          </select>
+          <span className="plugins-hint">{t("要先填好测试命令，并至少有一个能打包的平台。第一个版本由你自己发。下面几项只管自动准备的。")}</span>
+        </label>
         <label className="plugins-setting">
           <span className="plugins-setting-label">{t("版本号策略")}</span>
           <select value={releasePolicy.bump_type || "patch"} onChange={(e) => setReleasePolicy({ bump_type: e.target.value as "patch" | "minor" | "manual" })}>

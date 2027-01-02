@@ -680,6 +680,8 @@ export function devNoteText(note: DevNote): string {
       return t("别的项目可能要跟着改：{detail}", { detail });
     case "one_sided":
       return t("样式写死了左右，从右往左的语言会反：{detail}", { detail });
+    case "prepare":
+      return t("新版本准备到一半停下了：{detail}", { detail });
     case "merge_checks":
       return t("等 GitHub 上的检查跑完，再决定合不合并。");
     case "merge_judging":
@@ -716,8 +718,6 @@ export function devNoteText(note: DevNote): string {
       return t("找不到它的 PR，不能自动合并。");
     case "merge":
       return t("没能合并：{detail}", { detail });
-    case "online_rsync":
-      return t("发到自己的服务器要用 rsync，这台电脑上没有；Windows 上暂时不支持。");
     case "online_elsewhere":
       return t("这次要发到另一个地方：{detail}。看过没问题，再点一次公开。", { detail });
     case "online_not_ours":

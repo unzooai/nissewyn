@@ -283,6 +283,11 @@ fn catch_up(id: &str, project: &Project, item: &Item, base: &str) -> Result<(), 
                 let _ = git(dir, &["merge", "--abort"]);
                 return Err(note("merge", format!("{e:#}")));
             }
+            if item.repairs == check::BY_CODE {
+                // No agent made it, so none knows what was meant.
+                let _ = git(dir, &["merge", "--abort"]);
+                return settle(id, "person", note("merge_mends", files), "").map_err(fail);
+            }
             // A merge like any other to git; the marks are the agent's to settle.
             let done = git(dir, &["add", "-A"]).and_then(|_| run(&["commit", "--no-verify", "-m", &words]));
             if let Err(e) = done {

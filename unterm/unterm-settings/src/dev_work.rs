@@ -57,6 +57,7 @@ mod live;
 mod merge;
 mod mode;
 mod online;
+mod prepare;
 mod profile;
 mod release;
 mod removals;
@@ -2376,6 +2377,7 @@ fn tick(handler: &Arc<McpHandler>) -> Result<()> {
             });
         }
         release::step(&book, project);
+        prepare::step(handler, &book, project);
         online::step(&book, project);
         growth::step(&book, project);
         if let Err(e) = talk::answer(handler, &book, project) {
@@ -2596,7 +2598,7 @@ pub fn start(handler: Arc<McpHandler>) {
 pub fn has_work() -> bool {
     read().is_ok_and(|b| {
         b.worker.daily_round_enabled && !b.projects.is_empty()
-            || b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || p.round_after > 0 || !p.reading.is_empty() || online::under_way(&p.id))
+            || b.projects.iter().any(|p| p.collect.is_some() || p.auto.is_some() || p.preparing || p.tidy_after || p.start_after || p.round_after > 0 || !p.reading.is_empty() || online::under_way(&p.id) || prepare::under_way(&b, p))
             || b.items.iter().any(|i| matches!(i.status.as_str(), "queued" | "working" | "checking") || !i.not_before.is_empty() && i.status == "failed" || i.status == "pr" && i.merge.state == "waiting" || alone::will_go_on(&b, i))
             || b.talk.iter().any(talk::Said::unanswered)
             || b.findings.iter().any(tidy::under_way)
@@ -3370,7 +3372,10 @@ pub fn api(handler: &Arc<McpHandler>, method: &str, path: &str, body: &Value) ->
         ("POST", "/api/dev/ledger") => Ok(ledger::view(Some(id).filter(|i| !i.is_empty()))),
         ("POST", "/api/dev/health") => checklist::now_for(id).map(|started| json!({"started": started})),
         ("POST", "/api/dev/export") => checklist::export(id).map(|item| json!({"item": item})),
-        ("POST", "/api/dev/profile") => read().and_then(|b| b.project(id).cloned()).map(|p| json!({"profile": profile::load(&p.id), "growth": growth::load(&p.id)})),
+        ("POST", "/api/dev/profile") => read().and_then(|b| b.project(id).cloned()).map(|p| {
+            let set = profile::load(&p.id);
+            json!({"next_version": prepare::suggested(&p, &set), "prepares": prepare::wanted(&p, &set), "growth": growth::load(&p.id), "profile": set})
+        }),
         ("POST", "/api/dev/profile/save") => (|| {
             read()?.project(id)?;
             let given: profile::Profile = serde_json::from_value(body.get("profile").cloned().unwrap_or(Value::Null)).context("the settings cannot be read")?;
@@ -3451,8 +3456,10 @@ pub(crate) fn waiting() -> Vec<Value> {
         out.push(json!({"plan": plan, "id": format!("dev:{}:{what}", i.id), "what": what, "item": i.id, "project": i.project, "name": name(&i.project), "title": i.title, "holds": codes, "ask": i.stuck.decide, "at": i.updated_at}));
     }
     for p in &book.projects {
-        if let Some(r) = release::load(&p.id).filter(|r| matches!(r.state.as_str(), "ready" | "blocked" | "draft")) {
-            out.push(json!({"id": format!("dev:{}:{}:{}", p.id, r.version, r.state), "what": format!("release_{}", r.state), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
+        let stuck = |r: &release::Release| prepare::stuck(&p.id, r);
+        if let Some(r) = release::load(&p.id).filter(|r| stuck(r) || matches!(r.state.as_str(), "ready" | "blocked" | "draft") && !prepare::goes_on(p, r)) {
+            let state = if stuck(&r) { "blocked" } else { r.state.as_str() };
+            out.push(json!({"id": format!("dev:{}:{}:{state}", p.id, r.version), "what": format!("release_{state}"), "project": p.id, "name": p.name, "title": r.version, "at": r.updated_at}));
         }
         let profile = profile::load(&p.id);
         if let Some((at, count)) = checklist::failed_last(&p.id, &profile) {

@@ -151,6 +151,8 @@ pub struct Release {
     pub tag_first: bool,
     /// Largest a package may be, in megabytes. Nought: no limit.
     pub most_mb: u64,
+    /// Who makes a version ready: agent | me. Empty: as the access is.
+    pub prepare: String,
     /// patch | minor | manual
     pub bump_type: String,
     /// Only cut a release when commits touched `release_paths` (if set).
@@ -175,6 +177,7 @@ impl Default for Release {
             tag: "v{version}".into(),
             tag_first: false,
             most_mb: 0,
+            prepare: String::new(),
             bump_type: "patch".into(),
             require_new_commits: true,
             min_hour: None,
@@ -296,6 +299,9 @@ fn check(p: &Profile) -> Result<()> {
     }
     if !matches!(p.release.bump_type.as_str(), "" | "patch" | "minor" | "manual") {
         bail!("invalid release bump_type: {}", p.release.bump_type);
+    }
+    if !matches!(p.release.prepare.as_str(), "" | "agent" | "me") {
+        bail!("prepare: {}?", p.release.prepare);
     }
     if p.release.min_hour.is_some_and(|h| h > 23) {
         bail!("release min_hour must be 0..=23");

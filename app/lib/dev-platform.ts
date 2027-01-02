@@ -53,6 +53,8 @@ export type DevRelease = {
   url: string;
   answers: { issue: number; text: string; sent: boolean }[];
   error: DevNote | null;
+  /** 智能体准备的：停在草稿等你公开，公开后剩下的自动做完。 */
+  prepared?: boolean;
 } | null;
 
 /** 让别人也能用：公开成网页，或者做成安装包。null：还没开始。 */
@@ -122,6 +124,8 @@ export type DevReleasePolicy = {
   tag: string;
   tag_first: boolean;
   most_mb: number;
+  /** 新版本由谁准备：空的跟着权限。 */
+  prepare?: "" | "agent" | "me";
   bump_type?: "" | "patch" | "minor" | "manual";
   require_new_commits?: boolean;
   min_hour?: number | null;
@@ -279,7 +283,7 @@ export function releaseText(state: NonNullable<DevRelease>["state"]): string {
     case "gate":
       return t("正在做发版前的检查");
     case "blocked":
-      return t("有必须的检查没过，先不能发");
+      return t("新版本卡住了，看看哪里没过");
     case "ready":
       return t("检查都过了，等你开始");
     case "making":
@@ -301,7 +305,7 @@ export function devNeedText(what: string | undefined, count?: number | null): st
     case "release_ready":
       return t("检查都过了，等你开始");
     case "release_blocked":
-      return t("有必须的检查没过，先不能发");
+      return t("新版本卡住了，看看哪里没过");
     case "release_draft":
       return t("都齐了，等你公开");
     case "health":
