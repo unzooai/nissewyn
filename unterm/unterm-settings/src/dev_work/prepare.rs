@@ -17,8 +17,17 @@ struct Since {
     words: Vec<String>,
 }
 
-/// Two versions in one day are one too many.
+/// Two versions in one day are one too many: enforce both a minimum gap
+/// (`APART` hours) and strictly at most one release per local calendar day.
 const APART: i64 = 20;
+
+fn too_soon_since(published_at: &str, now_local: chrono::DateTime<chrono::Local>) -> bool {
+    time(published_at).is_some_and(|t| {
+        let elapsed_hours = (now_local.to_utc() - t.to_utc()).num_hours();
+        let same_local_day = t.with_timezone(&chrono::Local).date_naive() == now_local.date_naive();
+        elapsed_hours < APART || same_local_day
+    })
+}
 
 /// Left to agents: said for the project, or as its access is.
 pub(super) fn wanted(project: &Project, p: &profile::Profile) -> bool {
@@ -237,10 +246,11 @@ fn consider(project: &Project, p: &profile::Profile, judge: &dyn Fn(&Project, &S
         return Ok(false);
     }
     let Some(since) = since_last(project)? else { return Ok(false) };
-    if since.words.is_empty() || time(&since.at).is_some_and(|t| (chrono::Utc::now() - t.to_utc()).num_hours() < APART) {
+    let now_local = chrono::Local::now();
+    if since.words.is_empty() || too_soon_since(&since.at, now_local) {
         return Ok(false);
     }
-    let hour = chrono::Timelike::hour(&chrono::Local::now()) as u8;
+    let hour = chrono::Timelike::hour(&now_local) as u8;
     if release::policy_allows(p, &since.files, hour).is_err() {
         return Ok(false);
     }
@@ -272,6 +282,26 @@ mod tests {
         assert_eq!(next("0.1.31", "patch").as_deref(), Some("0.1.32"));
         assert_eq!(next("v1.2.3", "minor").as_deref(), Some("1.3.0"));
         assert!(next("1.2", "patch").is_none() && next("x", "").is_none());
+    }
+
+    #[test]
+    fn at_most_one_release_per_local_calendar_day() {
+        use chrono::TimeZone;
+        let local_at = |y: i32, m: u32, d: u32, h: u32, min: u32| {
+            chrono::Local.with_ymd_and_hms(y, m, d, h, min, 0).single().unwrap()
+        };
+        let evening = local_at(2027, 1, 2, 22, 0);
+        // Same calendar day even if 21.5h elapsed (00:30 -> 22:00): still blocked!
+        let same_day_early = local_at(2027, 1, 2, 0, 30).to_rfc3339();
+        assert!(too_soon_since(&same_day_early, evening), "same local calendar day must block second release");
+        // Previous day but < 20h ago (yesterday 23:00 -> today 09:00): blocked by APART.
+        let morning = local_at(2027, 1, 2, 9, 0);
+        let prev_night = local_at(2027, 1, 1, 23, 0).to_rfc3339();
+        assert!(too_soon_since(&prev_night, morning), "< 20h gap must still block");
+        // Previous day and >= 20h ago (yesterday 16:00 -> today 16:30): allowed!
+        let next_afternoon = local_at(2027, 1, 2, 16, 30);
+        let prev_afternoon = local_at(2027, 1, 1, 16, 0).to_rfc3339();
+        assert!(!too_soon_since(&prev_afternoon, next_afternoon), "next day >= 20h should allow one release");
     }
 
     #[test]

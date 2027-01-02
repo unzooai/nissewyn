@@ -346,13 +346,43 @@ fn dead(address: &str) -> bool {
 
 // ---- room on the disk -----------------------------------------------------
 
+/// Staging batches larger than this are unlinked on a background thread so
+/// `POST /api/dev/clean` never blocks HTTP clients for tens of seconds.
+const ASYNC_DELETE_BYTES: u64 = 16 * 1024 * 1024;
+
 fn size(dir: &Path) -> u64 {
+    size_excluding(dir, &[])
+}
+
+fn size_excluding(dir: &Path, skip: &[PathBuf]) -> u64 {
     let mut all = 0;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if skip.iter().any(|s| s == &path) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
-        all += if meta.is_dir() && !entry.file_type().is_ok_and(|t| t.is_symlink()) { size(&entry.path()) } else { meta.len() };
+        all += if meta.is_dir() && !entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            size_excluding(&path, skip)
+        } else {
+            meta.len()
+        };
     }
     all
+}
+
+/// Remove leftover background-delete batches from `dev/trash` older than 10 minutes
+/// (for example if the process exited before a previous background unlink finished).
+fn sweep_old_trash(trash_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(trash_root) else { return };
+    let cutoff = std::time::SystemTime::now().checked_sub(Duration::from_secs(10 * 60));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = cutoff.is_none_or(|c| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < c));
+        if old {
+            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        }
+    }
 }
 
 /// A copy nobody needs: its work ended, and all of it is on GitHub.
@@ -396,15 +426,18 @@ fn rests(book: &Book, item: &Item) -> bool {
     }
 }
 
-/// Take away what was built in a copy. Moved aside first, in one go: one
-/// that is in use stays whole, and work that begins meanwhile finds nothing
-/// half gone. Returns approximate bytes reclaimed.
-fn drop_builds(item: &Item) -> Result<u64> {
+/// Take away what was built in a copy, staging into `aside`. Moved aside first,
+/// in one go: one that is in use stays whole, and work that begins meanwhile
+/// finds nothing half gone. Returns exact bytes moved aside (counted once).
+fn drop_builds_into(item: &Item, aside: &Path) -> Result<u64> {
     let Some(copy) = our_copy(item) else { return Ok(0) };
-    let aside = state("dev/cache")?;
-    std::fs::create_dir_all(&aside)?;
+    let dirs = built(copy);
+    if dirs.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(aside)?;
     let mut freed = 0u64;
-    for dir in built(copy) {
+    for dir in dirs {
         let bytes = size(&dir);
         if let Err(e) = std::fs::rename(&dir, aside.join(uuid::Uuid::new_v4().simple().to_string())) {
             log::info!("dev work: {} is in use and stays: {e}", dir.display());
@@ -415,39 +448,58 @@ fn drop_builds(item: &Item) -> Result<u64> {
     Ok(freed)
 }
 
+fn drop_builds(item: &Item) -> Result<u64> {
+    drop_builds_into(item, &state("dev/cache")?)
+}
+
 /// Automatically reclaim resting worktree build caches when disk drops below `disk_gb`.
 /// Rate-limited to at most once every 15 minutes so it never thrashes disk I/O.
 pub(super) fn auto_reclaim_if_low(book: &Book) {
     static LAST_RECLAIM: Mutex<Option<Instant>> = Mutex::new(None);
     {
-        let mut last = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
+        let last = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(15 * 60)) {
             return;
         }
-        *last = Some(Instant::now());
     }
-    let items: Vec<Item> = book
+    let item_ids: Vec<String> = book
         .items
         .iter()
         .filter(|i| !i.worktree.is_empty() && !matches!(i.status.as_str(), "working" | "checking"))
-        .cloned()
+        .map(|i| i.id.clone())
         .collect();
-    in_background("room".into(), move || {
+    let cache_dir = state("dev/cache").ok();
+    let trash_dir = state("dev/trash").ok();
+    let started = in_background("room".into(), move || {
         let mut freed = 0u64;
-        for item in &items {
+        if let Some(dir) = cache_dir.as_ref().filter(|d| d.exists()) {
+            freed = freed.saturating_add(size(dir));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        for id in &item_ids {
+            let Ok(fresh) = read() else { break };
+            let Ok(item) = fresh.item(id) else { continue };
+            if matches!(item.status.as_str(), "working" | "checking") {
+                continue;
+            }
             if let Ok(n) = drop_builds(item) {
                 freed = freed.saturating_add(n);
             }
         }
-        if let Some(dir) = state("dev/cache").ok().filter(|d| d.exists()) {
-            freed = freed.saturating_add(size(&dir));
-            let _ = std::fs::remove_dir_all(&dir);
+        if let Some(dir) = cache_dir.as_ref().filter(|d| d.exists()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        if let Some(trash) = trash_dir.as_ref() {
+            sweep_old_trash(trash);
         }
         invalidate_free_gb();
         if freed > 0 {
             log::info!("dev work: auto-reclaimed {} MB of resting build caches on low disk", freed / (1024 * 1024));
         }
     });
+    if started {
+        *LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
 }
 
 /// Give back the room of what rests: what was built there, and the whole
@@ -470,6 +522,7 @@ pub(super) fn tidy_up(book: &Book) {
         }
         due
     };
+    let trash_dir = state("dev/trash").ok();
     in_background("room".into(), move || {
         for item in &due {
             if let Err(e) = tidy_one(&item.id) {
@@ -481,6 +534,9 @@ pub(super) fn tidy_up(book: &Book) {
             if let Err(e) = std::fs::remove_dir_all(&dir) {
                 log::warn!("dev work: {} was not cleared: {e}", dir.display());
             }
+        }
+        if let Some(trash) = trash_dir.as_ref() {
+            sweep_old_trash(trash);
         }
         invalidate_free_gb();
     });
@@ -511,9 +567,11 @@ pub(super) fn room() -> Result<Value> {
     let mut copies = Vec::new();
     for i in book.items.iter().filter(|i| !i.worktree.is_empty() && Path::new(&i.worktree).is_dir()) {
         let copy = Path::new(&i.worktree);
-        let made: u64 = built(copy).iter().map(|d| size(d)).sum();
+        let made_dirs = built(copy);
+        let made: u64 = made_dirs.iter().map(|d| size(d)).sum();
         builds += made;
-        copies.push(json!({"item": i.id, "title": i.title, "status": i.status, "bytes": size(copy).saturating_sub(made), "unneeded": unneeded(i)}));
+        let copy_bytes = size_excluding(copy, &made_dirs);
+        copies.push(json!({"item": i.id, "title": i.title, "status": i.status, "bytes": copy_bytes, "unneeded": unneeded(i)}));
     }
     Ok(json!({"free_gb": free_gb(), "copies": copies, "cache_bytes": builds, "records_bytes": size(&root.join("runs"))}))
 }
@@ -521,10 +579,21 @@ pub(super) fn room() -> Result<Value> {
 /// Remove the copies nobody needs and, when asked, what builds can make
 /// again. Active (`working`/`checking`) worktrees are skipped cleanly so a
 /// user can free gigabytes of resting build cache even while another task runs.
+/// Large build directories are moved aside in O(1) and unlinked asynchronously
+/// so the HTTP endpoint never blocks or times out.
 pub(super) fn clean(cache: bool) -> Result<Value> {
+    clean_inner(cache, ASYNC_DELETE_BYTES)
+}
+
+fn clean_inner(cache: bool, async_threshold: u64) -> Result<Value> {
     let book = read()?;
+    let trash_root = state("dev/trash")?;
+    let batch_dir = trash_root.join(uuid::Uuid::new_v4().simple().to_string());
     let mut gone = 0usize;
     let mut freed = 0u64;
+    let mut staged_bytes = 0u64;
+    let mut cleared_ids = std::collections::HashSet::new();
+
     for item in book.items.iter().filter(|i| {
         !i.worktree.is_empty()
             && Path::new(&i.worktree).is_dir()
@@ -533,26 +602,67 @@ pub(super) fn clean(cache: bool) -> Result<Value> {
                     && matches!(i.status.as_str(), "done" | "dismissed")
                     && our_copy(i).is_some_and(|dir| git(dir, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty()))))
     }) {
+        // Move Cargo build artifacts aside first so `git worktree remove` does not block unlinking GBs.
+        let moved = drop_builds_into(item, &batch_dir)?;
+        freed = freed.saturating_add(moved);
+        staged_bytes = staged_bytes.saturating_add(moved);
         freed = freed.saturating_add(size(Path::new(&item.worktree)));
         clear_worktree(book.project(&item.project).ok(), item);
         update_item(&item.id, |i| i.worktree.clear())?;
+        cleared_ids.insert(item.id.clone());
         gone += 1;
     }
+
     if cache {
-        for item in book.items.iter().filter(|i| !matches!(i.status.as_str(), "working" | "checking")) {
-            freed = freed.saturating_add(drop_builds(item)?);
+        // Stage any pre-existing `dev/cache` once (before moving new builds) so nothing is double-counted.
+        let legacy = state("dev/cache")?;
+        if legacy.exists() {
+            let bytes = size(&legacy);
+            std::fs::create_dir_all(&batch_dir)?;
+            if std::fs::rename(&legacy, batch_dir.join("legacy-cache")).is_ok() {
+                freed = freed.saturating_add(bytes);
+                staged_bytes = staged_bytes.saturating_add(bytes);
+            } else {
+                std::fs::remove_dir_all(&legacy)?;
+                freed = freed.saturating_add(bytes);
+            }
         }
-        let dir = state("dev/cache")?;
-        if dir.exists() {
-            freed = freed.saturating_add(size(&dir));
-            std::fs::remove_dir_all(dir)?;
+        for item in book
+            .items
+            .iter()
+            .filter(|i| !cleared_ids.contains(&i.id) && !matches!(i.status.as_str(), "working" | "checking"))
+        {
+            let moved = drop_builds_into(item, &batch_dir)?;
+            freed = freed.saturating_add(moved);
+            staged_bytes = staged_bytes.saturating_add(moved);
         }
     }
+
+    let mut reclaiming = false;
+    if batch_dir.exists() {
+        if staged_bytes >= async_threshold {
+            reclaiming = true;
+            let to_delete = batch_dir.clone();
+            let mb = staged_bytes / (1024 * 1024);
+            let _ = std::thread::Builder::new().name("dev-work-trash".into()).spawn(move || {
+                if let Err(e) = std::fs::remove_dir_all(&to_delete) {
+                    log::warn!("dev work: background cache delete {} failed: {e}", to_delete.display());
+                } else {
+                    log::info!("dev work: background cache delete freed ~{mb} MB");
+                }
+                invalidate_free_gb();
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(&batch_dir);
+        }
+    }
+
     invalidate_free_gb();
     Ok(json!({
         "removed": gone,
         "freed_bytes": freed,
         "free_gb": free_gb(),
+        "reclaiming": reclaiming,
     }))
 }
 
@@ -886,9 +996,50 @@ mod tests {
         update_item(&active.id, |i| i.status = "working".into()).unwrap();
         update_item(&resting.id, |i| i.status = "pr".into()).unwrap();
 
+        // Verify room() separates cache_bytes from copy bytes without overlap.
+        let before = room().unwrap();
+        assert!(before["cache_bytes"].as_u64().unwrap_or(0) >= 8192, "{before}");
+        for copy in before["copies"].as_array().unwrap() {
+            assert!(copy["bytes"].as_u64().unwrap_or(u64::MAX) < 4096, "target/ must not be included in copy bytes: {copy}");
+        }
+
+        // Exact size check: must not double-count freed_bytes (< 8192 for one 4096B blob + tiny tag).
         let res = clean(true).unwrap();
-        assert!(res["freed_bytes"].as_u64().unwrap_or(0) >= 4096, "{res}");
+        let freed = res["freed_bytes"].as_u64().unwrap_or(0);
+        assert!((4096..8192).contains(&freed), "freed_bytes should be counted once: {res}");
+        assert_eq!(res["reclaiming"], json!(false), "{res}");
         assert!(PathBuf::from(&active.worktree).join("target/blob").exists(), "active worktree target stays intact");
         assert!(!PathBuf::from(&resting.worktree).join("target/blob").exists(), "resting PR target reclaimed");
+    }
+
+    #[test]
+    fn clean_large_cache_stages_and_unlinks_in_background() {
+        use super::super::tests::{repositories, with_copy};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        let project = add_project(&json!({"path": mine.display().to_string()})).unwrap();
+        let resting = with_copy(&project);
+        let copy = PathBuf::from(&resting.worktree);
+        std::fs::write(copy.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(copy.join("target")).unwrap();
+        std::fs::write(copy.join("target/CACHEDIR.TAG"), "Signature: x\n# This file is a cache directory tag created by cargo.\n").unwrap();
+        std::fs::write(copy.join("target/blob"), vec![b'b'; 8192]).unwrap();
+        update_item(&resting.id, |i| i.status = "pr".into()).unwrap();
+
+        let res = clean_inner(true, 4096).unwrap();
+        let freed = res["freed_bytes"].as_u64().unwrap_or(0);
+        assert!((8192..16384).contains(&freed), "freed_bytes counted once: {res}");
+        assert_eq!(res["reclaiming"], json!(true), "{res}");
+        // Detached from worktree immediately before background unlink completes.
+        assert!(!copy.join("target/blob").exists(), "target detached in O(1)");
+        // Wait briefly for background thread to unlink the tiny 8KB batch before TempDir drops.
+        let trash = state("dev/trash").unwrap();
+        for _ in 0..50 {
+            if std::fs::read_dir(&trash).map_or(true, |mut d| d.next().is_none()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(std::fs::read_dir(&trash).map_or(true, |mut d| d.next().is_none()), "background thread cleared trash batch");
     }
 }

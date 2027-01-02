@@ -314,6 +314,7 @@ fn functional_prompt(project: &Project, item: &Item, diff: &str) -> String {
 Your job is to ACTUALLY RUN AND TEST the real user-facing behavior and catch runtime/interaction bugs (e.g. dead buttons, blocked dialogs, console errors, failed API calls, broken UI state).\n\n\
 STRICT RULES:\n\
 - DO NOT edit, modify, or commit any repository source files. You are QA only.\n\
+- If you create temporary test fixtures, write them under a fresh unique `/tmp/qa_<timestamp>` folder and do NOT run recursive deletion (`rm -rf`, `fs.rmSync(..., {{recursive: true}})`) on them; the OS cleans `/tmp` automatically and skipping recursive deletes avoids blocking on destructive-action approvals.\n\
 - For web/UI flows (when a live URL or dev server is available), use Unzoo Browser tools (`browser_navigate`, `browser_a11y_snapshot` / `page_analyze`, `browser_click`, `browser_type`, `browser_screenshot`) to verify 2 to 5 concrete user actions.\n\
 - For pure library, parser, or CLI/backend changes (or when no dev server URL is running), run 1 to 3 fast targeted smoke/unit verification commands in this worktree and return promptly (target under 2 minutes; do not hang trying to start heavy GUI builds).\n\
 - {url_hint}\n\

@@ -143,11 +143,25 @@ pub(super) fn on(host: &Host, dir: &Path, commit: &str, item: &str) -> Result<(b
     if ran.code == Some(255) {
         bail!("{}", super::clip(ran.err.trim(), 500));
     }
-    let mut said = format!("{}\n{}", ran.out.trim(), ran.err.trim()).trim().to_string();
-    if ran.timed_out {
+    Ok((ran.ok, combine_output(&ran.out, &ran.err, ran.timed_out)))
+}
+
+/// Keep the tails of stdout and stderr separately so verbose build progress on
+/// stderr (e.g. hundreds of `Compiling …` lines) never crowds out test failure
+/// diagnostics written to stdout.
+fn combine_output(out: &str, err: &str, timed_out: bool) -> String {
+    let out = out.trim();
+    let err = err.trim();
+    let mut said = match (out.is_empty(), err.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => super::tail(out, 6_000),
+        (true, false) => super::tail(err, 6_000),
+        (false, false) => format!("{}\n--- stderr ---\n{}", super::tail(out, 3_800), super::tail(err, 2_000)),
+    };
+    if timed_out {
         said.push_str(&format!("\n(stopped after {} minutes)", TEST_LIMIT.as_secs() / 60));
     }
-    Ok((ran.ok, super::tail(&said, 6_000)))
+    said
 }
 
 #[cfg(test)]
@@ -175,5 +189,15 @@ mod tests {
         let windows = there(&host("windows"), "a1", true);
         assert!(windows.starts_with("cmd /d /c") && windows.contains(r"%USERPROFILE%\nissewyn-verify\a1"));
         assert!(!windows.to_lowercase().contains("encodedcommand"));
+    }
+
+    #[test]
+    fn combine_output_preserves_stdout_failures_under_heavy_stderr() {
+        let stdout = "running 371 tests\nwebdav_sync::tests::broken --- FAILED\ntest result: FAILED. 370 passed; 1 failed";
+        let stderr = (0..400).map(|i| format!("   Compiling crate-{i} v0.1.0")).collect::<Vec<_>>().join("\n");
+        let combined = combine_output(stdout, &stderr, false);
+        assert!(combined.contains("webdav_sync::tests::broken --- FAILED"), "stdout failure must survive heavy stderr: {combined}");
+        assert!(combined.contains("Compiling crate-399"), "stderr tail still present");
+        assert!(combined.len() <= 6_100, "bounded size: {}", combined.len());
     }
 }
