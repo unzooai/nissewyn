@@ -357,7 +357,8 @@ pub(super) fn functional_go_over(handler: &McpHandler, project: &Project, item: 
         workdir: item.worktree.clone(),
         text_only: false,
         agent: agent.clone(),
-        full: alone::full(project, item) || project.access != "ask",
+        // As for who wrote it: never for what began with a stranger's words.
+        full: alone::full(project, item),
     };
     let reply = ask(handler, task)?;
     functional_verdict(&reply, &agent)

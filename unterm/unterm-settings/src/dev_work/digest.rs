@@ -64,9 +64,10 @@ pub(super) fn render(book: &Book, day: &str) -> String {
             let why = if reason.is_empty() {
                 if zh { "请打开查看改动".into() } else { "Please review changes".into() }
             } else {
-                reason.join("；")
+                reason.join(if zh { "；" } else { "; " })
             };
-            out.push_str(&format!("- **[{}]** {}（已改 {} 个文件 — {}）\n", proj_name(&i.project), i.title, i.changed, why));
+            let (name, title, n) = (proj_name(&i.project), &i.title, i.changed);
+            out.push_str(&if zh { format!("- **[{name}]** {title}（已改 {n} 个文件 — {why}）\n") } else { format!("- **[{name}]** {title} ({n} files changed: {why})\n") });
         }
         out.push('\n');
     }
@@ -75,16 +76,19 @@ pub(super) fn render(book: &Book, day: &str) -> String {
         .items
         .iter()
         .filter(|i| matches!(i.status.as_str(), "pr" | "done" | "branch"))
+        .filter(|i| time(&i.updated_at).is_some_and(|t| t.to_utc() > chrono::Utc::now() - chrono::Duration::hours(24)))
         .take(20)
         .collect();
     if !delivered.is_empty() {
         out.push_str(if zh { "## 已交付成果（草稿 PR / 已合并）\n\n" } else { "## Delivered Work (Draft PRs / Merged)\n\n" });
         for i in &delivered {
             let badge = match (i.status.as_str(), i.pr) {
-                ("done", Some(n)) => format!("已合并 PR #{n}"),
-                ("pr", Some(n)) => format!("草稿 PR #{n}"),
-                ("done", None) => "已完成".into(),
-                _ => "待放进项目".into(),
+                ("done", Some(n)) if zh => format!("已合并 PR #{n}"),
+                ("done", Some(n)) => format!("merged PR #{n}"),
+                ("pr", Some(n)) if zh => format!("草稿 PR #{n}"),
+                ("pr", Some(n)) => format!("draft PR #{n}"),
+                ("done", None) => if zh { "已完成" } else { "done" }.into(),
+                _ => if zh { "待放进项目" } else { "to be put in the project" }.into(),
             };
             out.push_str(&format!("- **[{}]** {} — `{badge}`\n", proj_name(&i.project), i.title));
         }
@@ -100,7 +104,8 @@ pub(super) fn render(book: &Book, day: &str) -> String {
     if !running.is_empty() {
         out.push_str(if zh { "## 正在进行 / 排队中\n\n" } else { "## In Progress / Queued\n\n" });
         for i in &running {
-            out.push_str(&format!("- **[{}]** {}（`{}`，已改 {} 个文件）\n", proj_name(&i.project), i.title, i.status, i.changed));
+            let (name, title, n, at) = (proj_name(&i.project), &i.title, i.changed, &i.status);
+            out.push_str(&if zh { format!("- **[{name}]** {title}（`{at}`，已改 {n} 个文件）\n") } else { format!("- **[{name}]** {title} (`{at}`, {n} files changed)\n") });
         }
         out.push('\n');
     }
@@ -109,8 +114,15 @@ pub(super) fn render(book: &Book, day: &str) -> String {
     for p in &book.projects {
         let listed = book.items.iter().filter(|i| i.project == p.id && i.status == "listed").count();
         let account = p.account.as_deref().unwrap_or("-");
-        let qa = if p.functional_review == "on" { "双AI实测" } else if p.review == "on" { "代码Review" } else { "基础" };
-        out.push_str(&format!("- **{}** (`@{account}` · {qa})：待选 {} 项\n", p.name, listed));
+        let qa = match (p.functional_review == "on", p.review == "on", zh) {
+            (true, _, true) => "双AI实测",
+            (true, _, false) => "tried out by a second AI",
+            (_, true, true) => "代码Review",
+            (_, true, false) => "code review",
+            (_, _, true) => "基础",
+            _ => "basic",
+        };
+        out.push_str(&if zh { format!("- **{}** (`@{account}` · {qa})：待选 {listed} 项\n", p.name) } else { format!("- **{}** (`@{account}`, {qa}): {listed} in the list\n", p.name) });
     }
     out
 }
@@ -155,6 +167,7 @@ mod tests {
                 title: "Fix math block".into(),
                 status: "pr".into(),
                 pr: Some(1028),
+                updated_at: now(),
                 ..Item::default()
             });
             b.items.push(Item {

@@ -221,3 +221,12 @@ test("给别人用：没点公开就不算上线，退回来的那一版不再�
   assert.ok(!hasNewer({ live: one, newest: "b", passed_over: "b" }) && !hasNewer({ live: one, newest: "a", passed_over: "" }));
   for (const code of ["online_node", "online_sign_in", "online_test", "online_secret", "online_went_back", "online_cut_off"]) assert.notEqual(devNoteText({ code, detail: "" }), code);
 });
+
+test("交给智能体定合并的：它在定就不打扰人，拿不准才算等你", () => {
+  const pr = (state) => ({ id: state, status: "pr", waiting: false, not_before: "", goes_on: false, updated_at: "", holds: [], merge: { state, why: null, by: "" } });
+  assert.equal(needsYou(pr("waiting")), false);
+  assert.equal(needsYou(pr("person")), true);
+  const groups = groupItems([pr("waiting"), pr("person"), pr("")]);
+  assert.deepEqual(groups.attention.map((i) => i.id), ["person"]);
+  assert.deepEqual(groups.delivered.map((i) => i.id).sort(), ["", "waiting"]);
+});

@@ -53,8 +53,12 @@ pub struct Online {
     pub live: Option<Put>,
     /// What was public before, still kept here.
     pub before: Option<Put>,
-    /// What it is called at Cloudflare: only ever one we made there.
+    /// What it is called at Cloudflare.
     pub name: String,
+    /// It was there before us: put out to, and never taken down from here.
+    pub adopted: bool,
+    /// The person's own server it goes to, instead of Cloudflare.
+    pub server: String,
     pub account: String,
     pub url: String,
     /// New versions go out by themselves.
@@ -160,6 +164,20 @@ fn plain_rel_path(path: &str) -> bool {
             && !path.split(['/', '\\']).any(|p| p.is_empty() || p == ".." || p == "."))
 }
 
+/// What is in it and not in the site is deleted there: it has to be a folder
+/// for this site alone, never one that holds more.
+fn folder_of_its_own(dir: &str) -> bool {
+    let parts: Vec<&str> = dir.trim_end_matches('/').split('/').skip(1).collect();
+    let plain = dir.starts_with('/') && parts.iter().all(|p| !p.is_empty() && !p.starts_with(['.', '-']) && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)));
+    let least = match parts.first().copied().unwrap_or_default() {
+        "srv" | "opt" | "data" | "www" => 2,
+        "var" | "home" | "usr" | "mnt" | "Users" => 3,
+        _ => return false,
+    };
+    let shared = ["/var/lib", "/var/log", "/var/spool", "/var/cache", "/usr/lib", "/usr/bin", "/usr/sbin", "/usr/share", "/usr/local/bin", "/usr/local/lib", "/usr/local/etc"];
+    plain && parts.len() >= least && !shared.iter().any(|s| dir == *s || dir.starts_with(&format!("{s}/")))
+}
+
 fn domain_ok(domain: &str) -> bool {
     !domain.is_empty()
         && !domain.contains(['/', ':', '?', '#', ' '])
@@ -202,11 +220,11 @@ fn validate_ship(s: &Ship) -> Result<()> {
             Ok(())
         }
         "server" => {
-            let srv = deploy.server.as_ref().context("{SHIP}: server config is required when provider is 'server'")?;
+            let srv = deploy.server.as_ref().with_context(|| format!("{SHIP}: server config is required when provider is 'server'"))?;
             if !verify::address_ok(&srv.ssh) {
                 bail!("{SHIP}: invalid SSH target: {}", srv.ssh);
             }
-            if !srv.remote_dir.starts_with('/') || srv.remote_dir.contains("..") || srv.remote_dir.contains(['\n', '\r', ';', '&', '|', '$', '`']) {
+            if !folder_of_its_own(&srv.remote_dir) {
                 bail!("{SHIP}: invalid remote_dir: {}", srv.remote_dir);
             }
             if !srv.health_url.is_empty() && !srv.health_url.starts_with("https://") && !srv.health_url.starts_with("http://") {
@@ -711,6 +729,7 @@ fn ensure_site_for(id: &str, wanted: &str, cfg: Option<&Ship>) -> Result<Online>
         let fallback = if !existing_addr.is_empty() { format!("https://{existing_addr}/") } else { format!("https://{wanted}.pages.dev/") };
         let url = cfg.map_or_else(|| fallback.clone(), |s| live_url_of(s, &fallback));
         return update(id, |o| {
+            o.adopted = true;
             o.name = wanted.to_string();
             o.url = url;
             o.clone()
@@ -740,17 +759,18 @@ fn upload_with_ship(o: &Online, id: &str, what: &str, commit: &str, cfg: Option<
         .and_then(|s| s.deploy.as_ref())
         .filter(|d| d.provider == "cloudflare-pages")
         .and_then(|d| d.cloudflare.as_ref());
-    if let (Some(s), Some(cf)) = (cfg, cf) {
+    if let Some(cf) = cf {
         if cf.include_functions && !cf.wrangler_config.is_empty() {
             if !name_ok(&o.name) || !commit.chars().all(|c| c.is_ascii_hexdigit()) || !plain_id(id) {
                 bail!("note:online_name:{}", o.name);
             }
             let cfg_path = project_dir.join(&cf.wrangler_config);
             let workdir = cfg_path.parent().filter(|p| p.is_dir()).unwrap_or(project_dir);
-            let out_abs = project_dir.join(&s.out);
+            // What was built and looked through, not what lies in their folder.
+            let out_abs = place(id, what)?;
             let mut command = tool(
                 &format!(
-                    "pages deploy {} --project-name {} --branch main --commit-hash {commit} --commit-message update --commit-dirty=true",
+                    "pages deploy \"{}\" --project-name {} --branch main --commit-hash {commit} --commit-message update --commit-dirty=true",
                     out_abs.display(),
                     o.name
                 ),
@@ -767,6 +787,30 @@ fn upload_with_ship(o: &Online, id: &str, what: &str, commit: &str, cfg: Option<
     upload(o, id, what, commit)
 }
 
+fn server_of(cfg: &Ship) -> String {
+    cfg.deploy.as_ref().and_then(|d| d.server.as_ref()).map(|s| [format!("{}:{}", s.ssh, s.remote_dir), s.post_cmd.trim().to_string()].join(" ").trim().to_string()).unwrap_or_default()
+}
+
+/// What the project said at a commit about how it goes out.
+fn ship_at(dir: &Path, commit: &str) -> Result<Option<Ship>> {
+    let Ok(text) = git(dir, &["show", &format!("{commit}:{SHIP}")]) else { return Ok(None) };
+    let s: Ship = serde_json::from_str(&text).with_context(|| SHIP.to_string())?;
+    validate_ship(&s)?;
+    Ok(Some(s))
+}
+
+/// What the server does with what it is sent. All of it has to have arrived
+/// before anything there is touched. `dir` has passed [`folder_of_its_own`].
+fn unpack_there(dir: &str) -> String {
+    let dir = dir.trim_end_matches('/');
+    format!(
+        "set -e; d='{dir}'; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; tar -xzf - -C \"$t\"; test -n \"$(ls -A \"$t\")\"; \
+chmod -R u=rwX,go=rX \"$t\"; mkdir -p \"$d\"; \
+if command -v rsync >/dev/null 2>&1; then rsync -a --delete \"$t\"/ \"$d\"/; \
+else find \"$d\" -mindepth 1 -delete; cp -R \"$t\"/. \"$d\"/; fi"
+    )
+}
+
 fn deploy_server(built_dir: &Path, cfg: &Ship) -> Result<String> {
     validate_ship(cfg)?;
     let srv = cfg
@@ -774,18 +818,30 @@ fn deploy_server(built_dir: &Path, cfg: &Ship) -> Result<String> {
         .as_ref()
         .and_then(|d| d.server.as_ref())
         .context("note:online_hosting:missing server config")?;
-    let mut rsync = Command::new("rsync");
-    rsync
-        .args(["-az", "--delete"])
-        .arg(format!("{}/", built_dir.display()))
-        .arg(format!("{}:{}/", srv.ssh, srv.remote_dir.trim_end_matches('/')));
-    let ran = exec(rsync, UPLOAD)?;
+    let ssh = std::env::var("UNTERM_SSH").unwrap_or_else(|_| "ssh".into());
+    let packed = state("dev/tmp")?.join(format!("{}.tgz", short_id()));
+    std::fs::create_dir_all(packed.parent().context("no folder")?)?;
+    // Windows has one of its own; another on the way may take `C:` for the
+    // name of a computer.
+    let tar = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map_or_else(|| PathBuf::from("tar"), |r| PathBuf::from(r).join("System32/tar.exe"));
+    let mut pack = Command::new(tar);
+    pack.arg("-czf").arg(&packed).arg("-C").arg(built_dir).arg(".");
+    let sent = exec(pack, UPLOAD).and_then(|ran| {
+        if !ran.ok {
+            bail!("note:online_hosting:{}", told(&ran));
+        }
+        let mut ssh = Command::new(&ssh);
+        ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-T", &srv.ssh, &unpack_there(&srv.remote_dir)]);
+        exec_from(ssh, Some(std::fs::File::open(&packed)?), UPLOAD)
+    });
+    let _ = std::fs::remove_file(&packed);
+    let ran = sent?;
     if !ran.ok {
         bail!("note:online_hosting:{}", told(&ran));
     }
     if !srv.post_cmd.trim().is_empty() {
-        let mut ssh = Command::new("ssh");
-        ssh.args(["-o", "BatchMode=yes", &srv.ssh, srv.post_cmd.trim()]);
+        let mut ssh = Command::new(&ssh);
+        ssh.args(["-o", "BatchMode=yes", "-T", &srv.ssh, srv.post_cmd.trim()]);
         let ran = exec(ssh, ANSWER)?;
         if !ran.ok {
             bail!("note:online_hosting:{}", told(&ran));
@@ -992,10 +1048,17 @@ fn put_out(id: &str, name: &str) -> Result<()> {
     })?;
     let next = kept.next.clone().filter(|_| kept.kind == "site").context("note:online_nothing:")?;
     let project_path = read()?.project(id).ok().map(|p| PathBuf::from(&p.path));
-    let cfg = project_path.as_deref().and_then(|p| ship(p, "").ok().flatten());
+    // As it was in what was built: the folder may have moved on.
+    let cfg = project_path.as_deref().and_then(|p| ship_at(p, &next.commit).transpose()).transpose()?;
     if let Some(s) = cfg.as_ref().filter(|s| s.deploy.as_ref().is_some_and(|d| d.provider == "server")) {
+        let to = server_of(s);
+        // Where the person sent it. Somewhere else is theirs to say first.
+        if kept.live.is_some() && kept.server != to {
+            bail!("note:online_elsewhere:{to}");
+        }
         let url = deploy_server(&place(id, "next")?, s)?;
         let had = kept.live.is_some();
+        update(id, |o| o.server = to)?;
         if had {
             swap(id, "live", "before")?;
         }
@@ -1082,7 +1145,13 @@ fn turn_back(id: &str) -> Result<()> {
         o.clone()
     })?;
     let before = o.before.clone().context("note:online_nothing:")?;
-    upload(&o, id, "before", &before.commit)?;
+    if o.server.is_empty() {
+        upload(&o, id, "before", &before.commit)?;
+    } else {
+        let project = PathBuf::from(&read()?.project(id)?.path);
+        let cfg = ship_at(&project, &before.commit)?.filter(|s| server_of(s) == o.server).with_context(|| format!("note:online_elsewhere:{}", o.server))?;
+        deploy_server(&place(id, "before")?, &cfg)?;
+    }
     swap(id, "before", "live")?;
     update(id, |o| {
         o.passed_over = o.live.as_ref().map(|l| l.commit.clone()).unwrap_or_default();
@@ -1099,6 +1168,9 @@ fn take_down(id: &str) -> Result<()> {
         o.error = None;
         o.clone()
     })?;
+    if o.adopted || !o.server.is_empty() {
+        bail!("note:online_not_ours:{}", o.url);
+    }
     if !name_ok(&o.name) {
         bail!("note:online_nothing:");
     }
@@ -1171,6 +1243,10 @@ pub(super) fn act(body: &Value) -> Result<Value> {
             if kept.next.as_ref().is_none_or(|n| n.commit != text("commit")) {
                 bail!("note:online_nothing:");
             }
+            // Pressed by the person, on where it says it goes.
+            if let Some(to) = kept.next.as_ref().and_then(|n| ship_at(Path::new(&project.path), &n.commit).ok().flatten()).filter(|s| s.deploy.as_ref().is_some_and(|d| d.provider == "server")).map(|s| server_of(&s)) {
+                update(id, |o| o.server = to)?;
+            }
             put_now(id, text("name"));
         }
         "see" => {
@@ -1231,7 +1307,7 @@ pub(super) fn act(body: &Value) -> Result<Value> {
 // ---- by itself --------------------------------------------------------------------
 
 /// Whether it is time again, for things nothing outside tells us of.
-fn due(what: &str, every: u64) -> bool {
+pub(super) fn due(what: &str, every: u64) -> bool {
     static LAST: Mutex<Option<std::collections::HashMap<String, Instant>>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let last = last.get_or_insert_with(Default::default);
@@ -1486,6 +1562,16 @@ mod tests {
         assert_eq!(as_note(&anyhow!("x: note:online_name_taken:a:b")), note("online_name_taken", "a:b"));
         assert!(left_out(".env", false) && left_out("functions/a.js", false) && left_out("a/node_modules/b.js", false) && !left_out(".well-known/x", false));
         assert!(left_out("README.md", true) && !left_out("README.md", false));
+    }
+
+    #[test]
+    fn a_server_folder_that_holds_more_than_the_site_is_refused() {
+        for fine in ["/var/www/solomd.app", "/srv/site", "/home/me/site/", "/opt/app"] {
+            assert!(folder_of_its_own(fine), "{fine}");
+        }
+        for wrong in ["/", "//", "", "/var", "/var/www", "/var/www/", "/home/me", "/etc/nginx", "/root", "/usr/local/bin/x", "/srv/../etc", "/srv/a b", "/srv//", "srv/site", "/srv/x;y", "~/site"] {
+            assert!(!folder_of_its_own(wrong), "{wrong}");
+        }
     }
 
     #[test]

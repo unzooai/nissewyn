@@ -151,6 +151,8 @@ pub struct Release {
     pub tag_first: bool,
     /// Largest a package may be, in megabytes. Nought: no limit.
     pub most_mb: u64,
+    /// Who makes a version ready: agent | me. Empty: as the access is.
+    pub prepare: String,
     /// patch | minor | manual
     pub bump_type: String,
     /// Only cut a release when commits touched `release_paths` (if set).
@@ -175,6 +177,7 @@ impl Default for Release {
             tag: "v{version}".into(),
             tag_first: false,
             most_mb: 0,
+            prepare: String::new(),
             bump_type: "patch".into(),
             require_new_commits: true,
             min_hour: None,
@@ -218,7 +221,26 @@ fn path(id: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn load(id: &str) -> Profile {
-    path(id).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).map_err(|e| log::warn!("dev work: the profile of {id} cannot be read: {e}")).ok()).unwrap_or_default()
+    path(id).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| read_saved(&t).map_err(|e| log::warn!("dev work: the profile of {id} cannot be read: {e}")).ok()).unwrap_or_default()
+}
+
+/// One saved before shops, mirrors and the website had switches of their own:
+/// what was switched on by itself then stays on.
+fn read_saved(text: &str) -> Result<Profile> {
+    let raw: Value = serde_json::from_str(text)?;
+    let mut p: Profile = serde_json::from_value(raw.clone())?;
+    let on = |ids: &[&str]| p.platforms.iter().any(|x| x.enabled && ids.contains(&x.id.as_str()));
+    let (shops, mirror, web) = (on(&["ios", "macos-mas"]), on(&["mirror"]), on(&["web-cf"]));
+    for (key, to, was) in [
+        ("include_app_store", &mut p.release.include_app_store, shops),
+        ("include_china_mirrors", &mut p.release.include_china_mirrors, mirror),
+        ("include_website", &mut p.release.include_website, web),
+    ] {
+        if raw["release"][key].is_null() {
+            *to = was;
+        }
+    }
+    Ok(p)
 }
 
 pub(super) fn save(id: &str, profile: &Profile) -> Result<()> {
@@ -277,6 +299,9 @@ fn check(p: &Profile) -> Result<()> {
     }
     if !matches!(p.release.bump_type.as_str(), "" | "patch" | "minor" | "manual") {
         bail!("invalid release bump_type: {}", p.release.bump_type);
+    }
+    if !matches!(p.release.prepare.as_str(), "" | "agent" | "me") {
+        bail!("prepare: {}?", p.release.prepare);
     }
     if p.release.min_hour.is_some_and(|h| h > 23) {
         bail!("release min_hour must be 0..=23");
@@ -909,6 +934,15 @@ mod tests {
         assert!(again.platforms[0].paused && again.exempt.contains_key("ci") && again.versions.len() == 3);
         assert_eq!(ripple(&again, &["app/i18n/en.json".into()])[0].detail, "ar");
         assert!(ripple(&again, &["app/i18n/en.json".into(), "app/i18n/ar.json".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_shop_that_was_on_before_there_was_a_switch_stays_on() {
+        let old = r#"{"platforms":[{"id":"ios","enabled":true}],"release":{"tag":"v{version}"}}"#;
+        let p = read_saved(old).unwrap();
+        assert!(p.release.include_app_store && !p.release.include_website);
+        let off = r#"{"platforms":[{"id":"ios","enabled":true}],"release":{"tag":"v{version}","include_app_store":false}}"#;
+        assert!(!read_saved(off).unwrap().release.include_app_store);
     }
 
     #[test]

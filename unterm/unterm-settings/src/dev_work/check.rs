@@ -259,6 +259,10 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
                 }
             }
         }
+        if merge::marks_left(&after.added) {
+            holds.push(note("step", "<<<<<<< >>>>>>>"));
+            said.push_str("\nMarks of a merge that was not settled are left in the files: settle each and take them out.\n");
+        }
         // A second agent, once it is worth its while.
         let mut review = Value::Null;
         if let (Some(handler), true, true) = (handler, holds.is_empty(), project.review == "on" && item.repairs != BY_CODE) {
@@ -284,7 +288,14 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
         // Dual-AI Functional Review: after code review passes, run & click through real behavior.
         let mut qa_review = Value::Null;
         if let (Some(handler), true, true) = (handler, holds.is_empty(), project.functional_review == "on" && item.repairs != BY_CODE) {
-            match live::during(id, "qa", "", "", || review::functional_go_over(handler, &project, &item)) {
+            let kept = Kept::of(&dir).map_err(trouble("check"))?;
+            let told = live::during(id, "qa", "", "", || review::functional_go_over(handler, &project, &item));
+            // It tries things out and changes nothing: what it left would go
+            // out untested.
+            if kept.put_back(&dir).map_err(trouble("check"))? {
+                warns.push(note("qa_touched", ""));
+            }
+            match told {
                 Ok(told) => {
                     if !told.fine {
                         holds.push(note("qa", told.short()));
@@ -398,6 +409,38 @@ pub(super) fn check_and_push(handler: Option<&McpHandler>, id: &str) -> Result<(
     goal::step_passed(id).map_err(trouble("check"))
 }
 
+/// A copy as it is, to be had again after somebody was let loose in it.
+struct Kept {
+    head: String,
+    tree: String,
+}
+
+impl Kept {
+    fn of(dir: &Path) -> Result<Self> {
+        Ok(Self { head: git(dir, &["rev-parse", "HEAD"])?, tree: Self::tree(dir)? })
+    }
+
+    /// Everything in it but what git ignores. The index is as before after it.
+    fn tree(dir: &Path) -> Result<String> {
+        git(dir, &["add", "-A"])?;
+        let tree = git(dir, &["write-tree"]);
+        git(dir, &["reset", "-q"])?;
+        tree
+    }
+
+    /// Whether anything had to be put back.
+    fn put_back(&self, dir: &Path) -> Result<bool> {
+        let head = git(dir, &["rev-parse", "HEAD"])?;
+        if head == self.head && Self::tree(dir)? == self.tree {
+            return Ok(false);
+        }
+        git(dir, &["add", "-A"])?;
+        git(dir, &["read-tree", "--reset", "-u", &self.tree])?;
+        git(dir, &["reset", "-q", &self.head])?;
+        Ok(true)
+    }
+}
+
 /// What the reviewer still minds, for whoever decides about merging.
 fn left_open(item: &Item) -> String {
     let mut out = String::new();
@@ -413,6 +456,21 @@ fn left_open(item: &Item) -> String {
     out
 }
 
+/// Ask for a pull request, again after each of `pauses` while GitHub is the
+/// one in trouble. It may have been made all the same: `find` is asked first.
+fn open_pull(make: impl Fn() -> Result<Value, Note>, find: impl Fn() -> Option<Value>, pauses: &[Duration]) -> Result<Value, Note> {
+    let mut made = make();
+    for pause in pauses {
+        match &made {
+            Err(e) if e.code == "github_unreachable" || e.detail.starts_with("HTTP 5") => log::info!("dev work: no pull request yet, to be tried again: {}", e.detail),
+            _ => break,
+        }
+        std::thread::sleep(*pause);
+        made = find().map_or_else(&make, Ok);
+    }
+    made
+}
+
 /// Send `head` out as a draft.
 fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(), Note> {
     let item = read().and_then(|b| b.item(id).cloned()).map_err(trouble("push"))?;
@@ -424,6 +482,9 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
             i.error = problem;
             if let Some(url) = url {
                 i.url = url;
+            }
+            if status == "pr" {
+                merge::begin(project, i);
             }
         })
         .map_err(trouble("push"))
@@ -463,13 +524,20 @@ fn push(id: &str, project: &Project, head: &str, numbers: &[&str]) -> Result<(),
     }
     body.push_str(&left_open(&item));
     let ask = json!({"title": item.title, "body": body, "head": item.branch, "base": project.base, "draft": true});
-    match github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask)) {
+    let make = || github(account, reqwest::Method::POST, &format!("/repos/{repo}/pulls"), Some(ask.clone()));
+    let find = || {
+        let owner = repo.split('/').next().unwrap_or_default();
+        let open = github(account, reqwest::Method::GET, &format!("/repos/{repo}/pulls?state=open&head={owner}:{}", item.branch), None).ok()?;
+        open.as_array()?.iter().find(|p| p["head"]["ref"] == item.branch.as_str() && p["base"]["ref"] == project.base.as_str()).cloned()
+    };
+    match open_pull(make, find, &[5, 20, 60].map(Duration::from_secs)) {
         Ok(made) => update_item(id, |i| {
             i.status = "pr".into();
             i.push_anyway = false;
             i.error = None;
             i.pr = made.get("number").and_then(Value::as_u64);
             i.url = text_of(&made, "html_url");
+            merge::begin(project, i);
         })
         .map_err(trouble("push")),
         // Pushed all the same. Not opened as an ordinary one instead: that
@@ -516,6 +584,51 @@ fn tidy_env(command: &mut Command, project: &Project) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_the_one_who_tries_it_leaves_behind_is_taken_out_again() {
+        use super::super::tests::{isolated, repositories, sh};
+        let (_env, root) = isolated();
+        let (_, mine) = repositories(root.path());
+        std::fs::write(mine.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(mine.join("new.txt"), "new\n").unwrap();
+        let kept = super::Kept::of(&mine).unwrap();
+        let before = sh(&mine, &["status", "--porcelain"]);
+        assert!(!kept.put_back(&mine).unwrap());
+        std::fs::write(mine.join("a.txt"), "by the tester\n").unwrap();
+        std::fs::write(mine.join("shot.png"), "x").unwrap();
+        std::fs::remove_file(mine.join("new.txt")).unwrap();
+        sh(&mine, &["add", "-A"]);
+        sh(&mine, &["commit", "-q", "-m", "not asked for"]);
+        assert!(kept.put_back(&mine).unwrap());
+        let text = |f: &str| std::fs::read_to_string(mine.join(f)).unwrap().replace('\r', "");
+        assert_eq!((text("a.txt").as_str(), text("new.txt").as_str()), ("changed\n", "new\n"));
+        assert!(!mine.join("shot.png").exists());
+        assert_eq!(sh(&mine, &["status", "--porcelain"]), before);
+    }
+
+    #[test]
+    fn a_pull_request_is_asked_for_again_while_github_is_in_trouble() {
+        let now = [Duration::ZERO; 3];
+        // How it ends, and how often it was asked for.
+        let ask = |answers: &[Result<u64, Note>], there: Option<u64>| {
+            let asked = std::cell::Cell::new(0);
+            let make = || {
+                asked.set(asked.get() + 1);
+                answers[(asked.get() - 1).min(answers.len() - 1)].clone().map(|n| json!({"number": n}))
+            };
+            let made = open_pull(make, || there.map(|n| json!({"number": n})), &now);
+            (made.map(|m| m["number"].as_u64().unwrap()).map_err(|e| e.detail), asked.get())
+        };
+        let broken = || Err(note("github_error", "HTTP 500 "));
+        let refused = || Err(note("github_error", "HTTP 422 Validation Failed"));
+        assert_eq!(ask(&[Ok(7)], None), (Ok(7), 1));
+        assert_eq!(ask(&[broken(), Err(note("github_unreachable", "no route")), Ok(7)], None), (Ok(7), 3));
+        assert_eq!(ask(&[broken(), Ok(8)], Some(7)), (Ok(7), 1), "made although it said 500: not a second one");
+        assert_eq!(ask(&[broken()], None), (Err("HTTP 500 ".into()), 4), "not for ever");
+        assert_eq!(ask(&[refused(), Ok(7)], None), (Err("HTTP 422 Validation Failed".into()), 1), "asking again changes nothing");
+        assert_eq!(ask(&[Err(note("github_refused", "HTTP 403 no")), Ok(7)], None), (Err("HTTP 403 no".into()), 1));
+    }
+
     #[test]
     fn a_command_that_is_not_there_is_not_the_agents_to_mend() {
         use super::cannot_run;

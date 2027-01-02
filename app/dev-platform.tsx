@@ -453,7 +453,9 @@ function PullCard({ project, pull, told, runtime, busy, act }: Common & { projec
 export function ReleaseTab({ project, onSettings, ...common }: Common & { project: DevProject; onSettings: () => void }) {
   const { runtime, busy, act } = common;
   const release = project.release;
-  const [version, setVersion] = useState("");
+  const { got } = useAsked<{ next_version: string | null; prepares: boolean }>(() => runtime.devPost("profile", { id: project.id }), `${project.id}${release?.state ?? ""}`);
+  const [typed, setVersion] = useState<string | null>(null);
+  const version = typed ?? got?.next_version ?? "";
   const [notes, setNotes] = useState<string | null>(null);
   const send = (action: string, more: Record<string, unknown> = {}, done?: string) => act(() => runtime.devPost("release", { id: project.id, action, ...more }), done);
   const confirmed = (words: string) => window.prompt(words)?.trim() ?? "";
@@ -477,7 +479,7 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
               {t("准备")}
             </button>
           </form>
-          <p className="plugins-hint">{t("先把各处的版本号改好开 PR，再做发版前的检查。打包和公开都要你点头。")}</p>
+          <p className="plugins-hint">{got?.prepares ? t("有值得发的改动时，智能体会自己改好版本号、跑完检查、写好更新说明、打好安装包，停在草稿等你点「公开」。也可以现在自己开始。") : t("先把各处的版本号改好开 PR，再做发版前的检查。打包和公开都要你点头。")}</p>
         </section>
       ) : null}
       {release ? (
@@ -491,7 +493,9 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
               </a>
             ) : null}
           </h3>
-          {release.error ? <p className="dev-item-why is-bad">{release.error.detail}</p> : null}
+          {release.prepared && ["raising", "gate", "ready", "making"].includes(release.state) ? <p className="plugins-hint">{t("智能体正在准备这一版，准备好了等你公开。")}</p> : null}
+          {release.prepared && release.state === "draft" ? <p className="dev-notice">{t("这一版准备好了。看一眼更新说明，点「公开」就发出去。")}</p> : null}
+          {release.error ? <p className="dev-item-why is-bad">{release.error.code === "prepare" ? devNoteText(release.error) : release.error.detail}</p> : null}
           {release.checks.length > 0 && ["blocked", "ready"].includes(release.state) ? <Checks checks={release.checks} project={project} onSettings={onSettings} {...common} /> : null}
           {release.parts.length > 0 ? (
             <ul className="dev-points">
@@ -578,8 +582,9 @@ export function ReleaseTab({ project, onSettings, ...common }: Common & { projec
                 className="dev-button is-primary"
                 disabled={busy}
                 onClick={() => {
-                  const confirm = confirmed(t("公开之后谁都能下载。输入版本号 {version} 确认：", { version: release.version }));
-                  if (confirm) void send("publish", { confirm }, t("已公开"));
+                  const after = release.parts.filter((p) => ["after", "publish", "verify"].includes(p.kind) && p.state === "waiting").map(partName);
+                  const words = [t("公开 {version}？公开之后谁都能下载。", { version: release.version }), release.prepared && after.length > 0 ? t("接着会自动做完：{steps}", { steps: after.join("、") }) : ""].filter(Boolean).join("\n\n");
+                  if (window.confirm(words)) void send("publish", { confirm: release.version }, t("已公开"));
                 }}
               >
                 {t("公开")}
@@ -827,11 +832,11 @@ export function Overview({
                   onClick={() =>
                     void act(
                       () => runtime.devPost("limits", { tokens_per_day: dailyCap + 10_000_000 }),
-                      t("已将今日上限提高 10M token，可以继续开工"),
+                      t("已将每日上限提高 10M token，可以继续开工"),
                     )
                   }
                 >
-                  {t("今日额度 +10M 并继续")}
+                  {t("每日额度 +10M 并继续")}
                 </button>
                 <button
                   type="button"
@@ -839,7 +844,7 @@ export function Overview({
                   disabled={busy}
                   onClick={() => void act(() => runtime.devPost("limits", { tokens_per_day: 0 }), t("已关闭每日用量保护（不限制）"))}
                 >
-                  {t("临时关闭每日限额")}
+                  {t("关闭每日限额")}
                 </button>
               </div>
             </div>
@@ -973,14 +978,14 @@ export function Overview({
           limit={board.tokens_per_day ?? 0}
           todayTokens={digest?.tokens ?? 0}
           busy={busy}
-          onSave={(tokens_per_day) =>
-            act(
+          onSave={async (tokens_per_day) => {
+            await act(
               () => runtime.devPost("limits", { tokens_per_day }),
               tokens_per_day > 0
                 ? t("已开启每日用量保护：每天上限 {limit} token", { limit: tokens_per_day.toLocaleString(locale()) })
                 : t("已关闭每日用量保护（不限制）"),
-            )
-          }
+            );
+          }}
         />
       </section>
 
@@ -1412,7 +1417,7 @@ export function MoreSettings({ project, agents, runtime, busy, act }: Common & {
             <option value="look">{t("只看不动：收集、整理、体检")}</option>
             <option value="">{t("到点开工，做到草稿 PR")}</option>
           </select>,
-          t("无论哪一种，合并、发版、回复用户都要你点。"),
+          t("无论哪一种，发版和回复用户都要你点。合并由谁定，在项目设置里选。"),
         )}
         {field(
           t("轮到谁先做"),
@@ -1637,6 +1642,15 @@ function ProfileForm({ given, project, platforms, runtime, busy, act, refresh }:
       <h4>{t("发版策略")}</h4>
       <div className="plugins-config-grid">
         <label className="plugins-setting">
+          <span className="plugins-setting-label">{t("新版本由谁准备")}</span>
+          <select value={releasePolicy.prepare ?? ""} onChange={(e) => setReleasePolicy({ prepare: e.target.value as "" | "agent" | "me" })}>
+            <option value="">{t("跟着权限：完全权限由智能体准备，其余由我")}</option>
+            <option value="agent">{t("智能体准备好，我点一下公开")}</option>
+            <option value="me">{t("我自己一步步来")}</option>
+          </select>
+          <span className="plugins-hint">{t("要先填好测试命令，并至少有一个能打包的平台。第一个版本由你自己发。下面几项只管自动准备的。")}</span>
+        </label>
+        <label className="plugins-setting">
           <span className="plugins-setting-label">{t("版本号策略")}</span>
           <select value={releasePolicy.bump_type || "patch"} onChange={(e) => setReleasePolicy({ bump_type: e.target.value as "patch" | "minor" | "manual" })}>
             <option value="patch">{t("自动升补丁版 (patch)")}</option>
@@ -1750,10 +1764,12 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
   const [level, setLevel] = useState<"look" | "">("");
   const [auto, setAuto] = useState(false);
   const [budget, setBudget] = useState(0);
-  const [shipMacDmg, setShipMacDmg] = useState(true);
-  const [shipMacMas, setShipMacMas] = useState(false);
-  const [shipIos, setShipIos] = useState(false);
-  const [shipAndroid, setShipAndroid] = useState(false);
+  const [shipMacDmg, setShipMacDmg] = useState<boolean | null>(null);
+  const [shipMacMas, setShipMacMas] = useState<boolean | null>(null);
+  const [shipIos, setShipIos] = useState<boolean | null>(null);
+  const [shipAndroid, setShipAndroid] = useState<boolean | null>(null);
+  // 没动过的跟着认出来的走。
+  const found = (id: string) => Boolean(got?.profile?.platforms.some((p) => p.id === id && p.enabled && !p.paused));
   const [shipMirrors, setShipMirrors] = useState(false);
   const [shipWebsite, setShipWebsite] = useState(false);
   const { got } = useAsked<{ profile: DevProfile }>(() => runtime.devPost("profile", { id: project.id }), `${project.id}${project.health?.at ?? ""}`);
@@ -1784,10 +1800,10 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
             nextPlatforms.push({ id, enabled: true, paused: false, build: "", workflow: "", files: [], secrets: [], publish: "", checksum: true, queue_check: "" });
           }
         };
-        setPlat("macos-dmg", shipMacDmg);
-        setPlat("macos-mas", shipMacMas);
-        setPlat("ios", shipIos);
-        setPlat("android", shipAndroid);
+        if (shipMacDmg !== null) setPlat("macos-dmg", shipMacDmg);
+        if (shipMacMas !== null) setPlat("macos-mas", shipMacMas);
+        if (shipIos !== null) setPlat("ios", shipIos);
+        if (shipAndroid !== null) setPlat("android", shipAndroid);
         const baseRel = got.profile.release ?? { tag: "v{version}", tag_first: false, most_mb: 0, after: [] };
         await runtime.devPost("profile/save", {
           id: project.id,
@@ -1796,7 +1812,7 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
             platforms: nextPlatforms,
             release: {
               ...baseRel,
-              include_app_store: shipMacMas || shipIos,
+              include_app_store: (shipMacMas ?? found("macos-mas")) || (shipIos ?? found("ios")),
               include_china_mirrors: shipMirrors,
               include_website: shipWebsite,
             },
@@ -1870,19 +1886,19 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
             <span className="plugins-setting-label">{t("发版提交渠道")}</span>
             <div className="dev-row">
               <label className="dev-inline">
-                <input type="checkbox" checked={shipMacDmg} onChange={(e) => setShipMacDmg(e.target.checked)} />
+                <input type="checkbox" checked={shipMacDmg ?? found("macos-dmg")} onChange={(e) => setShipMacDmg(e.target.checked)} />
                 <span>{t("提交 macOS (DMG)")}</span>
               </label>
               <label className="dev-inline">
-                <input type="checkbox" checked={shipMacMas} onChange={(e) => setShipMacMas(e.target.checked)} />
+                <input type="checkbox" checked={shipMacMas ?? found("macos-mas")} onChange={(e) => setShipMacMas(e.target.checked)} />
                 <span>{t("提交 Mac App Store")}</span>
               </label>
               <label className="dev-inline">
-                <input type="checkbox" checked={shipIos} onChange={(e) => setShipIos(e.target.checked)} />
+                <input type="checkbox" checked={shipIos ?? found("ios")} onChange={(e) => setShipIos(e.target.checked)} />
                 <span>{t("提交 iOS")}</span>
               </label>
               <label className="dev-inline">
-                <input type="checkbox" checked={shipAndroid} onChange={(e) => setShipAndroid(e.target.checked)} />
+                <input type="checkbox" checked={shipAndroid ?? found("android")} onChange={(e) => setShipAndroid(e.target.checked)} />
                 <span>{t("提交 Android")}</span>
               </label>
               <label className="dev-inline">
@@ -1900,7 +1916,7 @@ export function Setup({ project, board, runtime, busy, act, onDone }: Common & {
             <input type="number" min={0} value={budget} onChange={(e) => setBudget(Number(e.target.value))} />
             <span className="plugins-hint">{t("0 是不限。")}</span>
           </label>
-          <p className="plugins-hint">{t("无论哪一种，合并、发版、回复用户都要你点。")}</p>
+          <p className="plugins-hint">{t("无论哪一种，发版和回复用户都要你点。合并由谁定，在项目设置里选。")}</p>
         </>
       ) : null}
       <div className="dev-row">

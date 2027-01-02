@@ -36,8 +36,13 @@ pub(super) fn goes_on(project: &Project, item: &Item) -> bool {
 /// project, or for everything they have done. Only for their own words: work
 /// that began with what a stranger wrote is never run like that.
 pub(super) fn full(project: &Project, item: &Item) -> bool {
+    item.mine && item.sources.is_empty() && everything(project)
+}
+
+/// Whether the project as a whole was handed over.
+pub(super) fn everything(project: &Project) -> bool {
     let everywhere = || console_tasks::run_settings().autonomy == tool_risk::Autonomy::Full;
-    item.mine && item.sources.is_empty() && (project.access == "full" || project.access.is_empty() && everywhere())
+    project.access == "full" || project.access.is_empty() && everywhere()
 }
 
 /// Whether a plan may begin unread. Its commands are run as they are, so

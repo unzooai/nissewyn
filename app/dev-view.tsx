@@ -99,6 +99,8 @@ function statusLabel(item: DevItem): string {
     case "branch":
       return item.pushed ? t("已推送分支") : t("做好了，等你放进项目");
     case "pr":
+      if (item.merging) return t("PR #{number}，智能体在定合并", { number: item.pr ?? "" });
+      if (item.merge?.state === "person") return t("PR #{number}，等你定合不合并", { number: item.pr ?? "" });
       return t("草稿 PR #{number}", { number: item.pr ?? "" });
     case "done":
       if (item.ended === "closed") return t("Issue 已经关闭");
@@ -125,7 +127,7 @@ function when(at: string | null | undefined): string {
  *
  * 下面是清单：按时间表收集 GitHub 上的 Issue，加上你粘贴进来的群聊反馈，整理好，再对照代码把
  * 已经做完的挑出来；你勾选要做的，或者到了设定的时间，智能体各自去做，测试通过后开草稿 PR。
- * 合并永远由你来点。
+ * 合并由谁定看项目设置：给了完全权限的由另一个智能体判断，其余由你来点。
  */
 export function DevView({
   runtime,
@@ -1195,7 +1197,7 @@ function ItemList({
 
       {groups.delivered.length > 0 ? (
         <section>
-          <h3>{project.has_remote ? t("做好了，等你合并") : t("做好了，等你放进项目")}</h3>
+          <h3>{project.has_remote ? project.agent_merges ? t("做好了，智能体在定合并") : t("做好了，等你合并") : t("做好了，等你放进项目")}</h3>
           {groups.delivered.map(card)}
         </section>
       ) : null}
@@ -1277,6 +1279,7 @@ function ItemCard({
       </div>
 
       {item.error ? <p className="dev-item-why is-bad">{devNoteText(item.error)}</p> : null}
+      {(item.status === "pr" || item.status === "done") && item.merge?.why ? <p className="dev-item-why">{devNoteText(item.merge.why)}</p> : null}
       {item.holds.map((hold) => (
         <p key={hold.code} className="dev-item-why">
           {devNoteText(hold)}
@@ -1595,6 +1598,7 @@ function ProjectSettings({
   const [functionalReview, setFunctionalReview] = useState<"" | "on">(project.functional_review ?? "");
   const [functionalReviewer, setFunctionalReviewer] = useState(project.functional_reviewer ?? "");
   const [functionalUrl, setFunctionalUrl] = useState(project.functional_url ?? "");
+  const [merge, setMerge] = useState<"" | "agent" | "me">(project.merge ?? "");
   const [account, setAccount] = useState(project.account ?? "");
   const [accounts, setAccounts] = useState<string[]>([]);
   const [tidy, setTidy] = useState<DevTidy>(project.tidy || "tell");
@@ -1633,6 +1637,7 @@ function ProjectSettings({
           functional_review: functionalReview,
           functional_reviewer: functionalReviewer,
           functional_url: functionalUrl,
+          merge,
           account,
           tidy,
           mode: mode === modeOf(project, fresh) ? (project.mode ?? "") : mode,
@@ -1697,7 +1702,7 @@ function ProjectSettings({
                 </span>
                 <span className="plugins-hint">
                   {project.repo
-                    ? t("到点只做三种：开启之后你自己写的 Issue、你打上这个标签的 Issue，和你在清单里点了「到点再做」的。结果是草稿 PR，不会合并。")
+                    ? t("到点只做三种：开启之后你自己写的 Issue、你打上这个标签的 Issue，和你在清单里点了「到点再做」的。结果是 PR，合并由谁定看下面的设置。")
                     : t("到点只做你在清单里点了「到点再做」的。结果是一个分支，不会合并。")}
                 </span>
                 {project.repo ? (
@@ -1749,6 +1754,17 @@ function ProjectSettings({
             <AgentPicker agents={agents} value={reader} empty={t("自动选一个能用的")} onChange={setReader} />
             <span className="plugins-hint">{t("反馈是外人写的，可能夹带指令。整理它的智能体不带任何工具，只能读和写字。")}</span>
           </label>
+          {project.repo ? (
+            <label className="plugins-setting">
+              <span className="plugins-setting-label">{t("合并由谁决定")}</span>
+              <select value={merge} onChange={(e) => setMerge(e.target.value as "" | "agent" | "me")}>
+                <option value="">{t("跟着权限：完全权限由智能体定，其余由我")}</option>
+                <option value="agent">{t("智能体判断，合适就直接合并")}</option>
+                <option value="me">{t("我来合并")}</option>
+              </select>
+              <span className="plugins-hint">{t("智能体定的时候：GitHub 检查和测试都过了，再由另一个智能体看改动，合适就合并，不合适退回去改，拿不准才找你。")}</span>
+            </label>
+          ) : null}
           <label className="plugins-setting">
             <span className="plugins-setting-label">{t("代码 Review（双 AI 静态审查）")}</span>
             <select value={review} onChange={(e) => setReview(e.target.value as "" | "on")}>

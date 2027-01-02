@@ -4,9 +4,9 @@
 //! needs is made and counted off in a draft; they say to make it public;
 //! what comes after is done step by step, each again on its own if it fails.
 //!
-//! Nothing here goes out without the person: beginning, making it public,
-//! sending to a shop and each answer to an issue is a press of theirs, and
-//! the first two name the version.
+//! Nothing here goes out without the person: making it public and each
+//! answer to an issue is a press of theirs. Up to the draft an agent may take
+//! it, see [`prepare`]; what follows the press then follows by itself.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,8 @@ pub struct Release {
     pub github_id: u64,
     pub answers: Vec<Answer>,
     pub error: Option<Note>,
+    /// Begun by an agent, which takes it as far as the draft.
+    pub prepared: bool,
 }
 
 /// One platform's package, or one thing to do afterwards.
@@ -74,7 +76,7 @@ fn save(id: &str, release: &mut Release) -> Result<()> {
     Ok(())
 }
 
-fn update(id: &str, f: impl FnOnce(&mut Release)) -> Result<()> {
+pub(super) fn update(id: &str, f: impl FnOnce(&mut Release)) -> Result<()> {
     let _guard = lock();
     let mut release = load(id).context("there is no release under way")?;
     f(&mut release);
@@ -86,7 +88,7 @@ pub(super) fn version_ok(v: &str) -> bool {
     SHAPE.get_or_init(|| regex::Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]{1,20})?$").expect("a fixed pattern")).is_match(v)
 }
 
-fn tag_of(p: &Profile, version: &str) -> String {
+pub(super) fn tag_of(p: &Profile, version: &str) -> String {
     p.release.tag.replace("{version}", version)
 }
 
@@ -180,6 +182,11 @@ fn own_crates(dir: &Path) -> Vec<String> {
 
 /// Raise the version everywhere it is written, as a pull request.
 pub(super) fn begin(id: &str, version: &str) -> Result<()> {
+    begin_as(id, version, None)
+}
+
+/// With what is new in it, when an agent begins it.
+pub(super) fn begin_as(id: &str, version: &str, notes: Option<String>) -> Result<()> {
     if !version_ok(version) {
         bail!("a version looks like 1.2.3");
     }
@@ -191,7 +198,7 @@ pub(super) fn begin(id: &str, version: &str) -> Result<()> {
     if p.versions.is_empty() {
         bail!("no_versions");
     }
-    let mut release = Release { version: version.into(), state: "raising".into(), at: now(), ..Release::default() };
+    let mut release = Release { version: version.into(), state: "raising".into(), at: now(), prepared: notes.is_some(), notes: notes.unwrap_or_default(), ..Release::default() };
     let commit = newest_base(&project)?;
     let same = p.versions.iter().all(|v| {
         git(Path::new(&project.path), &["show", &format!("{commit}:{}", v.file)]).is_ok_and(|text| {
@@ -358,7 +365,6 @@ pub(super) fn platform_skipped_by_policy(p: &Profile, platform: &profile::Platfo
 }
 
 /// Check whether the project's release policy allows cutting a release right now.
-#[allow(dead_code)]
 pub(super) fn policy_allows(p: &Profile, changed_files: &[String], now_hour: u8) -> Result<(), String> {
     if let Some(min_h) = p.release.min_hour {
         if now_hour < min_h {
@@ -741,14 +747,14 @@ pub(super) fn resolve_queue_check(dir: &Path, platform: &profile::Platform) -> O
                 "import glob, os, sys; ",
                 "env_file = \".env.local\"; ",
                 "[os.environ.setdefault(k.strip(), v.strip().strip(\"\\\"\\x27\")) for l in (open(env_file) if os.path.isfile(env_file) else []) if \"=\" in l and not l.lstrip().startswith(\"#\") for k, v in [l.split(\"=\", 1)]]; ",
-                "kid, iss = os.environ.get(\"ASC_KEY_ID\", \"\"), os.environ.get(\"ASC_ISSUER_ID\", \"\"); ",
+                "kid, iss, bid = os.environ.get(\"ASC_KEY_ID\", \"\"), os.environ.get(\"ASC_ISSUER_ID\", \"\"), os.environ.get(\"ASC_BUNDLE_ID\", \"\"); ",
                 "kp = os.environ.get(\"ASC_KEY_PATH\", \"\"); ",
                 "cands = [kp] if kp else glob.glob(os.path.expanduser(f\"~/.appstoreconnect/private_keys/AuthKey_{{kid}}.p8\")) + glob.glob(f\"**/AuthKey_{{kid}}.p8\", recursive=True); ",
                 "kp = next((p for p in cands if p and os.path.isfile(p)), \"\"); ",
-                "sys.exit(0) if not (kid and iss and kp) else None; ",
+                "sys.exit(\"ASC_KEY_ID, ASC_ISSUER_ID, ASC_BUNDLE_ID and the key file are needed to ask about the review queue\") if not (kid and iss and bid and kp) else None; ",
                 "sys.path.insert(0, \"scripts/lib\"); import asc_api; ",
                 "c = asc_api.Client(asc_api.make_token(kp, kid, iss)); ",
-                "aid = c.app_id(os.environ.get(\"ASC_BUNDLE_ID\", \"app.solomd\")); ",
+                "aid = c.app_id(bid); ",
                 "vs = c.get(f\"/v1/apps/{{aid}}/appStoreVersions\", {{\"filter[platform]\": \"{asc_plat}\", \"limit\": \"5\"}}).get(\"data\", []); ",
                 "busy = [f\"{{v[\\x27attributes\\x27].get(\\x27versionString\\x27)}}:{{v[\\x27attributes\\x27].get(\\x27appStoreState\\x27)}}\" for v in vs if v[\"attributes\"].get(\"appStoreState\") in (\"WAITING_FOR_REVIEW\", \"IN_REVIEW\", \"PENDING_APPLE_RELEASE\", \"PROCESSING_FOR_APP_STORE\")]; ",
                 "print(\", \".join(busy)) if busy else None",
@@ -918,7 +924,7 @@ pub(super) fn ordered_post_parts(parts: &[Part]) -> Vec<(String, String)> {
 
 /// Run every remaining post-release step in safe dependency order.
 /// Stops website deployment if China mirror sync failed so users never see 404s.
-fn run_after_all(id: &str) {
+pub(super) fn run_after_all(id: &str) {
     let Some(release) = load(id) else { return };
     if release.state != "public" {
         return;
@@ -971,7 +977,11 @@ fn part(id: &str, kind: &str, name: &str) -> Result<()> {
         if let Some(plat) = p.platforms.iter().find(|x| kind == "publish" && x.id == name) {
             if let Some(ask) = resolve_queue_check(&copy.dir, plat) {
                 let (ok, said) = check::run_in(&project, &copy.dir, &ask)?;
-                if !ok || !said.trim().is_empty() {
+                // That it could not be asked is no answer.
+                if !ok {
+                    return Ok((false, format!("the review queue could not be asked: {}", tail(&said, 500))));
+                }
+                if !said.trim().is_empty() {
                     let msg = format!("review queue busy — auto-skipped to protect queue: {}", tail(&said, 500));
                     queue_skipped = Some(msg.clone());
                     return Ok((true, msg));

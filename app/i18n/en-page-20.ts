@@ -220,7 +220,7 @@ export const enPage20: Record<string, string> = {
   "项目在 GitHub 上": "The project is on GitHub",
   "正在改版本号。改好会开一个草稿 PR，你合并之后接着检查": "Changing the version. It opens a draft pull request, and goes on once you merge it",
   "正在做发版前的检查": "Running the checks before the release",
-  "有必须的检查没过，先不能发": "A required check failed, so it cannot be released yet",
+  "新版本卡住了，看看哪里没过": "The new version is stuck; see what did not pass",
   "检查都过了，等你开始": "All checks passed. Start when you are ready",
   "正在做安装包，放进 GitHub 的草稿版本里": "Building the packages into a draft release on GitHub",
   "都齐了，等你公开": "Everything is there. Publish when you are ready",

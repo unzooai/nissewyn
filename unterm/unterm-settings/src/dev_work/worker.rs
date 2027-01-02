@@ -245,13 +245,20 @@ fn waits_with(rules: &Rules, memory: Option<u64>) -> Option<&'static str> {
     }
 }
 
-/// `2h`, `tomorrow`, or nothing to go on.
+/// The next eight in the morning: after midnight that is the same day's.
+fn next_morning(now: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
+    let eight = chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("a time of day");
+    let day = if now.time() < eight { now.date() } else { now.date() + chrono::Duration::days(1) };
+    day.and_time(eight)
+}
+
+/// `2h`, `tomorrow` (the next morning), or nothing to go on.
 pub(super) fn pause(body: &Value) -> Result<()> {
     let until = match body.get("for").and_then(Value::as_str).unwrap_or("") {
         "" => None,
         "2h" => Some(chrono::Utc::now() + chrono::Duration::hours(2)),
         "tomorrow" => {
-            let morning = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).and_hms_opt(8, 0, 0).context("no such time")?;
+            let morning = next_morning(chrono::Local::now().naive_local());
             Some(morning.and_local_timezone(chrono::Local).earliest().context("no such time")?.to_utc())
         }
         other => bail!("for how long? {other}"),
@@ -592,18 +599,19 @@ pub(super) fn tell_digest(book: &Book) -> Result<()> {
 
 // ---- the person's own workbench -------------------------------------------
 
-fn benches() -> &'static Mutex<std::collections::HashMap<String, String>> {
-    static OPEN: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
-    OPEN.get_or_init(Default::default)
+fn benches() -> std::sync::MutexGuard<'static, terminals::Terminals> {
+    static OPEN: OnceLock<Mutex<terminals::Terminals>> = OnceLock::new();
+    OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Start the project's development server in a terminal of its own, in the
 /// person's folder, where it stays until they stop it.
 pub(super) fn serve(handler: &McpHandler, id: &str, on: bool) -> Result<Value> {
     let project = read()?.project(id)?.clone();
-    let mut open = benches().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(session) = open.remove(id) {
-        let _ = console_tasks::terminal_close(handler, &session);
+    let mut open = benches();
+    if !open.close(handler, id) {
+        // It still runs: a second one beside it would find its port taken.
+        bail!("still_open");
     }
     if !on {
         return Ok(json!({"session": null}));
@@ -617,22 +625,22 @@ pub(super) fn serve(handler: &McpHandler, id: &str, on: bool) -> Result<Value> {
         other => other.to_string(),
     };
     console_tasks::terminal_input(handler, &session, &format!("{}\r", project.serve))?;
-    open.insert(id.to_string(), session.clone());
+    open.started(id, &session);
     Ok(json!({"session": session}))
 }
 
 /// The project goes, and its development server with it.
 pub(super) fn close(handler: &McpHandler, id: &str) {
-    let gone = benches().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    if let Some(session) = gone {
-        if let Err(e) = console_tasks::terminal_close(handler, &session) {
-            log::warn!("dev work: the development server of {id} was not closed: {e:#}");
-        }
-    }
+    benches().close(handler, id);
 }
 
-pub(super) fn bench_of(id: &str) -> Option<String> {
-    benches().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+/// Those that did not close when they were to.
+pub(super) fn close_again(handler: &McpHandler) {
+    benches().try_again(handler);
+}
+
+pub(super) fn bench_of(handler: &McpHandler, id: &str) -> Option<String> {
+    benches().of(handler, id)
 }
 
 #[cfg(test)]
@@ -684,6 +692,21 @@ mod tests {
             assert!(daily_round_due(&due_rules, now_local));
             due_rules.daily_round_last = now_local.date_naive().to_string();
             assert!(!daily_round_due(&due_rules, now_local));
+        }
+    }
+
+    #[test]
+    fn until_morning_is_the_next_eight_o_clock() {
+        let at = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap();
+        for (now, until) in [
+            ("2026-12-30 00:00:00", "2026-12-30 08:00:00"),
+            ("2026-12-30 00:30:00", "2026-12-30 08:00:00"),
+            ("2026-12-30 07:59:59", "2026-12-30 08:00:00"),
+            ("2026-12-30 08:00:00", "2026-12-31 08:00:00"),
+            ("2026-12-30 14:00:00", "2026-12-31 08:00:00"),
+            ("2026-12-31 23:59:59", "2027-01-01 08:00:00"),
+        ] {
+            assert_eq!(next_morning(at(now)), at(until), "asked at {now}");
         }
     }
 

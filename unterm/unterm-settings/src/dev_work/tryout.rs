@@ -80,7 +80,7 @@ pub(super) fn open(handler: &McpHandler, body: &Value) -> Result<Value> {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            running().lock().unwrap_or_else(|e| e.into_inner()).insert(project.id.clone(), session.clone());
+            running().started(&project.id, &session);
             for line in first.into_iter().chain([command.as_str()]) {
                 console_tasks::terminal_input(handler, &session, &format!("{line}\r"))?;
             }
@@ -89,20 +89,20 @@ pub(super) fn open(handler: &McpHandler, body: &Value) -> Result<Value> {
     }
 }
 
-type Started = Mutex<HashMap<String, String>>;
-
-fn running() -> &'static Started {
-    static OPEN: OnceLock<Started> = OnceLock::new();
-    OPEN.get_or_init(Default::default)
+fn running() -> std::sync::MutexGuard<'static, terminals::Terminals> {
+    static OPEN: OnceLock<Mutex<terminals::Terminals>> = OnceLock::new();
+    OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What was started to look at it ends: its folder is about to go, or it is
 /// started anew.
 pub(super) fn close(handler: &McpHandler, project: &str) {
-    let gone = running().lock().unwrap_or_else(|e| e.into_inner()).remove(project);
-    if let Some(session) = gone {
-        let _ = console_tasks::terminal_close(handler, &session);
-    }
+    running().close(handler, project);
+}
+
+/// Those that did not close when they were to.
+pub(super) fn close_again(handler: &McpHandler) {
+    running().try_again(handler);
 }
 
 fn screen(handler: &McpHandler, session: &str) -> Result<String> {
