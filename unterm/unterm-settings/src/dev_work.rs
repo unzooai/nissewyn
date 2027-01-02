@@ -2049,7 +2049,7 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
         .map_err(failed("start"))?;
         (item.worktree, item.branch, item.base_commit) = (dir, branch, commit);
     }
-    if item.talk && !fresh {
+    if !fresh {
         if let Err(e) = bring_up_to_date(&project, &mut item) {
             log::warn!("dev work: the copy for {id} stays where it was: {e:#}");
         }
