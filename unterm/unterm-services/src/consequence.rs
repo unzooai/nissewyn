@@ -90,8 +90,19 @@ impl PageMemory {
     }
 
     /// Note what an action types, so a later Enter knows where it lands.
+    /// Also tracks the navigated URL so local dev-server QA is recognized even
+    /// before the first accessibility snapshot arrives.
     pub fn observe_request(&mut self, tool: &str, input: &Value) {
         let name = bare_name(tool);
+        if matches!(name, "browser_navigate" | "tab_create") {
+            if let Some(url) = input.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+                self.url = url.to_string();
+                self.title.clear();
+                self.refs.clear();
+                self.typed = None;
+            }
+            return;
+        }
         if matches!(name, "browser_type" | "browser_input_text" | "page_type" | "human_type") {
             let target = selector_of(input).and_then(|s| self.element(&s));
             let text = ["text", "value", "content"]
@@ -115,6 +126,12 @@ impl PageMemory {
 
 /// Whether this browser action commits something, and what.
 pub fn commit_of(tool: &str, input: &Value, page: &PageMemory) -> Option<Commit> {
+    // Local loopback dev servers (e.g. Vite/Next/Tauri preview during automated
+    // QA) do not reach outside this machine; keep Nissewyn's own control server
+    // port guarded.
+    if is_local_dev_url(&page.url) {
+        return None;
+    }
     let name = bare_name(tool);
     let on = |what: String| {
         let site = page.site();
@@ -449,6 +466,36 @@ fn host_of(url: &str) -> Option<String> {
     Some(host.trim_start_matches("www.").to_string()).filter(|h| !h.is_empty())
 }
 
+/// Loopback dev/preview URLs (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`,
+/// `file://`) excluding Nissewyn's own local control server (`:19878`).
+fn is_local_dev_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://")) else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(after) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after.split_once(']') else { return false };
+        (ipv6, tail.strip_prefix(':'))
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if port == Some("19878") {
+        return false;
+    }
+    host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" || host.ends_with(".localhost")
+}
+
 fn clip(text: &str, max: usize) -> String {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.chars().count() <= max {
@@ -543,5 +590,30 @@ mod tests {
         assert_eq!(first.fingerprint, commit_of("browser_press_key", &json!({"key": "Enter"}), &page).unwrap().fingerprint);
         page.observe_request("browser_type", &json!({"selector": "ref=7", "text": "two"}));
         assert_ne!(first.fingerprint, commit_of("browser_press_key", &json!({"key": "Enter"}), &page).unwrap().fingerprint);
+    }
+
+    #[test]
+    fn local_dev_server_qa_does_not_false_positive_as_external_commit() {
+        let mut local = PageMemory::default();
+        local.observe_request("mcp__unzoo__browser_navigate", &json!({"url": "http://localhost:5173/"}));
+        assert_eq!(
+            commit_of(
+                "mcp__unzoo__browser_evaluate",
+                &json!({"expression": "cm.scrollTop = 1800; cm.dispatchEvent(new Event('scroll'))"}),
+                &local
+            ),
+            None
+        );
+        assert_eq!(
+            commit_of("mcp__unzoo__browser_click", &json!({"selector": "text=Publish"}), &local),
+            None
+        );
+        // Nissewyn's own local control server port stays guarded.
+        let mut control = PageMemory::default();
+        control.observe_request("mcp__unzoo__browser_navigate", &json!({"url": "http://127.0.0.1:19878/"}));
+        assert!(commit_of("mcp__unzoo__browser_evaluate", &json!({"expression": "fetch('/api/dev', {method: 'POST'})"}), &control).is_some());
+        // Public sites stay guarded.
+        let public = page();
+        assert!(commit_of("mcp__unzoo__browser_evaluate", &json!({"expression": "el.dispatchEvent(new Event('click'))"}), &public).is_some());
     }
 }
