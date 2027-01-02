@@ -462,6 +462,45 @@ fn subcommand<'a>(words: &'a [String]) -> Option<&'a str> {
     words.iter().skip(1).find(|w| !w.starts_with('-')).map(String::as_str)
 }
 
+/// Non-recursive removal of named scratch files strictly inside `/tmp/`
+/// (or `/private/tmp/`, `/var/tmp/`), with no globs, no path traversal,
+/// and no variable expansion — e.g. `rm -f /tmp/qg_out.txt` after capturing
+/// test output. Recursive deletes, globs, or anything outside temp dirs
+/// remain `Risk::Destructive`.
+fn is_safe_tmp_file_delete(words: &[String]) -> bool {
+    if has_short(words, 'r') || has(words, &["--recursive"]) {
+        return false;
+    }
+    let mut after_dd = false;
+    let mut targets = Vec::new();
+    for w in words.iter().skip(1) {
+        if !after_dd && w == "--" {
+            after_dd = true;
+            continue;
+        }
+        if !after_dd && w.starts_with('-') {
+            continue;
+        }
+        targets.push(w.as_str());
+    }
+    if targets.is_empty() {
+        return false;
+    }
+    targets.into_iter().all(|t| {
+        let Some(rest) = t
+            .strip_prefix("/tmp/")
+            .or_else(|| t.strip_prefix("/private/tmp/"))
+            .or_else(|| t.strip_prefix("/var/tmp/"))
+        else {
+            return false;
+        };
+        !rest.is_empty()
+            && !rest.ends_with('/')
+            && !t.contains("..")
+            && !t.chars().any(|c| matches!(c, '*' | '?' | '[' | ']' | '$' | '~' | '`'))
+    })
+}
+
 fn segment_risk(words: &[String], piped: bool) -> Risk {
     let Some(program) = words.first().map(String::as_str) else { return Risk::Exec };
 
@@ -487,7 +526,8 @@ fn segment_risk(words: &[String], piped: bool) -> Risk {
         {
             Risk::Destructive
         }
-        // Deleting.
+        // Deleting. Non-recursive cleanup of explicit scratch files in /tmp is ordinary execution.
+        "rm" | "unlink" if is_safe_tmp_file_delete(words) => Risk::Exec,
         "rm" | "rmdir" | "rd" | "del" | "erase" | "unlink" | "shred" | "rimraf" | "remove-item" | "ri" | "trash" => {
             Risk::Destructive
         }
@@ -828,5 +868,31 @@ mod tests {
         // Command substitutions inside double quotes must STILL be caught.
         assert_eq!(risk(r#"rg -n "$(rm -rf build)" app/"#), Risk::Destructive);
         assert_eq!(risk(r#"echo "`kill -9 1234`""#), Risk::Destructive);
+    }
+
+    #[test]
+    fn non_recursive_tmp_scratch_cleanup_is_ordinary_exec() {
+        for command in [
+            "rm -f /tmp/qg_out.txt",
+            "rm /tmp/build.log",
+            "rm -f /var/tmp/test_run.log /private/tmp/out.txt",
+            r#"cd app && node scripts/quality-gate.mjs --fast > /tmp/qg_out.txt 2>&1; rm -f /tmp/qg_out.txt"#,
+        ] {
+            assert_eq!(risk(command), Risk::Exec, "tmp file cleanup should not stall autonomous work: {command}");
+        }
+        for command in [
+            "rm -rf /tmp/foo",
+            "rm -R /tmp/foo",
+            "rm --recursive /tmp/foo",
+            "rm -f /tmp/*",
+            "rm -f /tmp/foo?.log",
+            "rm -f /tmp/../etc/passwd",
+            "rm -f /tmp/$FILE",
+            "rm -f /tmp/",
+            "rm -f /tmp/dir/",
+            "rm notes.txt",
+        ] {
+            assert_eq!(risk(command), Risk::Destructive, "must stay destructive: {command}");
+        }
     }
 }

@@ -2122,18 +2122,27 @@ fn start_work(handler: &McpHandler, id: &str) -> Result<(), Note> {
 }
 
 /// Keep an idle worktree aligned with the project's latest base branch:
+/// - If `HEAD` already contains the newer base (e.g. rebased/merged earlier),
+///   sync `base_commit` even when uncommitted edits exist so upstream commits
+///   are never miscounted as this item's own diff size.
 /// - If nothing was changed yet, fast-forward directly.
 /// - If there are clean local commits not yet pushed to a PR, rebase cleanly
 ///   onto the newer base (aborting safely on any conflict) so upstream CI/test
 ///   fixes on `main` are picked up automatically.
 fn bring_up_to_date(project: &Project, item: &mut Item) -> Result<()> {
     let dir = Path::new(&item.worktree);
-    if !git(dir, &["status", "--porcelain"])?.is_empty() {
-        return Ok(());
-    }
     let head = git(dir, &["rev-parse", "HEAD"])?;
     let commit = newest_base(project)?;
     if commit == item.base_commit {
+        return Ok(());
+    }
+    if git(dir, &["merge-base", "--is-ancestor", &commit, &head]).is_ok() {
+        update_item(&item.id, |i| (i.base_commit, i.head) = (commit.clone(), head.clone()))?;
+        item.base_commit = commit;
+        item.head = head;
+        return Ok(());
+    }
+    if !git(dir, &["status", "--porcelain"])?.is_empty() {
         return Ok(());
     }
     if head == item.base_commit {
@@ -4674,9 +4683,16 @@ mod tests {
         // Reset branch-only commit before testing dirty-worktree protection below.
         sh(Path::new(&dir), &["reset", "--hard", &i.base_commit]);
 
+        // Even with uncommitted edits, if HEAD already contains the latest main
+        // (e.g. rebased earlier while base_commit was stale), sync base_commit
+        // so upstream main commits are not counted as this item's own changes.
+        let stale_base = sh(Path::new(&dir), &["rev-parse", "HEAD~1"]);
+        update_item(&item.id, |it| it.base_commit = stale_base.clone()).unwrap();
+        i.base_commit = stale_base;
         std::fs::write(Path::new(&dir).join("a.txt"), "two\n").unwrap();
         std::fs::write(Path::new(&dir).join("new.txt"), "n\n").unwrap();
         bring_up_to_date(&project, &mut i).unwrap();
+        assert_eq!(now_it_is().base_commit, sh(Path::new(&dir), &["rev-parse", "HEAD"]), "stale base_commit synced to ancestor main");
         assert_eq!(std::fs::read_to_string(Path::new(&dir).join("a.txt")).unwrap(), "two\n", "work in it is never touched");
         working();
         turn_over(&now_it_is(), "succeeded", "changed it", String::new()).unwrap();
